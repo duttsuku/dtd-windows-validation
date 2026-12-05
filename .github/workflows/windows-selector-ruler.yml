@@ -1,0 +1,45 @@
+name: Windows isolated stock selector CPU ruler
+on:
+  push:
+    branches: [diagnostics/night-selector-ruler-20261206]
+permissions:
+  contents: read
+jobs:
+  owned-stock-selector:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile exact stock helper in a synthetic harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Owned hosted Windows runner required.' }
+          $work=Join-Path $env:RUNNER_TEMP ('dtd-selector-ruler-'+[Guid]::NewGuid().ToString('n'))
+          $src=Join-Path $work 'stock'
+          $proj=Join-Path $work 'project'
+          $build=Join-Path $work 'build'
+          $null=New-Item -ItemType Directory -Path $work,$proj
+          $pin='1e07d1c3ea61921c5a6c3d928fb9bdee4563955b'
+          git init -q $src
+          git -C $src -c core.autocrlf=false fetch -q --depth=1 https://github.com/jstzwj/MikuDanceStudio.git $pin
+          git -C $src -c core.autocrlf=false checkout -q --detach FETCH_HEAD
+          if ((git -C $src rev-parse HEAD).Trim() -cne $pin) { throw 'Incorrect stock source.' }
+          if ((Get-FileHash (Join-Path $src 'src/model/keyframe_common.hpp') -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'eb927726f53d678e1756a595c356fb66152a69b0267b27817c87ed5a58252581') { throw 'Exact stock helper has changed.' }
+          Copy-Item -LiteralPath './diagnostics/dtd_selector_ruler.cpp' -Destination (Join-Path $proj 'owned.cpp')
+          @'
+          cmake_minimum_required(VERSION 3.21)
+          project(OwnedSelectorRuler LANGUAGES CXX)
+          add_executable(OwnedSelectorRuler owned.cpp)
+          target_compile_features(OwnedSelectorRuler PRIVATE cxx_std_20)
+          target_include_directories(OwnedSelectorRuler PRIVATE "${STOCK}" "${STOCK}/include")
+          '@ | Set-Content -LiteralPath (Join-Path $proj 'CMakeLists.txt') -Encoding ascii
+          cmake -S $proj -B $build -A x64 "-DSTOCK=$src"
+          cmake --build $build --config Release
+          $exe=Join-Path $build 'Release/OwnedSelectorRuler.exe'
+          & $exe --count-only
+          & $exe --timing-only
+          & $exe --timing-only --reverse
