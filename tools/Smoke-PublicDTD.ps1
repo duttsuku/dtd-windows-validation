@@ -7,6 +7,7 @@ param(
  [switch]$EmptyTrace,
  [string]$PoseDirectory,
  [switch]$ResidualScout,
+ [ValidateSet('off','submit','omit',IgnoreCase=$false)][string]$DrawGateMode='off',
  [switch]$PoseCycles,
  [switch]$OneWorkerControl,
  [switch]$PmxLocalComparison,
@@ -28,6 +29,11 @@ $root=(Resolve-Path -LiteralPath $Workspace).Path
 $exe=Join-Path $root 'source/out/ci/build/Release/MikuDanceStudio.exe'
 
 if ($ResidualScout -and (!$PoseDirectory -or $PoseCycles -or $OneWorkerControl -or $VerifyPmxMarker)) { throw 'Residual capture needs fresh isolated sampling and unchanged worker mode.' }
+if ($DrawGateMode -cne 'off' -and (!$ResidualScout -or !$CpuGrid -or !$CpuMotion -or !$PoseDirectory -or $DirectStartup)) {
+ throw 'Draw gate requires one normal owned residual CPU scene.'
+}
+$drawGateArm=$null
+$drawGateEventName=$null
 $poseWindow=$null
 $posePath=$null
 $poseMeta=$null
@@ -467,7 +473,7 @@ $pmxMarkerDir=$null
 $pmxMarkerPath=$null
 function Start-DtdMatchedChild {
  param([switch]$Direct,[switch]$CpuCase,[switch]$One,[string]$Marker,[string]$Mode='default',[switch]$PoseChild)
- $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER','DTD_OWNED_PIPELINE_TAPE','DTD_VALIDATION_PUMP_TRACE_FILE','DTD_VALIDATION_PUMP_DETAIL','DTD_OWNED_ADAPTER_TAPE')
+ $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER','DTD_OWNED_PIPELINE_TAPE','DTD_VALIDATION_PUMP_TRACE_FILE','DTD_VALIDATION_PUMP_DETAIL','DTD_OWNED_ADAPTER_TAPE','DTD_OWNED_DRAW_MODE','DTD_OWNED_DRAW_EVENT','DTD_OWNED_DRAW_TAPE')
  $saved=@{}
  foreach ($n in $names) { $saved[$n]=[Environment]::GetEnvironmentVariable($n,'Process') }
  try {
@@ -482,6 +488,11 @@ function Start-DtdMatchedChild {
    $env:DTD_VALIDATION_PUMP_DETAIL='1'
    if ($env:DTD_DIRECT_THREAD_PROBE -ceq '1') { $env:DTD_OWNED_ADAPTER_TAPE=Join-Path (Split-Path -Parent $posePath) 'adapter.csv' }
    } else { $env:DTD_VALIDATION_POSE_TRACE_FILE=$posePath }
+   if ($DrawGateMode -cne 'off') {
+    $env:DTD_OWNED_DRAW_MODE=$DrawGateMode
+    $env:DTD_OWNED_DRAW_EVENT=$drawGateEventName
+    $env:DTD_OWNED_DRAW_TAPE=Join-Path (Split-Path -Parent $posePath) 'draw-gate.csv'
+   }
    if ($PoseCycles) { $env:DTD_VALIDATION_POSE_CYCLES='1' }
   }
   if ($Marker) {
@@ -910,6 +921,12 @@ try {
   $null=New-Item -ItemType Directory -Path $pmxMarkerDir -ErrorAction Stop
   $pmxMarkerPath=Join-Path $pmxMarkerDir 'team.json'
  }
+ if ($DrawGateMode -cne 'off') {
+  $created=$false
+  $drawGateEventName='Local\DTD-Draw-'+[guid]::NewGuid().ToString('N')
+  $drawGateArm=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$drawGateEventName,[ref]$created)
+  if (!$created) { throw 'Owned draw gate event was not created uniquely.' }
+ }
  $app=Start-DtdMatchedChild -Direct:$DirectStartup -CpuCase:([bool]$CpuGrid) -One:$OneWorkerControl -Marker $pmxMarkerPath -Mode $PmxLocalMode -PoseChild:([bool]$PoseDirectory)
  $limit=[Diagnostics.Stopwatch]::StartNew()
  $confirmed=$false
@@ -1116,7 +1133,7 @@ try {
     $traceMarks+=Add-DtdTraceMark $traceState 2
    }
    $wallBefore=Get-DtdWallClockBracket
-   try { $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion) }
+   try { $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion -DrawGateArm $drawGateArm) }
    catch {
     $app.Refresh()
     if ($app.HasExited) {
@@ -1162,7 +1179,7 @@ try {
      $phase | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $record -Encoding utf8 -ErrorAction Stop
      $record
    }
-   try { python (Join-Path $PSScriptRoot 'public_cpu_summary.py') @records }
+   try { if ($DrawGateMode -ceq 'off') { python (Join-Path $PSScriptRoot 'public_cpu_summary.py') @records } }
    finally { foreach ($record in $records) { Remove-Item -LiteralPath $record -Force } }
    if ($VerifyPmxMarker) {
     $PmxEvidenceBus[$PmxCaseIndex]=[ordered]@{
@@ -1195,6 +1212,7 @@ try {
     }
    }
   } finally {
+   if ($drawGateArm) { $drawGateArm.Dispose() }
    if ($traceState) { Remove-Item -LiteralPath $traceState.Dir -Recurse -Force -ErrorAction SilentlyContinue }
    if ($pmxMarkerDir -and (!$app -or $app.HasExited)) {
     Remove-Item -LiteralPath $pmxMarkerDir -Recurse -Force -ErrorAction SilentlyContinue

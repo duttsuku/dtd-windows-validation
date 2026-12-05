@@ -5,7 +5,8 @@ function Measure-PublicDtdCpu {
         [Parameter(Mandatory)][uint32]$EditorThread,
         [Parameter(Mandatory)][scriptblock]$ReadState,
         [Parameter(Mandatory)][ValidateSet('ray-off-play-a','ray-off-stopped','ray-off-play-b')][string]$Label,
-        [ValidateRange(8,20)][int]$Seconds = 12
+        [ValidateRange(8,20)][int]$Seconds = 12,
+        [switch]$DrawGateObservation
     )
     if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
         throw 'CPU capture requires a disposable GitHub-hosted Windows runner.'
@@ -18,9 +19,11 @@ function Measure-PublicDtdCpu {
         $state = & $ReadState
         if ($state.Playing -isnot [bool] -or $state.Playing -ne $expectedPlaying -or
             $state.NormalMode -ne $true -or $state.MmeEnabled -ne $false -or
-            $state.CursorProxy -isnot [double] -or ![double]::IsFinite($state.CursorProxy) -or
-            $state.CursorProxy -lt 0 -or [string]::IsNullOrWhiteSpace($state.Layout)) {
-            throw 'Cannot verify expected playback, visible model, and default graphics mode.'
+            [string]::IsNullOrWhiteSpace($state.Layout)) {
+            throw 'Cannot verify expected playback state, layout and default graphics mode.'
+        }
+        if (!$DrawGateObservation -and ($state.CursorProxy -isnot [double] -or ![double]::IsFinite($state.CursorProxy) -or $state.CursorProxy -lt 0)) {
+            throw 'Cannot verify the motion pixel proxy.'
         }
         return $state
     }
@@ -68,12 +71,14 @@ function Measure-PublicDtdCpu {
     }
     if ($Editor.HasExited -or $Editor.StartTime.ToFileTimeUtc() -ne $created) { throw 'Editor lifetime changed.' }
     $viewAfter = Assert-State
-    $motion = [math]::Abs($viewAfter.CursorProxy - $viewBefore.CursorProxy)
-    if ($viewAfter.Layout -cne $viewBefore.Layout -or
-        ($expectedPlaying -and $motion -lt 3.0) -or
-        (!$expectedPlaying -and $motion -gt 1.0)) {
-        throw 'Model movement does not confirm expected playback; reject the sample.'
+    $motion=$null
+    if (!$DrawGateObservation) {
+        $motion = [math]::Abs($viewAfter.CursorProxy - $viewBefore.CursorProxy)
+        if (($expectedPlaying -and $motion -lt 3.0) -or (!$expectedPlaying -and $motion -gt 1.0)) {
+            throw 'Model movement does not confirm expected playback; reject the sample.'
+        }
     }
+    if ($viewAfter.Layout -cne $viewBefore.Layout) { throw 'Editor layout changed during phase.' }
     $records = @(
         foreach ($key in $beginRows.Keys) {
             if (!$endRows.ContainsKey($key)) { continue }
@@ -92,6 +97,7 @@ function Measure-PublicDtdCpu {
         outer_begin=$outerBegin; inner_begin=$innerBegin; inner_end=$innerEnd; outer_end=$outerEnd
         frequency=[Diagnostics.Stopwatch]::Frequency; process_cpu=($cpu1-$cpu0); threads=$records
         observed_model_movement_px=$motion
+        draw_gate_observation=[bool]$DrawGateObservation
         native_thread_start=$nativeBefore; native_thread_end=$nativeAfter
     }
 }

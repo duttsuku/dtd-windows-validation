@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedDrawGate)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -37,6 +37,7 @@ if ($PoseProbe) {
     git -C $Source apply --check $poseProbePatch
     git -C $Source apply $poseProbePatch
 }
+if ($OwnedDrawGate -and !$ResidualProbe) { throw 'Owned draw gate requires the residual observer.' }
 if ($ResidualProbe) {
     if ($PoseProbe -or $PmxObservedTeam) { throw 'Select one standalone diagnostic configuration.' }
     foreach ($name in 'pipeline.patch','pump.patch','adapter.patch') {
@@ -44,6 +45,11 @@ if ($ResidualProbe) {
         git -C $Source apply --check $diag
         git -C $Source apply $diag
     }
+}
+if ($OwnedDrawGate) {
+    $drawPatch=Join-Path $Root 'diagnostics/owned_draw_gate.patch'
+    git -C $Source apply --check $drawPatch
+    git -C $Source apply $drawPatch
 }
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
@@ -68,6 +74,7 @@ try {
     if ($PmxObservedTeam) { $pmxOpts+='-DDTD_VALIDATION_PMX_SKINNING_DIAG=ON' }
     if ($PoseProbe) { $pmxOpts+='-DDTD_VALIDATION_POSE_PROBE=ON' }
     if ($ResidualProbe) { $pmxOpts+='-DDTD_VALIDATION_PUMP_PROBE=ON' }
+    if ($OwnedDrawGate) { $pmxOpts+='-DDTD_OWNED_DRAW_GATE_DIAG=ON' }
     cmake -S . -B out/ci/build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" -DBUILD_TESTING=OFF -DMIKUDANCESTUDIO_DIAG=OFF -DDTD_PUBLIC_VALIDATION=ON "-DDTD_PUBLIC_RESOURCE_DIR=$Pack" @pmxOpts
     cmake --build out/ci/build --config Release --target MikuDanceStudio MMDxShow --parallel 4
     $release=Join-Path $Source 'out/ci/build/Release'

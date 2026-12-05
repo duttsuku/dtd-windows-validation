@@ -7,7 +7,8 @@ function Invoke-PublicDtdCpuAba {
         [Parameter(Mandatory)][Diagnostics.Process]$Editor,
         [Parameter(Mandatory)][IntPtr]$Window,
         [Parameter(Mandatory)][string]$Motion,
-        [ValidateRange(8,20)][int]$Seconds=12
+        [ValidateRange(8,20)][int]$Seconds=12,
+        [Threading.EventWaitHandle]$DrawGateArm
     )
     if (!$env:RUNNER_TEMP -or !$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
         throw 'Requires the hosted Windows smoke-test runner.'
@@ -155,7 +156,17 @@ public static class DtdCpuWindow {
         if ([DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id) -ne $tid) {
             throw 'Editor changed during the measurement.'
         }
-        $view=Read-PublicDtdViewport -Window $Window
+        if ($DrawGateArm) {
+            $r=[DtdPublicWindow+R]::new()
+            if (![DtdPublicWindow]::GetClientRect($Window,[ref]$r) -or $r.Right-$r.Left -lt 640 -or $r.Bottom-$r.Top -lt 420) {
+                throw 'Cannot confirm owned editor layout.'
+            }
+            # The raw native playback cursor is validated by the sealed gate tape,
+            # not by model pixels (intentional omission in B).
+            $view=[pscustomobject]@{Layout="$($r.Left),$($r.Top),$($r.Right),$($r.Bottom)"}
+        } else {
+            $view=Read-PublicDtdViewport -Window $Window
+        }
         [pscustomobject]@{
             Playing=[DtdCpuWindow]::PlayState($Window)
             NormalMode=![DtdCpuWindow]::MenuChecked($Window,299,0)
@@ -192,12 +203,18 @@ public static class DtdCpuWindow {
         $picker=[DtdCpuWindow]::FindMotionPicker($Window,[uint32]$Editor.Id)
     } while ($picker -ne [IntPtr]::Zero -and $pickerWait.Elapsed.TotalSeconds -lt 10)
     if ($picker -ne [IntPtr]::Zero) { throw 'The motion picker did not close or a motion error dialog appeared.' }
+    if ($DrawGateArm) {
+        $armState=& $read
+        if ($armState.Playing -or !$armState.NormalMode -or $armState.MmeEnabled -or !$DrawGateArm.Set()) {
+            throw 'Could not arm owned draw gate in stopped, normal, MME-off editor.'
+        }
+    }
     try {
         foreach ($phase in 'ray-off-play-a','ray-off-stopped','ray-off-play-b') {
             $null=[DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id)
             [DtdCpuWindow]::SetPlayState($Window,($phase -ne 'ray-off-stopped'))
             Start-Sleep -Seconds 1
-            Measure-PublicDtdCpu -Editor $Editor -EditorThread $tid -ReadState $read -Label $phase -Seconds $Seconds
+            Measure-PublicDtdCpu -Editor $Editor -EditorThread $tid -ReadState $read -Label $phase -Seconds $Seconds -DrawGateObservation:([bool]$DrawGateArm)
         }
     } finally {
         try {

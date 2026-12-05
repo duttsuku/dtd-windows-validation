@@ -1,0 +1,264 @@
+--- /dev/null
++++ b/include/mikudancestudio/dtd_owned_draw_gate.hpp
+@@ -0,0 +1,139 @@
++#pragma once
++// Research-only. Do not build this into the regular desktop executable.
++#ifdef DTD_OWNED_DRAW_GATE_DIAG
++#include <Windows.h>
++#include <d3d9.h>
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include <cwchar>
++#include <cmath>
++namespace dtd_owned_draw_gate {
++enum class Mode { off, submit, omit };
++enum class Outcome : unsigned { submitted=1, omitted=2, non_direct=3 };
++struct Record {
++    long long q0{}, q1{}, cursorUs{};
++    unsigned route{}, status{}, hr{};
++};
++struct Gate {
++    HANDLE ready{nullptr};
++    wchar_t tape[MAX_PATH]{};
++    Mode mode{Mode::off};
++    DWORD owner{};
++    LARGE_INTEGER hz{};
++    bool armed{};
++    std::array<Record,8192> records{};
++    unsigned used{}, lost{};
++    volatile LONG foreign{};
++    Gate() noexcept {
++        wchar_t choice[12]{}, key[64]{};
++        const DWORD n=GetEnvironmentVariableW(L"DTD_OWNED_DRAW_MODE",choice,12);
++        const DWORD k=GetEnvironmentVariableW(L"DTD_OWNED_DRAW_EVENT",key,64);
++        const DWORD t=GetEnvironmentVariableW(L"DTD_OWNED_DRAW_TAPE",tape,MAX_PATH);
++        constexpr wchar_t prefix[]=L"Local\\DTD-Draw-";
++        constexpr unsigned pn=sizeof prefix/sizeof *prefix-1;
++        if (!t || t>=MAX_PATH || k!=pn+32 || std::wcsncmp(key,prefix,pn)!=0 || !QueryPerformanceFrequency(&hz) || hz.QuadPart<=0)
++            return;
++        for (unsigned j=pn;j<pn+32;++j) {
++            const auto c=key[j];
++            if (!((c>=L'0' && c<=L'9') || (c>=L'a' && c<=L'f'))) return;
++        }
++        const bool submit=n==6 && std::wcscmp(choice,L"submit")==0;
++        const bool omit=n==4 && std::wcscmp(choice,L"omit")==0;
++        if (!submit && !omit) return;
++        ready=OpenEventW(SYNCHRONIZE,FALSE,key);
++        if (!ready) return;
++        owner=GetCurrentThreadId();
++        mode=submit ? Mode::submit : Mode::omit;
++    }
++    bool waitAlreadyArmed() noexcept {
++        if (mode==Mode::off) return false;
++        if (GetCurrentThreadId()!=owner) { InterlockedIncrement(&foreign); return false; }
++        if (!armed) {
++            const auto state=WaitForSingleObject(ready,0);
++            if (state==WAIT_OBJECT_0) armed=true;
++            else if (state!=WAIT_TIMEOUT) ++lost;
++        }
++        return armed;
++    }
++    void record(long long a,long long b,int route,Outcome status,long long cursor,HRESULT hr=0) noexcept {
++        if (a<0 || b<a || used==records.size()) { ++lost; return; }
++        records[used++]={a,b,cursor,static_cast<unsigned>(route),static_cast<unsigned>(status),static_cast<unsigned>(hr)};
++    }
++    ~Gate() {
++        if (mode==Mode::off) return;
++        CloseHandle(ready);
++        HANDLE f=CreateFileW(tape,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++        if (f==INVALID_HANDLE_VALUE) return;
++        char buf[180]{};
++        auto emit=[&](int n) {
++            if (n<=0 || static_cast<unsigned>(n)>=sizeof buf) return false;
++            DWORD written{};
++            return WriteFile(f,buf,static_cast<DWORD>(n),&written,nullptr) && written==static_cast<DWORD>(n);
++        };
++        bool ok=emit(std::snprintf(buf,sizeof buf,"DTD_MAIN_DRAW_GATE_V1,%lu,%lu,%lld,%s\n",
++          static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(owner),hz.QuadPart,
++          mode==Mode::submit ? "submit" : "omit"));
++        for(unsigned i=0;ok && i<used;++i) {
++            const auto& r=records[i];
++            if (r.status==static_cast<unsigned>(Outcome::submitted))
++                ok=emit(std::snprintf(buf,sizeof buf,"%u,%lld,%lld,%u,%u,%08x,%lld\n",i+1,r.q0,r.q1,r.route,r.status,r.hr,r.cursorUs));
++            else
++                ok=emit(std::snprintf(buf,sizeof buf,"%u,%lld,%lld,%u,%u,-,%lld\n",i+1,r.q0,r.q1,r.route,r.status,r.cursorUs));
++        }
++        if (ok) emit(std::snprintf(buf,sizeof buf,"end,%u,%u,%ld,%u\n",used,lost,static_cast<long>(foreign),
++                                  armed ? 1U : 0U));
++        CloseHandle(f);
++    }
++};
++inline long long now() noexcept { LARGE_INTEGER t{}; return QueryPerformanceCounter(&t) ? t.QuadPart : -1; }
++struct Target {
++    Gate* gate;
++    long long cursorUs;
++    bool visited{};
++};
++inline thread_local Target* target = nullptr;
++inline Gate& gate_instance() { static Gate gate; return gate; }
++
++template<class Issue>
++void dispatch(float playbackCursor, Issue&& issue) {
++    auto& gate=gate_instance();
++    if (!gate.waitAlreadyArmed()) { issue(); return; }
++    if (target != nullptr) {
++        ++gate.lost;
++        auto* saved=target;
++        target=nullptr;
++        issue();
++        target=saved;
++        return;
++    }
++    const auto us=std::isfinite(playbackCursor) && playbackCursor>=0 && playbackCursor<=600
++        ? static_cast<long long>(playbackCursor*1000000.0) : -1;
++    Target active{&gate,us,false};
++    target=&active;
++    issue();
++    target=nullptr;
++    if (!active.visited) {
++        const auto tick=now();
++        gate.record(tick,tick,0,Outcome::non_direct,us);
++    }
++}
++
++template<class Issue>
++HRESULT terminal(int actualRoute, Issue&& issue) {
++    auto* active=target;
++    if (!active) return issue();
++    if (active->visited) { ++active->gate->lost; return issue(); }
++    active->visited=true;
++    const auto start=now();
++    if (active->gate->mode==Mode::omit) {
++        active->gate->record(start,now(),actualRoute,Outcome::omitted,active->cursorUs);
++        return D3D_OK; // Synthetic only for this omitted call; tape records no HRESULT.
++    }
++    const HRESULT hr=issue();
++    active->gate->record(start,now(),actualRoute,Outcome::submitted,active->cursorUs,hr);
++    return hr;
++}
++
++}
++#endif
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -373,6 +373,15 @@
+     ${CMAKE_CURRENT_SOURCE_DIR}/include          # d3dx_api.hpp (typed forwarding to PE imports)
+ )
+ target_compile_definitions(MMEffect PUBLIC MIKUDANCESTUDIO_MME_EMBEDDED=1)
++option(DTD_OWNED_DRAW_GATE_DIAG "Owned draw-submission test only" OFF)
++if(DTD_OWNED_DRAW_GATE_DIAG)
++    if(NOT DTD_PUBLIC_VALIDATION)
++        message(FATAL_ERROR "Owned draw diagnostic requires public validation resources")
++    endif()
++    target_compile_definitions(mikudancestudio_core PRIVATE DTD_OWNED_DRAW_GATE_DIAG=1)
++    target_compile_definitions(MMEffect PRIVATE DTD_OWNED_DRAW_GATE_DIAG=1)
++endif()
++
+ target_link_libraries(MMEffect PUBLIC D3DXRuntime)
+ target_link_libraries(MMEffect PRIVATE
+     user32       # Windows, menus and messages
+--- a/src/render/mme/mme_bridge.cpp
++++ b/src/render/mme/mme_bridge.cpp
+@@ -21,6 +21,7 @@
+ #include "mikudancestudio/mme_bridge.hpp"
+ 
+ #include <Windows.h>
++#include "mikudancestudio/dtd_owned_draw_gate.hpp"
+ #include "mikudancestudio/dtd_render_tape.hpp"
+ #include <string.h>
+ 
+@@ -250,8 +251,13 @@
+                              unsigned int min_vertex_index, unsigned int vertex_count,
+                              unsigned int start_index, unsigned int primitive_count) {
+     if (!g_deviceRegistered)
++#ifdef DTD_OWNED_DRAW_GATE_DIAG
++        return dtd_owned_draw_gate::terminal(1, [&] { return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index, vertex_count,
++                                            start_index, primitive_count); });
++#else
+         return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index, vertex_count,
+                                             start_index, primitive_count);
++#endif
+     return MmeHostDrawIndexedPrimitive(device, type, base_vertex_index, min_vertex_index,
+                                        vertex_count, start_index, primitive_count);
+ }
+--- a/third_party/mmeffect/src/mme_host.cpp
++++ b/third_party/mmeffect/src/mme_host.cpp
+@@ -8,6 +8,7 @@
+ // PMM tracking and texture records) unchanged into exports the host can call directly. State capture still uses
+ // device-state inspection + Exp* host queries, matching the original.
+ #include "mme_host_api.h"
++#include "mikudancestudio/dtd_owned_draw_gate.hpp"
+ 
+ #include <cstdio>
+ #include <cstring>
+@@ -539,6 +540,12 @@
+                                               unsigned int primitive_count)
+ {
+     if (g_mmh.effectsDisabled || g_host.endSceneFired != 0) {
++#ifdef DTD_OWNED_DRAW_GATE_DIAG
++        if (g_mmh.effectsDisabled) {
++            return dtd_owned_draw_gate::terminal(2, [&] { return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index,
++                                            vertex_count, start_index, primitive_count); });
++        }
++#endif
+         return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index,
+                                             vertex_count, start_index, primitive_count);
+     }
+--- a/third_party/mmeffect/src/mmeffect/callbacks.cpp
++++ b/third_party/mmeffect/src/mmeffect/callbacks.cpp
+@@ -32,6 +32,7 @@
+ #include "anime_texture.h"  // MmeAnimeOnDeviceLost / MmeAnimeOnDeviceReset
+ #include "ini_file.h"
+ #include "mme_context.h"
++#include "mikudancestudio/dtd_owned_draw_gate.hpp"
+ #include "mme_globals.h"
+ #include "mme_log.h"
+ #include "mme_ui.h"     // MmeUiInstallOffscreenSubclass (the 0x180055b10 proc)
+@@ -72,10 +73,15 @@
+             return;
+         }
+         if (device != nullptr) {
+-            // device slot 0x290 = DrawIndexedPrimitive pass-through [L49].
++#ifdef DTD_OWNED_DRAW_GATE_DIAG
++        (void)dtd_owned_draw_gate::terminal(3, [&] { return device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(type),
++                                         baseVertexIndex, minVertexIndex,
++                                         vertexCount, startIndex, primitiveCount); });
++#else
+             device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(type),
+                                          baseVertexIndex, minVertexIndex,
+                                          vertexCount, startIndex, primitiveCount);
++#endif
+         }
+         return;
+     }
+--- a/src/render/model_renderers.cpp
++++ b/src/render/model_renderers.cpp
+@@ -7,6 +7,7 @@
+ #include "mikudancestudio/mmd_math.hpp"
+ #endif
+ #include <Windows.h>
++#include "mikudancestudio/dtd_owned_draw_gate.hpp"
+ #include <d3d9.h>
+ 
+ #include <algorithm>
+@@ -852,6 +853,19 @@
+                         DumpMaterialState(app, device, model, record, i, firstIndex);
+                         stateDumped = true;
+                     }
++#ifdef DTD_OWNED_DRAW_GATE_DIAG
++                    // Exact public fixture identity is also pinned by the launcher SHA-256.
++                    constexpr char fixtureName[] = "DTD CPU grid";
++                    if (state.pmxVertices != nullptr && state.vertexCount == 24576
++                        && state.materialCount == 1 && firstIndex == 0 && indexCount == 145542
++                        && std::memcmp(state.name, fixtureName, sizeof fixtureName) == 0) {
++                        dtd_owned_draw_gate::dispatch(app->PlaybackCursorSeconds(), [&] {
++                            return mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0,
++                                                              state.vertexCount, firstIndex, indexCount / 3);
++                        });
++                        return;
++                    }
++#endif
+                     mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
+                                               firstIndex, indexCount / 3);
+                 };
