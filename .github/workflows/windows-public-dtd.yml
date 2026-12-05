@@ -43,7 +43,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedSelectorWorld -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -OwnedSelectorWorld -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
