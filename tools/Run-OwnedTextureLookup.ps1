@@ -37,23 +37,52 @@ try {
     }
     $result=@{}
     $previousBirth=0
-    foreach ($mode in 'early','late') {
+    foreach ($mode in 'structure','early','late') {
         $own=Join-Path $caseRoot $mode
         $null=New-Item -ItemType Directory -Path $own
-        $env:DTD_OWNED_TEXTURE_LOOKUP_MODE='C'
+        $expectedMode=if($mode -ceq 'structure'){'S'}else{'C'}
+        $env:DTD_OWNED_TEXTURE_LOOKUP_MODE=$expectedMode
         $env:DTD_OWNED_TEXTURE_LOOKUP_OUT=Join-Path $own 'lookup.json'
         # The recognized CPU switch requires both names; scout returns before any motion action.
-        $p=if($mode -ceq 'early'){$early}else{$late}
+        $p=if($mode -cin ('early','structure')){$early}else{$late}
         & "$PSScriptRoot/Smoke-PublicDTD.ps1" -Workspace $w -PoseDirectory $own -ResidualScout -PmxCpuOnly -CpuGrid $p -CpuMotion 'owned-texture-scout-no-motion'
         $jsonFile=Get-Item -LiteralPath $env:DTD_OWNED_TEXTURE_LOOKUP_OUT
         if ($jsonFile -isnot [IO.FileInfo] -or $jsonFile.LinkType -or $jsonFile.Length -gt 8192) { throw 'Lookup receipt shape rejected.' }
         $native=Get-Content -LiteralPath $jsonFile.FullName -Raw | ConvertFrom-Json
         $ui=Get-Content -LiteralPath (Join-Path $own 'texture-ui.json') -Raw | ConvertFrom-Json
-        if ($native.schema -ne 1 -or $native.mode -cne 'C' -or $native.complete -ne $true -or $native.pid -ne $ui.pid -or
+        if ($native.schema -ne 1 -or $native.mode -cne $expectedMode -or $native.complete -ne $true -or $native.pid -ne $ui.pid -or
             $native.tid -ne $ui.tid -or $ui.pid -lt 1 -or $ui.tid -lt 1 -or $ui.birth -le $previousBirth -or
             $ui.normal_effects_off -ne $true -or $ui.green -lt 120 -or $native.warm -ne 4 -or $native.draws -ne 16 -or
             $native.errors -ne 0 -or $native.cycles -ne 0 -or $native.bins.Count -ne 20) { throw 'Native texture receipt rejected.' }
         $previousBirth=$ui.birth
+        $visits=@($native.visits)
+        $visitCount=0
+        $fixedTrueCount=0
+        $routes=@{}
+        foreach($v in $visits) {
+            if($v.Count -ne 3 -or $v[0] -notin 0,1,2 -or $v[1] -lt 0 -or $v[1] -gt 63 -or $v[2] -lt 1 -or $v[2] -gt 16) {
+                throw 'Structural scope bin was malformed.'
+            }
+            $key=([string]$v[0])+':'+([string]$v[1])
+            if($routes.ContainsKey($key)){throw 'Structural scope bin was duplicated.'}
+            $routes[$key]=[int]$v[2]
+            $visitCount+=[int]$v[2]
+            if($v[0] -eq 0 -and $v[1] -eq 19){$fixedTrueCount+=[int]$v[2]}
+        }
+        if($visitCount -ne 16){throw 'Structural evidence did not cover the intended 16 actual draws.'}
+        if($mode -ceq 'structure') {
+            for($i=0;$i -lt 20;++$i) {
+                $z=$native.bins[$i]
+                if($z.Count -ne 5 -or $z[0] -ne [Math]::Floor($i/5.0) -or $z[1] -ne ($i%5) -or
+                   $z[2] -ne 0 -or $z[3] -ne 0 -or $z[4] -ne 0) {throw 'Structure mode must not instrument lookups.'}
+            }
+            @{status='owned_texture_native_route_census';draws=16;route_and_native_effect_bits=$routes;fixed_host_healthy_mme_gui_off_and_no_binding=$fixedTrueCount;
+              native_off_lookup_comparison_eligible=$($fixedTrueCount -eq 16);scope='Configured normal UI with MME and self shadow switched off using stock menus; no forced renderer.'} |
+              ConvertTo-Json -Compress -Depth 5 | Write-Host
+            if($fixedTrueCount -ne 16) {return}
+            continue
+        }
+        if($fixedTrueCount -ne 16){throw 'Configured actual lookup route changed between owned controls.'}
         $sum=@{}
         for ($i=0; $i -lt 20; $i++) {
             $bin=$native.bins[$i]

@@ -978,7 +978,7 @@ try {
    break
   }
   if (!$DirectStartup -and !$modelPickerOpened -and $editorEnabled) {
-   if ($env:DTD_OWNED_TEXTURE_LOOKUP_MODE -ceq 'C') {
+   if ($env:DTD_OWNED_TEXTURE_LOOKUP_MODE -cin ('S','C')) {
     $status=[DtdPublicWindow]::PoseMenuState($hwnd,[uint32]$app.Id)
     if ($status -ceq 'mme-checked') {
      if (!$textureAsked) {
@@ -1140,7 +1140,7 @@ try {
   $poseWindow=Measure-EmptyDtd $app $hwnd
   return
  }
- if ($env:DTD_OWNED_TEXTURE_LOOKUP_MODE -ceq 'C') {
+ if ($env:DTD_OWNED_TEXTURE_LOOKUP_MODE -cin ('S','C')) {
    if (!$CpuGrid -or !$ResidualScout -or !$PmxCpuOnly -or !$PoseDirectory -or $OneWorkerControl -or $VerifyPmxMarker -or
        $env:DTD_OWNED_TEXTURE_LOOKUP_OUT -cne (Join-Path $poseDir.FullName 'lookup.json')) { throw 'Texture scout requires dedicated owned scope.' }
    $pidValue=[uint32]$app.Id
