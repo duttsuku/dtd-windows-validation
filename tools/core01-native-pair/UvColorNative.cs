@@ -101,18 +101,15 @@ public sealed class UvColorNative {
         GetWindow(picker,4)==owner&&Kind(picker)=="#32770"&&Caption(picker)==title,
         "Owned picker identity changed");
  }
- void PickFile(IntPtr owner,int command,string title,string path) {
-   Post(owner,0x111,command,IntPtr.Zero);
-   var picker=WaitOne(owner,h=>Caption(h)==title);
-   CheckPicker(picker,owner,title);
+ IntPtr ReadUniqueFilenameEdit(IntPtr picker,out string inventory) {
    var comboEdits=new HashSet<IntPtr>();
    var edt1=new List<IntPtr>(); var inCmb13=new List<IntPtr>(); var all=new List<IntPtr>();
-   var inventory=new StringBuilder();
+   var seen=new StringBuilder();
    EnumChildWindows(picker,(h,u)=>{
        if(!PickerChild(h,picker)||!IsWindowVisible(h)||!IsWindowEnabled(h))return true;
        string k=Kind(h); int id=GetDlgCtrlID(h);
-       if(inventory.Length<350&&k.Length>0)
-           inventory.AppendFormat("{0}:{1:x} ",k,id);
+       if(seen.Length<350&&k.Length>0)
+           seen.AppendFormat("{0}:{1:x} ",k,id);
        if((k=="ComboBox"||k=="ComboBoxEx32")&&InFileCombo(h,picker)) {
            var info=new Cbi{Size=Marshal.SizeOf(typeof(Cbi))};
            if(GetComboBoxInfo(h,ref info)&&ValidEdit(info.Edit,picker)&&InFileCombo(info.Edit,picker))
@@ -132,7 +129,40 @@ public sealed class UvColorNative {
        if(named.Count==1)foreach(var h in named)edit=h;
        else if(named.Count==0&&all.Count==1)edit=all[0];
    }
-   Need(ValidEdit(edit,picker),"Owned filename structure did not identify one control. " + inventory);
+   inventory=seen.ToString();
+   return ValidEdit(edit,picker)?edit:IntPtr.Zero;
+ }
+ IntPtr WaitOwnedExportFilename(IntPtr picker,IntPtr owner,string title) {
+   const long deadlineMs=1800;
+   var clock=System.Diagnostics.Stopwatch.StartNew();
+   IntPtr previous=IntPtr.Zero;
+   string inventory="";
+   while(clock.ElapsedMilliseconds<deadlineMs) {
+       CheckPicker(picker,owner,title);
+       var current=ReadUniqueFilenameEdit(picker,out inventory);
+       CheckPicker(picker,owner,title);
+       long left=deadlineMs-clock.ElapsedMilliseconds;
+       if(left<=0) break;
+       if(current!=IntPtr.Zero&&current==previous&&ValidEdit(current,picker))
+           return current;
+       previous=current;
+       Thread.Sleep((int)Math.Min(25L,left));
+   }
+   throw new InvalidOperationException("Owned export filename not uniquely stable within 1800 ms. "+inventory);
+ }
+ void PickFile(IntPtr owner,int command,string title,string path) {
+   Post(owner,0x111,command,IntPtr.Zero);
+   var picker=WaitOne(owner,h=>Caption(h)==title);
+   CheckPicker(picker,owner,title);
+   IntPtr edit;
+   if(owner==editor&&command==276&&title=="render to picture file")
+       edit=WaitOwnedExportFilename(picker,owner,title);
+   else {
+       string inventory;
+       edit=ReadUniqueFilenameEdit(picker,out inventory);
+       Need(edit!=IntPtr.Zero,"Owned filename structure did not identify one control. "+inventory);
+   }
+   Need(ValidEdit(edit,picker),"Owned filename edit changed before writing");
    CheckPicker(picker,owner,title);
    IntPtr z;
    Need(WriteText(edit,12,IntPtr.Zero,path,0x22,1500,out z)!=IntPtr.Zero&&z!=IntPtr.Zero,

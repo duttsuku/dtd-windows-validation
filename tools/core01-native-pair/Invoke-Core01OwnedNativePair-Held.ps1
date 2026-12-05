@@ -83,7 +83,7 @@ $helperPins=[ordered]@{
   'DtdCpuWindow.owned-vmd.cs'='1f9d774152993fcb15628323bf441da74916224f815a94b9b3e56c244fdeb871'
   'DtdPublicWindow.multi.cs'='14a4110c22d6f26415da3fa7021dc1d88d8c1d7b4cda64a2ab11a3b5f8bbf39a'
   'DtdMultiVmdUi.Frame41.cs'='02531bf930ed2ba0e9aecd067088b21c2b8d6b7321ee9d710166228c2d20c7dd'
-  'UvColorNative.cs'='b1c5c8a052db645ea60e28d4aef180dee1705a254417c5d3a47ec80626e92665'
+  'UvColorNative.cs'='107adcf3bdb35452b6e34256cbb2fb86cb37aa8afa47e939f9da99e3a1e2a3ca'
   'core01-picker.ps1'='eed37932e60ee0308438b6398eb45dcba08046eb173d402b433e2aa8d0295638'
   'core01-reducer.py'='5ba79f3fc5178a2cb54ead0c73b47b18307ca2e71a32f190e84a2af7e81c5b36'
 }
