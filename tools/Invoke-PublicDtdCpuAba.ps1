@@ -182,15 +182,16 @@ public static class DtdCpuWindow {
         Start-Sleep -Milliseconds 150
         $null=[DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id)
         $picker=[DtdCpuWindow]::FindMotionPicker($Window,[uint32]$Editor.Id)
-    } while (!$picker -and $pickerWait.Elapsed.TotalSeconds -lt 10)
-    if (!$picker) { throw 'The owned motion picker was not found.' }
+    } while ($picker -eq [IntPtr]::Zero -and $pickerWait.Elapsed.TotalSeconds -lt 10)
+    if ($picker -eq [IntPtr]::Zero) { throw 'The owned motion picker was not found.' }
+    Write-Host 'Found the motion picker owned by the test editor.'
     [DtdCpuWindow]::SubmitMotionPicker($Window,[uint32]$Editor.Id,$picker,$motionItem.FullName)
     $pickerWait.Restart()
     do {
         Start-Sleep -Milliseconds 150
         $picker=[DtdCpuWindow]::FindMotionPicker($Window,[uint32]$Editor.Id)
-    } while ($picker -and $pickerWait.Elapsed.TotalSeconds -lt 10)
-    if ($picker) { throw 'The motion picker did not close.' }
+    } while ($picker -ne [IntPtr]::Zero -and $pickerWait.Elapsed.TotalSeconds -lt 10)
+    if ($picker -ne [IntPtr]::Zero) { throw 'The motion picker did not close or a motion error dialog appeared.' }
     try {
         foreach ($phase in 'ray-off-play-a','ray-off-stopped','ray-off-play-b') {
             $null=[DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id)
