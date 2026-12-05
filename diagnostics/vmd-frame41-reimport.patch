@@ -1,0 +1,126 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -69,6 +69,9 @@
+ #include "mikudancestudio/globals.hpp"
+ #if defined(DTD_VALIDATION_VMD_PACKED_EVIDENCE) && defined(DTD_VALIDATION_VMD_PACKED_BONES) && defined(DTD_VALIDATION_VMD_BONE_TAPE) && defined(DTD_VALIDATION_VMD_TAIL_HINT)
+ #include "mikudancestudio/VmdPackedEvidence.hpp"
++#endif
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++#include "mikudancestudio/VmdMultisectionReimportTape.hpp"
+ #endif
+ #include "mikudancestudio/model.hpp"
+ #if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
+@@ -369,6 +372,9 @@
+     // Even if no matching keys are ultimately registered, clearing the
+     // allocation marks and updating undo state can modify the model.
+     mayHaveModified = true;
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    vmd_reimport::Tape reimport(app,fileHandle,ver==2,boneKeyCount,model,s.state.currentFrame);
++#endif
+     // clear the allocation marks of all three key arrays
+     mikudancestudio::mdl::BoneKey* const bkeys = model->boneKeys;
+     mikudancestudio::mdl::MorphKey* const mkeys = model->morphKeys;
+@@ -540,6 +546,10 @@
+     multisectionTape.mark(1,boneOk!=0);
+     const bool multiPackedCompleteAtBoneEnd=packedBoneReader.complete();
+ #endif
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    reimport.mark(1,boneOk!=0);
++    const bool reimportReaderFinished=packedBoneReader.complete();
++#endif
+     ResetMorphKeyCursor(model);
+ 
+     // morph keys
+@@ -568,6 +578,9 @@
+ #if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
+     multisectionTape.mark(2,morphOk!=0);
+ #endif
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    reimport.mark(2,morphOk!=0);
++#endif
+     // camera/light/self-shadow counts are parsed and discarded
+     _read(fileHandle, &count, 4);
+     _read(fileHandle, &count, 4);
+@@ -575,6 +588,9 @@
+     if (_read(fileHandle, &count, 4) > 0) {
+ #if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
+         multisectionTape.mark(3,count==4);
++#endif
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++        reimport.mark(3,count==4);
+ #endif
+         ResetDisplayKeyCursor(model);
+         unsigned char ikOk = 1;
+@@ -615,11 +631,17 @@
+ #if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
+         multisectionTape.mark(4,ikOk!=0);
+ #endif
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++        reimport.mark(4,ikOk!=0);
++#endif
+     }
+ 
+ #if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
+     multisectionTape.finish(model,s.state.currentFrame,packedBoneReader.packed_records(),
+                             multiPackedCompleteAtBoneEnd);
++#endif
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    reimport.finish(model,s.state.currentFrame,packedBoneReader.packed_records(),reimportReaderFinished);
+ #endif
+     _close(fileHandle);
+     PanelPaint(app);      // 0x414610
+--- a/src/window/command_impl.cpp
++++ b/src/window/command_impl.cpp
+@@ -32,6 +32,9 @@
+ 
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/model.hpp"
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++#include "mikudancestudio/VmdMultisectionReimportTape.hpp"
++#endif
+ #include "mikudancestudio/ported_funcs.hpp"
+ #if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
+ #include "mikudancestudio/VmdMultisectionCallerTape.hpp"
+@@ -446,6 +449,10 @@
+     if (mayHaveModified) {
+         app->SceneModified() = 1;       // 0x46C2A0 [0xA1B31]
+         app->PhysicsResetPending() = 1; // 0x469B0D [0x9FCC1]
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++        vmd_reimport::Tape::action(app,app->SelectedModel(),1,app->state.currentFrame,
++            app->SceneModified()!=0,app->PhysicsResetPending()!=0);
++#endif
+ #if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
+         vmd_multi_caller::write_after_import(app->state.currentFrame,
+             app->SceneModified()!=0,app->PhysicsResetPending()!=0,app->CameraMode()!=0);
+--- a/src/window/command_frame_edit.cpp
++++ b/src/window/command_frame_edit.cpp
+@@ -19,6 +19,9 @@
+ #include "mikudancestudio/global_key_layout.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++#include "mikudancestudio/VmdMultisectionReimportTape.hpp"
++#endif
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+ #include "frame_clipboard.hpp"
+@@ -519,6 +522,9 @@
+     mdl::ModelRecord* model = ActiveModel(app);
+     mdl::ModelRecord& record = *model;
+     UndoModelEdit(model, app->state.currentFrame);
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    vmd_reimport::Tape::action(app,model,2,app->state.currentFrame);
++#endif
+     const std::int32_t cnt = record.UndoCursor();
+     if (record.undoRings[0].slots[cnt].operation == mdl::UndoOperation::Empty) {
+         EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), FALSE);
+@@ -552,6 +558,9 @@
+     mdl::ModelRecord* model = ActiveModel(app);
+     mdl::ModelRecord& record = *model;
+     RedoModelEdit(model, app->state.currentFrame);
++#if defined(DTD_VALIDATION_VMD_REIMPORT) && defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    vmd_reimport::Tape::action(app,model,3,app->state.currentFrame);
++#endif
+     if (record.UndoCursor() == record.LatestUndoCursor()) {
+         EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
+         record.redoDirty = 0;

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe,[switch]$VmdMultisectionProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe,[switch]$VmdMultisectionProbe,[switch]$OwnedVmdReimport)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -79,6 +79,17 @@ if ($VmdMultisectionProbe) {
         git -C $Source apply $p
     }
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_MULTISECTION=1)"
+}
+if ($OwnedVmdReimport) {
+    if (!$VmdMultisectionProbe -or $VmdBoundaryProbe) { throw 'Reimport proof requires the exact owned multisection lane.' }
+    Copy-Item -LiteralPath (Join-Path $Root 'diagnostics/VmdMultisectionReimportTape.hpp') -Destination (Join-Path $Source 'include/mikudancestudio/VmdMultisectionReimportTape.hpp')
+    $p=Join-Path $Root 'diagnostics/vmd-frame41-reimport.patch'
+    git -C $Source apply --check --whitespace=error $p
+    git -C $Source apply --whitespace=error $p
+    $p=Join-Path $Root 'diagnostics/vmd-frame41-snapshot.patch'
+    git -C $Source apply --check --whitespace=error $p
+    git -C $Source apply --whitespace=error $p
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_REIMPORT=1 DTD_VALIDATION_VMD_REIMPORT_SNAPSHOT=1)"
 }
 if ($VmdBoundaryProbe) {
     if (!$VmdPackedProbe) { throw 'Packed boundary requires both owned observers.' }
