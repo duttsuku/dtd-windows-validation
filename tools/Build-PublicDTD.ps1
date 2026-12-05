@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedCameraProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedCameraProbe,[switch]$OwnedCameraCurveProbe)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -48,6 +48,12 @@ if ($ResidualProbe) {
 if ($OwnedCameraProbe) {
     if (!$ResidualProbe) { throw 'Owned camera probe uses a dedicated observer build.' }
     $p=Join-Path $Root 'diagnostics/camera-native-probe.patch'
+    git -C $Source apply --check $p
+    git -C $Source apply $p
+}
+if ($OwnedCameraCurveProbe) {
+    if (!$OwnedCameraProbe) { throw 'Curve followup requires owned camera instrumentation.' }
+    $p=Join-Path $Root 'diagnostics/camera-cleanup-followup.patch'
     git -C $Source apply --check $p
     git -C $Source apply $p
 }

@@ -1,8 +1,8 @@
-name: Public DTD owned stock camera VMD import profile
+name: Public DTD owned camera curve parity and cleanup comparison
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-camera-profile-20261205]
+    branches: [diagnostics/night-camera-curve-20261205]
 permissions:
   contents: read
 jobs:
@@ -28,8 +28,9 @@ jobs:
           python ./tools/pump_parse.py --self-test
           python ./tools/make_public_dense_camera_fixture.py --self-test
           python ./tools/read_owned_camera_import.py --self-test
+          python ./tools/compare_owned_camera_curve.py --self-test
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedCameraProfile.ps1','tools/Invoke-PrivateDenseCameraProfile.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedCameraCurve.ps1','tools/Invoke-PrivateDenseCameraProfile.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -37,7 +38,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedCameraProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedCameraProbe -OwnedCameraCurveProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -55,4 +56,4 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
       - name: Compare stock camera registration and read phases
         shell: pwsh
-        run: ./tools/Run-OwnedCameraProfile.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedCameraCurve.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

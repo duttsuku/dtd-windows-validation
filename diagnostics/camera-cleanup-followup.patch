@@ -1,0 +1,384 @@
+--- a/src/window/misc_dialogs.cpp
++++ b/src/window/misc_dialogs.cpp
+@@ -30,6 +30,7 @@
+ #include "mikudancestudio/global_key_layout.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
++#include "mikudancestudio/camera_curve_cleanup_probe.hpp"
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+
+@@ -60,10 +61,19 @@
+ // into hdcInterpCurve - red 1px pen, cubic Bezier between (0,0) and
+ // (128,128) with the control pair (x1,y1)/(x2,y2), sampled at
+ // t = 1/100 .. 99/100 (y plotted as 126 - y).
+-void DrawCurveSegment(MMDApp* app, const Curve& curve) {
++void DrawCurveSegment(MMDApp* app, const Curve& curve
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++                      ,camera_curve_cleanup::Counters* known=nullptr
++#endif
++                      ) {
+     HDC dc = app->CurveDC();
+     HPEN pen = CreatePen(PS_SOLID, 1, 0xFF0000u);
+     HGDIOBJ oldPen = SelectObject(dc, pen);
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++    camera_curve_cleanup::Cursor cursor;
++    const bool compact=known&&known->compact&&pen&&oldPen&&oldPen!=HGDI_ERROR;
++    if(known)++known->curves;
++#endif
+     int oldX = 0;
+     int oldY = 126;
+     for (int step = 1; step < 100; ++step) {
+@@ -82,8 +92,24 @@
+         const float ey = by + (cy - by) * t;
+         const int x = static_cast<int>(dx + (ex - dx) * t);
+         const int y = 126 - static_cast<int>(dy + (ey - dy) * t);
+-        MoveToEx(dc, oldX, oldY, nullptr);
+-        LineTo(dc, x, y);
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++        if(known) {
++            if(cursor.needsMove(compact)) {
++                ++known->moves;
++                if(!MoveToEx(dc,oldX,oldY,nullptr))++known->moveFailures;
++            } else {
++                ++known->skipped;
++            }
++            ++known->lines;
++            const bool ok=LineTo(dc,x,y)!=FALSE;
++            if(!ok)++known->lineFailures;
++            cursor.lineResult(ok);
++        } else
++#endif
++        {
++            MoveToEx(dc, oldX, oldY, nullptr);
++            LineTo(dc, x, y);
++        }
+         oldX = x;
+         oldY = y;
+     }
+@@ -161,7 +187,18 @@
+ template <typename Key>
+ void ScanCurveTrack(MMDApp* app, const Key* keys, std::size_t capacity, int channelCount,
+                     int channel, Curve& baseline, Curve (&firstChannels)[6], bool& found,
+-                    bool& perChannelUniform) {
++                    bool& perChannelUniform
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++                    ,camera_curve_cleanup::Counters* known=nullptr
++#endif
++                    ) {
++    const auto draw=[&](const Curve& c){
++        DrawCurveSegment(app,c
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++                         ,known
++#endif
++                         );
++    };
+     if (keys == nullptr)
+         return;
+     for (std::size_t i = 0; i < capacity; ++i) {
+@@ -170,19 +207,19 @@
+             continue;
+         if (!found) {
+             if (channel >= channelCount) {
+-                DrawCurveSegment(app, ReadCurve(key, 0));
++                draw(ReadCurve(key, 0));
+                 baseline = ReadCurve(key, 0);
+                 firstChannels[0] = baseline;
+                 app->state.interpCurveUniformFound = 1;
+                 for (int c = 1; c < channelCount; ++c) {
+                     firstChannels[c] = ReadCurve(key, c);
+                     if (ReadCurve(key, c) != baseline) {
+-                        DrawCurveSegment(app, ReadCurve(key, c));
++                        draw(ReadCurve(key, c));
+                         app->state.interpCurveUniformFound = 0;
+                     }
+                 }
+             } else {
+-                DrawCurveSegment(app, ReadCurve(key, channel));
++                draw(ReadCurve(key, channel));
+                 baseline = ReadCurve(key, channel);
+                 perChannelUniform = false;
+                 app->state.interpCurveUniformFound = 1;
+@@ -191,7 +228,7 @@
+         } else if (channel >= channelCount) {
+             for (int c = 0; c < channelCount; ++c) {
+                 if (ReadCurve(key, c) != baseline) {
+-                    DrawCurveSegment(app, ReadCurve(key, c));
++                    draw(ReadCurve(key, c));
+                     app->state.interpCurveUniformFound = 0;
+                 }
+             }
+@@ -201,7 +238,7 @@
+             }
+         } else {
+             if (ReadCurve(key, channel) != baseline) {
+-                DrawCurveSegment(app, ReadCurve(key, channel));
++                draw(ReadCurve(key, channel));
+                 app->state.interpCurveUniformFound = 0;
+             }
+         }
+@@ -232,7 +269,11 @@
+ // larger table); the port scans kBoneKeyCapacity like the sibling ports
+ // (0x416280 / 0x430510 in ui_selection_reeval.cpp).
+ // =========================================================================//
+-void CurvePanelRepaint(MMDApp* app) {                            // x64 0x7FF7CB482BB0
++static void CurvePanelRepaintImpl(MMDApp* app
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++                                 ,camera_curve_cleanup::Counters* known
++#endif
++                                 ) { // x64 0x7FF7CB482BB0
+     constexpr int kInterpCurveCombo = panel::kInterpCurveCombo;  // channel selector combo
+     constexpr int kCurveUniformButton = panel::kCurveCopyButton; // enabled when curves agree
+     constexpr int kCurvePresetButton = panel::kCurvePasteButton; // also gated on preset-A byte
+@@ -264,8 +305,15 @@
+     Curve firstChannels[6]{};
+
+     if (app->CameraMode() != 0) {
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++        if(known)known->channel=static_cast<unsigned>(channel);
++#endif
+         ScanCurveTrack(app, app->CameraKeys(), mdl::kTimelineKeyCapacity, 6, channel, baseline,
+-                       firstChannels, found, perChannelUniform);
++                       firstChannels, found, perChannelUniform
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++                       ,(channel>=0 && channel<=6) ? known : nullptr
++#endif
++                       );
+     } else {
+         mdl::ModelRecord* model = app->SelectedModel();
+         ScanCurveTrack(app, model != nullptr ? model->boneKeys : nullptr, mdl::kBoneKeyCapacity, 4,
+@@ -289,6 +337,20 @@
+                client.bottom - kCurveDirtyBottomMargin};
+     InvalidateRect(window, &dirty, FALSE);
+ }
++
++void CurvePanelRepaint(MMDApp* app) {
++    CurvePanelRepaintImpl(app
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++                          ,nullptr
++#endif
++                          );
++}
++
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++void camera_curve_cleanup::PaintOwned(MMDApp* app,camera_curve_cleanup::Counters& c) {
++    CurvePanelRepaintImpl(app,&c);
++}
++#endif
+
+ // ===========================================================================
+ // 0x0043DAD0 - case-242 camera "frame control" apply (x64 sub_7FF7CB4BC330)
+--- /dev/null
++++ b/include/mikudancestudio/camera_curve_cleanup_probe.hpp
+@@ -0,0 +1,20 @@
++#pragma once
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++#include <cstdint>
++namespace mikudancestudio {
++class MMDApp;
++namespace camera_curve_cleanup {
++struct Counters {
++    bool compact=false;
++    unsigned channel=0;
++    std::uint64_t curves=0,moves=0,lines=0,skipped=0,moveFailures=0,lineFailures=0;
++};
++struct Cursor {
++    bool previousLineSucceeded=false;
++    constexpr bool needsMove(bool compact) const noexcept {return !compact||!previousLineSucceeded;}
++    constexpr void lineResult(bool ok) noexcept {previousLineSucceeded=ok;}
++};
++void PaintOwned(MMDApp*,Counters&);
++}
++}
++#endif
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -333,15 +333,34 @@
+         }
+ #undef DTD_CAMERA_TAIL_READ
+         _close(fileHandle);
+-        PanelPaint(app);
+-        SelectionReeval(app);
+-        ReloadModels(app); // 0x42E640
+-        RefreshLightPanel(app);
+-        RefreshSelfShadowPanel(app);
+-        ApplyGravityTrack(app);
+ #ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
+-        cameraProbe.finish(cameraCleanupStart);
++        if(cameraProbe.active()) {
++            cameraProbe.cleanupStep(0,cameraCleanupStart);
++            auto timed=[&](unsigned slot,auto fn) {
++                const auto t=cameraProbe.stamp();
++                fn();
++                cameraProbe.cleanupStep(slot,t);
++            };
++            timed(1,[&]{PanelPaint(app);});
++            // SelectionReeval is exactly the CurvePanelRepaint delegate in
++            // this build. This explicit owned invocation adds only diagnostic
++            // counters and the optional redundant-MoveToEx substitution.
++            timed(2,[&]{camera_curve_cleanup::PaintOwned(app,cameraProbe.curves);});
++            timed(3,[&]{ReloadModels(app);});
++            timed(4,[&]{RefreshLightPanel(app);});
++            timed(5,[&]{RefreshSelfShadowPanel(app);});
++            timed(6,[&]{ApplyGravityTrack(app);});
++            cameraProbe.finish(cameraCleanupStart);
++        } else
+ #endif
++        {
++            PanelPaint(app);
++            SelectionReeval(app);
++            ReloadModels(app); // 0x42E640
++            RefreshLightPanel(app);
++            RefreshSelfShadowPanel(app);
++            ApplyGravityTrack(app);
++        }
+         // x64 @0x7FF7CB48E7ED chains: `call sub_7FF7CB47D320` then jumps
+         // straight to the common epilogue, returning its eax (key field /
+         // trailing EnableWindow BOOL).  The port's ApplyGravityTrack
+--- a/include/mikudancestudio/camera_import_probe.hpp
++++ b/include/mikudancestudio/camera_import_probe.hpp
+@@ -7,6 +7,8 @@
+ #include <cstdint>
+ #include <io.h>
+ #include "mikudancestudio/global_key_layout.hpp"
++#include "mikudancestudio/camera_curve_cleanup_probe.hpp"
++#include "mikudancestudio/panel_controls.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+
+ namespace mikudancestudio::camera_import_probe {
+@@ -28,6 +30,11 @@
+ }
+ class Session {
+     FILE* out_=nullptr;
++    wchar_t rasterPath_[1024]{};
++    struct RasterWitness {
++        bool ok=false; unsigned buttons=0,uniform=0,controlBytes=0;
++        long x=0,y=0; std::uint64_t flushTicks=0;
++    };
+     MMDApp& app_;
+     DWORD tid_=0;
+     unsigned keys_=0;
+@@ -36,12 +43,58 @@
+     std::uint64_t readTicks_=0,regTicks_=0,cleanupTicks_=0,entered_=0;
+     std::uint64_t headBefore_=0,viewBefore_=0;
+     unsigned readCalls_=0,bytes_=0,accepted_=0,cleanupReadCalls_=0;
++    std::uint64_t cleanupSteps_[7]{};
+ public:
+     Scans scans{};
++    camera_curve_cleanup::Counters curves{};
+     explicit Session(MMDApp& app):app_(app){}
+     Session(const Session&)=delete;
+     ~Session(){if(out_)std::fclose(out_);}
+     bool active()const noexcept{return out_!=nullptr;}
++    RasterWitness captureRaster() noexcept {
++        RasterWitness out;
++        const auto a=now();
++        const bool flushed=GdiFlush()!=FALSE;
++        const auto b=now();
++        if(!a||b<a||!flushed||!rasterPath_[0])return out;
++        out.flushTicks=b-a;
++        const HDC src=app_.CurveDC();
++        POINT pt{};
++        if(!src||!GetCurrentPositionEx(src,&pt))return out;
++        out.x=pt.x;out.y=pt.y;
++        const HWND hwnd=static_cast<HWND>(app_.Hwnd());
++        const int ids[]={panel::kCurveCopyButton,panel::kCurvePasteButton,panel::kCurveLinearButton};
++        for(unsigned i=0;i<3;++i) {
++            const HWND button=GetDlgItem(hwnd,ids[i]);
++            if(!button)return out;
++            if(IsWindowEnabled(button))out.buttons|=1u<<i;
++        }
++        out.uniform=app_.state.interpCurveUniformFound;
++        for(unsigned i=0;i<4;++i)out.controlBytes|=
++            static_cast<unsigned>(app_.state.interpCurveControlCache[i])<<(8*i);
++        HDC dst=CreateCompatibleDC(src);
++        if(!dst)return out;
++        BITMAPINFO bi{};
++        bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
++        bi.bmiHeader.biWidth=128;bi.bmiHeader.biHeight=-128;bi.bmiHeader.biPlanes=1;
++        bi.bmiHeader.biBitCount=24;bi.bmiHeader.biCompression=BI_RGB;
++        void* pixels=nullptr;
++        HBITMAP bitmap=CreateDIBSection(dst,&bi,DIB_RGB_COLORS,&pixels,nullptr,0);
++        HGDIOBJ prior=nullptr;
++        if(bitmap&&pixels)prior=SelectObject(dst,bitmap);
++        if(prior&&prior!=HGDI_ERROR&&BitBlt(dst,0,0,128,128,src,0,0,SRCCOPY)&&GdiFlush()) {
++            FILE* f=nullptr;
++            if(_wfopen_s(&f,rasterPath_,L"wbx")==0&&f) {
++                const auto wrote=std::fwrite(pixels,1,128u*128u*3u,f);
++                const auto closed=std::fclose(f);
++                out.ok=(wrote==128u*128u*3u&&closed==0);
++            }
++        }
++        if(prior&&prior!=HGDI_ERROR)SelectObject(dst,prior);
++        if(bitmap)DeleteObject(bitmap);
++        DeleteDC(dst);
++        return out;
++    }
+     bool frozen()const noexcept {
+         const HMENU menu=GetMenu(static_cast<HWND>(app_.Hwnd()));
+         const UINT normal=menu ? GetMenuState(menu,299,MF_BYCOMMAND) : UINT(-1);
+@@ -76,6 +129,11 @@
+            swprintf_s(desc,48,L"camera-%u-desc.vmd",count)<=0)return;
+         const auto* a=wcsrchr(actual,L'\\');const auto* b=wcsrchr(canonical,L'\\');
+         if(!a||!b||wcscmp(b+1,L"camera-import.json")!=0)return;
++        const auto prefix=static_cast<std::size_t>(b-canonical+1);
++        constexpr wchar_t leaf[]=L"curve-rgb.private";
++        if(prefix+sizeof(leaf)/sizeof(leaf[0])>=1024)return;
++        std::wmemcpy(rasterPath_,canonical,prefix);
++        std::wmemcpy(rasterPath_+prefix,leaf,sizeof(leaf)/sizeof(leaf[0]));
+         if(wcscmp(a+1,asc)==0)descending_=false;
+         else if(wcscmp(a+1,desc)==0)descending_=true;
+         else return;
+@@ -91,6 +149,8 @@
+         LARGE_INTEGER q{};
+         if(!QueryPerformanceFrequency(&q)||q.QuadPart<=0||_wfopen_s(&out_,canonical,L"wbx")!=0||!out_)return;
+         tid_=tid;keys_=count;hz_=static_cast<std::uint64_t>(q.QuadPart);
++        char moves[2]{};
++        curves.compact=GetEnvironmentVariableA("DTD_OWNED_CAMERA_CURVE_MOVES",moves,sizeof(moves))==1&&moves[0]=='1';
+         Hash head;hashKey(head,table[0]);headBefore_=head.value;viewBefore_=view();entered_=now();
+     }
+     int read(int fd,void* dest,unsigned bytes,bool cameraRecord) noexcept {
+@@ -117,10 +177,16 @@
+         span(a,regTicks_);
+         if(ok)++accepted_;else bad_=true;
+     }
++    void cleanupStep(unsigned slot,std::uint64_t a)noexcept{
++        if(out_&&slot<7)span(a,cleanupSteps_[slot]);
++    }
+     void finish(std::uint64_t cleanupStart)noexcept{
+         if(!out_)return;
+         span(cleanupStart,cleanupTicks_);
+         const auto end=now();
++        // End all main timing before privately snapshotting pixels/control
++        // state. Queue drain is separately timed, and the copy is not timed.
++        const auto raster=captureRaster();
+         Hash camera;Hash head;
+         auto* table=app_.CameraKeys();
+         if(!table){bad_=true;}else{
+@@ -139,13 +205,25 @@
+         std::fprintf(out_,"{\"schema\":1,\"status\":\"%s\",\"pid\":%lu,\"ui_tid\":%lu,\"count\":%u,"
+             "\"direction\":\"%s\",\"qpc_frequency\":%llu,\"read_decode_qpc\":%llu,\"registration_qpc\":%llu,"
+             "\"cleanup_qpc\":%llu,\"whole_qpc\":%llu,\"chain_hops\":%llu,\"occupied_free_checks\":%llu,"
+-            "\"read_calls\":%u,\"record_bytes\":%u,\"logical_camera_hash\":\"%016llx\"}\n",
++            "\"read_calls\":%u,\"record_bytes\":%u,\"logical_camera_hash\":\"%016llx\",",
+             bad_?"rejected":"ok",static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(tid_),
+             keys_,descending_?"descending":"ascending",static_cast<unsigned long long>(hz_),
+             static_cast<unsigned long long>(readTicks_),static_cast<unsigned long long>(regTicks_),
+             static_cast<unsigned long long>(cleanupTicks_),static_cast<unsigned long long>(end>=entered_?end-entered_:0),
+             static_cast<unsigned long long>(scans.links),static_cast<unsigned long long>(scans.occupied),
+             readCalls_,bytes_,static_cast<unsigned long long>(camera.value));
++        std::fputs("\"cleanup_step_qpc\":[",out_);
++        for(unsigned i=0;i<7;++i)std::fprintf(out_,"%s%llu",i?",":"",
++            static_cast<unsigned long long>(cleanupSteps_[i]));
++        std::fprintf(out_,"],\"curve\":{\"compact_requested\":%u,\"channel\":%u,\"curves\":%llu,"
++            "\"moves\":%llu,\"lines\":%llu,\"skipped\":%llu,\"move_failures\":%llu,\"line_failures\":%llu},",
++            curves.compact?1u:0u,curves.channel,static_cast<unsigned long long>(curves.curves),
++            static_cast<unsigned long long>(curves.moves),static_cast<unsigned long long>(curves.lines),
++            static_cast<unsigned long long>(curves.skipped),static_cast<unsigned long long>(curves.moveFailures),
++            static_cast<unsigned long long>(curves.lineFailures));
++        std::fprintf(out_,"\"raster\":{\"ok\":%u,\"buttons\":%u,\"uniform\":%u,\"control\":%u,"
++            "\"x\":%ld,\"y\":%ld,\"flush_qpc\":%llu}}\n",raster.ok?1u:0u,raster.buttons,
++            raster.uniform,raster.controlBytes,raster.x,raster.y,static_cast<unsigned long long>(raster.flushTicks));
+         std::fflush(out_);
+     }
+ };
