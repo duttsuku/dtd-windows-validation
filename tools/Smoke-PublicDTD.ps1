@@ -353,7 +353,7 @@ function Write-DtdStoppedTrace($trace,$marks,$windows) {
  $etl=Join-Path $trace.Dir 'cpu.etl'
  $dump=Join-Path $trace.Dir 'local.csv'
  $r=Invoke-DtdWpt $trace.Tool @('-i',$etl,'-o',$dump,'-a','dumper')
- if ($r.Code -ne 0 -or !(Test-Path -LiteralPath $dump -PathType Leaf)) { Write-Host 'Trace: local mark export unavailable.'; return }
+ if ($r.Code -ne 0 -or !(Test-Path -LiteralPath $dump -PathType Leaf)) { Write-Host "Trace: local mark export unavailable (code=$($r.Code))."; return }
  $stamp=@{}
  $pattern='^\s*[^,]+,\s*(?<t>\d+(?:\.\d+)?)\s*,.*[ ,"]dtd-'+[regex]::Escape($trace.Token)+'-(?<n>[1-4])(?=[ ,"]|$)'
  foreach ($line in [IO.File]::ReadLines($dump)) {
@@ -361,29 +361,47 @@ function Write-DtdStoppedTrace($trace,$marks,$windows) {
   $m=[regex]::Match($line,$pattern)
   if (!$m.Success) { continue }
   $index=[int]$m.Groups['n'].Value
-  if ($stamp.ContainsKey($index)) { Write-Host 'Trace: duplicate mark.'; return }
-  $stamp[$index]=[double]::Parse($m.Groups['t'].Value,[Globalization.CultureInfo]::InvariantCulture)
+  if (!$stamp.ContainsKey($index)) { $stamp[$index]=[Collections.Generic.HashSet[double]]::new() }
+  $null=$stamp[$index].Add([double]::Parse($m.Groups['t'].Value,[Globalization.CultureInfo]::InvariantCulture))
+  if ($stamp[$index].Count -gt 32) { Write-Host 'Trace: too many distinct mark records.'; return }
  }
  if ($stamp.Count -ne 4) { Write-Host "Trace: matched $($stamp.Count) of 4 marks."; return }
  $origin=$marks[0].Q0
  $rate=[Diagnostics.Stopwatch]::Frequency/1e6
+ # Multiple export rows may describe the same mark. Keep one timestamp
+ # per equal row, then accept only one bounded clock band satisfying all
+ # four actual command brackets. Do not select a duplicate by row order.
+ Write-Host ('Trace: distinct mark records per command='+((1..4 | ForEach-Object {$stamp[$_].Count}) -join ','))
  $clocks=@(foreach ($scale in 1,1000) {
-  $lo=[double]::NegativeInfinity; $hi=[double]::PositiveInfinity; $previous=-1
+  $bands=@([pscustomobject]@{ Lo=[double]::NegativeInfinity; Hi=[double]::PositiveInfinity })
   for ($i=0;$i -lt 4;$i++) {
-   $value=$stamp[$i+1]*$scale
-   if ($value -le $previous -or ($marks[$i].Q1-$marks[$i].Q0)/$rate -gt 250000) { $lo=1; $hi=0; break }
-   $previous=$value
-   $lo=[Math]::Max($lo,$value-($marks[$i].Q1-$origin)/$rate-1000)
-   $hi=[Math]::Min($hi,$value-($marks[$i].Q0-$origin)/$rate+1000)
+   $markLo=($marks[$i].Q0-$origin)/$rate
+   $markHi=($marks[$i].Q1-$origin)/$rate
+   if ($markHi-$markLo -gt 250000 -or ($i -gt 0 -and $marks[$i].Q0 -le $marks[$i-1].Q1)) { $bands=@(); break }
+   $candidates=@(foreach ($band in $bands) {
+    foreach ($value in $stamp[$i+1]) {
+     $lo=[Math]::Max($band.Lo,$value*$scale-$markHi-1000)
+     $hi=[Math]::Min($band.Hi,$value*$scale-$markLo+1000)
+     if ($lo -le $hi) { [pscustomobject]@{ Lo=$lo; Hi=$hi } }
+    }
+   })
+   $merged=[Collections.Generic.List[object]]::new()
+   foreach ($band in ($candidates | Sort-Object Lo)) {
+    if ($merged.Count -eq 0 -or $band.Lo -gt $merged[$merged.Count-1].Hi) { $merged.Add($band) }
+    else { $merged[$merged.Count-1].Hi=[Math]::Max($merged[$merged.Count-1].Hi,$band.Hi) }
+   }
+   $bands=@($merged.ToArray())
+   if ($bands.Count -eq 0 -or $bands.Count -gt 32) { $bands=@(); break }
   }
-  if ($lo -le $hi) { [pscustomobject]@{ Lo=$lo; Hi=$hi } }
+  $bands
  })
- if ($clocks.Count -ne 1 -or $marks[1].Q1 -ge $windows[0].inner_begin -or $marks[2].Q0 -le $windows[-1].inner_end) { Write-Host 'Trace: clock mapping rejected.'; return }
+ if ($clocks.Count -ne 1 -or ($clocks[0].Hi-$clocks[0].Lo) -gt 250000 -or $marks[1].Q1 -ge $windows[0].inner_begin -or $marks[2].Q0 -le $windows[-1].inner_end) { Write-Host 'Trace: clock mapping rejected.'; return }
  $target=if ($windows.Count -eq 1) { $windows[0] } else { $windows[1] }
  if ($target.label -cne 'ray-off-stopped' -or $target.frequency -ne [Diagnostics.Stopwatch]::Frequency) { return }
  $begin=[long][Math]::Ceiling(($target.inner_begin-$origin)/$rate+$clocks[0].Hi+100000)
  $end=[long][Math]::Floor(($target.inner_end-$origin)/$rate+$clocks[0].Lo-100000)
  if ($begin -lt 0 -or ($end-$begin) -lt 8000000) { Write-Host 'Trace: stopped interval insufficient.'; return }
+ Write-Host 'Trace: four marks and the stopped interval are aligned.'
  $stats=Invoke-DtdWpt $trace.Tool @('-i',$etl,'-a','tracestats','-timespan')
  $c=@{}
  foreach ($raw in $stats.Lines) {
