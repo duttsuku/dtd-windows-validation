@@ -5,11 +5,11 @@ import struct
 
 def pack(pattern,*args):return struct.pack("<"+pattern,*args)
 def text(s):
-    b=s.encode("utf-8"); return pack("i",len(b))+b
+    b=s.encode("utf-16-le"); return pack("i",len(b))+b
 def make():
-    # UTF-8; no extra UVs; four-byte indices.
-    a=[b"PMX ",pack("fB",2.0,8),bytes((1,0,4,4,4,4,4,4))]
-    a += [text(s) for s in ("DTD-owned smoke", "DTD-owned smoke", "", "")]
+    # UTF-16LE as required by the pinned MDS loader; four-byte indices.
+    a=[b"PMX ",pack("fB",2.0,8),bytes((0,0,4,4,4,4,4,4))]
+    a += [text(s) for s in ("DTD-owned smoke", "DTD-owned smoke", "DTD-owned smoke fixture", "DTD-owned smoke fixture")]
     a.append(pack("i",4))
     for x,y,u,v in ((-5,5,0,1),(5,5,1,1),(5,15,1,0),(-5,15,0,0)):
         a.append(pack("8fBif",x,y,0.,0.,0.,-1.,u,v,0,0,1.))

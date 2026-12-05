@@ -11,6 +11,7 @@ python (Join-Path $PSScriptRoot 'make_owned_probe_pmx.py') $model
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
 public static class DtdPublicWindow {
  [StructLayout(LayoutKind.Sequential)] public struct R { public int Left,Top,Right,Bottom; }
@@ -20,19 +21,89 @@ public static class DtdPublicWindow {
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+ private delegate bool EnumProc(IntPtr h, IntPtr unused);
+ [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr extra);
+ [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder text, int size);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder text, int size);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+ [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, uint command);
+ [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr h, int id);
+ [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr h, uint message, IntPtr wparam, IntPtr lparam);
+ private static string ClassName(IntPtr h) {
+   var text = new StringBuilder(128);
+   GetClassName(h, text, text.Capacity);
+   return text.ToString();
+ }
+ public static IntPtr FindEditor(uint pid) {
+   IntPtr editor = IntPtr.Zero;
+   EnumWindows((h, unused) => {
+     uint ownerPid;
+     GetWindowThreadProcessId(h, out ownerPid);
+     if (ownerPid != pid || ClassName(h) != "Polygon Movie Maker") return true;
+     editor = h;
+     return false;
+   }, IntPtr.Zero);
+   return editor;
+ }
+ public static bool ConfirmFixtureDialog(uint pid) {
+   IntPtr editor = FindEditor(pid);
+   if (editor == IntPtr.Zero) return false;
+   bool accepted = false;
+   EnumWindows((h, unused) => {
+     uint ownerPid;
+     GetWindowThreadProcessId(h, out ownerPid);
+     if (ownerPid != pid || ClassName(h) != "#32770" || !IsWindowVisible(h) ||
+         GetWindow(h, 4) != editor) return true;
+     var title = new StringBuilder(128);
+     GetWindowText(h, title, title.Capacity);
+     if (title.ToString() != "Model Infomation" &&
+         title.ToString() != "\u30E2\u30C7\u30EB\u60C5\u5831") return true;
+     if (FindWindowEx(h, IntPtr.Zero, "Static", "DTD-owned smoke fixture") == IntPtr.Zero) return true;
+     IntPtr ok = GetDlgItem(h, 1);
+     if (ok == IntPtr.Zero || GetDlgItem(h, 2) == IntPtr.Zero) return true;
+     accepted = PostMessage(h, 0x0111, new IntPtr(1), ok);
+     return false;
+   }, IntPtr.Zero);
+   return accepted;
+ }
+ public static string DescribeEditorWindows(uint pid) {
+   int editor = 0, visibleEditor = 0, dialogs = 0, other = 0;
+   EnumWindows((h, unused) => {
+     uint ownerPid;
+     GetWindowThreadProcessId(h, out ownerPid);
+     if (ownerPid != pid) return true;
+     string cls = ClassName(h);
+     if (cls == "Polygon Movie Maker") {
+       ++editor;
+       if (IsWindowVisible(h)) ++visibleEditor;
+     } else if (cls == "#32770") ++dialogs;
+     else ++other;
+     return true;
+   }, IntPtr.Zero);
+   return String.Format("editor={0}; visibleEditor={1}; dialogs={2}; other={3}", editor, visibleEditor, dialogs, other);
+ }
 }
 '@
 $app=$null
 try {
  $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList ('"{0}"' -f $model) -PassThru
  $limit=[Diagnostics.Stopwatch]::StartNew()
+ $confirmed=$false
  do {
   Start-Sleep -Milliseconds 400
   $app.Refresh()
-  if ($app.HasExited) { throw 'Editor exited at startup.' }
-  $hwnd=$app.MainWindowHandle
+  if ($app.HasExited) { throw "Editor exited at startup (exit $($app.ExitCode))." }
+  if (!$confirmed -and [DtdPublicWindow]::ConfirmFixtureDialog([uint32]$app.Id)) {
+   $confirmed=$true
+   Write-Host 'Accepted the expected owned-model information dialog.'
+  }
+  $hwnd=[DtdPublicWindow]::FindEditor([uint32]$app.Id)
  } while ((!$hwnd -or ![DtdPublicWindow]::IsWindowVisible($hwnd)) -and $limit.Elapsed.TotalSeconds -lt 40)
- if (!$hwnd -or ![DtdPublicWindow]::IsWindowVisible($hwnd)) { throw 'No visible editor window.' }
+ if (!$hwnd -or ![DtdPublicWindow]::IsWindowVisible($hwnd)) {
+  $windowState=[DtdPublicWindow]::DescribeEditorWindows([uint32]$app.Id)
+  throw "No visible editor window ($windowState; acceptedFixtureDialog=$confirmed)."
+ }
  $null=[DtdPublicWindow]::ShowWindow($hwnd,9)
  $null=[DtdPublicWindow]::SetForegroundWindow($hwnd)
  $hits=0
