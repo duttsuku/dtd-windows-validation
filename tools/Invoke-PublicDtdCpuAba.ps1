@@ -8,7 +8,7 @@ function Invoke-PublicDtdCpuAba {
         [Parameter(Mandatory)][IntPtr]$Window,
         [Parameter(Mandatory)][string]$Motion,
         [ValidateRange(8,20)][int]$Seconds=12,
-        [hashtable]$OwnedProfileTrace, [Collections.IDictionary]$OwnedProfileMarks
+        [hashtable]$OwnedProfileTrace, [Collections.IDictionary]$OwnedProfileMarks, [hashtable]$OwnedModuleWitness
     )
     if (!$env:RUNNER_TEMP -or !$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
         throw 'Requires the hosted Windows smoke-test runner.'
@@ -193,11 +193,17 @@ public static class DtdCpuWindow {
         $picker=[DtdCpuWindow]::FindMotionPicker($Window,[uint32]$Editor.Id)
     } while ($picker -ne [IntPtr]::Zero -and $pickerWait.Elapsed.TotalSeconds -lt 10)
     if ($picker -ne [IntPtr]::Zero) { throw 'The motion picker did not close or a motion error dialog appeared.' }
+    $ownedMap=$null
     try {
         foreach ($phase in 'ray-off-play-a','ray-off-stopped','ray-off-play-b') {
             $null=[DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id)
             [DtdCpuWindow]::SetPlayState($Window,($phase -ne 'ray-off-stopped'))
             Start-Sleep -Seconds 1
+            if ($phase -ceq 'ray-off-stopped' -and $OwnedModuleWitness) {
+                $ownedMap=Open-DtdPrivateModuleBinder -Editor $Editor -Birth ($Editor.StartTime.ToFileTimeUtc()) `
+                    -PinnedEditorSha $OwnedModuleWitness.ImageSha -PrivateDir $OwnedModuleWitness.Stage `
+                    -CodeviewParser $OwnedModuleWitness.Codeview -ReadImageInstanceSource $OwnedModuleWitness.Instance
+            }
             if ($phase -ceq 'ray-off-stopped' -and $OwnedProfileTrace -and $null -ne $OwnedProfileMarks) {
                 foreach ($index in 1,2) {
                     try { $OwnedProfileMarks[$index]=New-DtdOwnedProfileMark $OwnedProfileTrace $index }
@@ -213,8 +219,16 @@ public static class DtdCpuWindow {
                     if ($index -eq 3) { Start-Sleep -Milliseconds 200 }
                 }
             }
+            if ($phase -ceq 'ray-off-stopped' -and $ownedMap) {
+                $OwnedModuleWitness.Modules=@(Confirm-DtdPrivateModuleBinder $ownedMap)
+                $OwnedModuleWitness.Pid=$Editor.Id
+                $OwnedModuleWitness.Birth=$ownedMap.Birth
+                Close-DtdPrivateModuleBinder $ownedMap
+                $ownedMap=$null
+            }
         }
     } finally {
+        if ($ownedMap) { Close-DtdPrivateModuleBinder $ownedMap }
         try {
             $null=[DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id)
             [DtdCpuWindow]::SetPlayState($Window,$false)

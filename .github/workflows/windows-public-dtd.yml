@@ -1,8 +1,8 @@
-name: Public DTD owned native ETW clock proof
+name: Public DTD owned stopped ETW stack and module identity
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/owned-raw-qpc-20261205]
+    branches: [diagnostics/owned-stopped-stack-modules-20261205]
 permissions:
   contents: read
 jobs:
@@ -41,11 +41,13 @@ jobs:
           if ($errors.Count) { throw ('ETW launcher syntax: '+($errors -join "; ")) }
           $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath 'diagnostics/OwnedWorkerTrace.ps1').Path,[ref]$tokens,[ref]$errors)
           if ($errors.Count) { throw ('ETW controller syntax: '+($errors -join "; ")) }
-          foreach ($path in 'diagnostics/CoarseOwnedProfile.ps1','diagnostics/OwnedRawQpcProof.ps1','tools/Invoke-PublicDtdCpuAba.ps1') {
+          foreach ($path in 'diagnostics/CoarseOwnedProfile.ps1','diagnostics/OwnedRawQpcProof.ps1','diagnostics/OwnedModuleBinder.ps1','tools/Invoke-PublicDtdCpuAba.ps1') {
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
             if ($errors.Count) { throw ('Coarse module parser integration syntax invalid: '+$path) }
           }
           python -m unittest discover -s diagnostics -p 'test_coarse_xperf_profile.py'
+          python -m unittest discover -s diagnostics -p 'test_bind*py'
+          Add-Type -Path (Resolve-Path -LiteralPath 'diagnostics/Read-ImageInstance.cs').Path
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
           $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs=(& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)

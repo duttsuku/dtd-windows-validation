@@ -6,6 +6,7 @@ $d=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../diagnostics')).Path
 . (Join-Path $d 'OwnedWorkerTrace.ps1')
 . (Join-Path $d 'CoarseOwnedProfile.ps1')
 . (Join-Path $d 'OwnedRawQpcProof.ps1')
+. (Join-Path $d 'OwnedModuleBinder.ps1')
 . (Join-Path $PSScriptRoot 'EtwTraceLoss.ps1')
 $owned=$null
 $tag=[guid]::NewGuid().ToString('N')
@@ -24,10 +25,15 @@ try {
     $fixtures=Join-Path $work 'public-cpu-fixture'
     python "$PSScriptRoot/make_public_cpu_fixture.py" $fixtures
     $env:DTD_DIRECT_THREAD_PROBE='1'
-    $owned=Start-TraceOwnedWorkerSession -Xperf $xperf -XperfSha (Get-Sha $xperf) -OwnerHelper $owner -OwnerSha (Get-Sha $owner) -SnapshotHelper $snap -SnapshotSha (Get-Sha $snap)
+    $owned=Start-TraceOwnedWorkerSession -Xperf $xperf -XperfSha (Get-Sha $xperf) -OwnerHelper $owner -OwnerSha (Get-Sha $owner) -SnapshotHelper $snap -SnapshotSha (Get-Sha $snap) -ProfileStackOnly
     $preAnchor=New-DtdPrivateRawQpcAnchor $cal
     $markWitness=@{}
-    & "$PSScriptRoot/Smoke-PublicDTD.ps1" -OwnedProfileTrace $owned -OwnedProfileMarks $markWitness -Workspace $work -PoseDirectory $case -ResidualScout -PmxCpuOnly -CpuGrid (Join-Path $fixtures 'grid-24576.pmx') -CpuMotion (Join-Path $fixtures 'shared-loop.vmd')
+    $staging=Join-Path $case 'module-private'
+    $null=New-Item -ItemType Directory -Path $staging
+    $knownEditor=Join-Path $work 'source/out/ci/build/Release/MikuDanceStudio.exe'
+    $modWitness=@{Stage=$staging;ImageSha=(Get-Sha $knownEditor);Codeview=(Join-Path $d 'read_pe_codeview.py')
+                  Instance=(Join-Path $d 'Read-ImageInstance.cs')}
+    & "$PSScriptRoot/Smoke-PublicDTD.ps1" -OwnedProfileTrace $owned -OwnedProfileMarks $markWitness -OwnedModuleWitness $modWitness -Workspace $work -PoseDirectory $case -ResidualScout -PmxCpuOnly -CpuGrid (Join-Path $fixtures 'grid-24576.pmx') -CpuMotion (Join-Path $fixtures 'shared-loop.vmd')
     $postAnchor=New-DtdPrivateRawQpcAnchor $cal
     $sealed=Stop-TraceOwnedWorkerSession -Trace $owned
     if (($sealed.raw.file.file_id -ceq $sealed.merged.file.file_id) -or
@@ -66,9 +72,7 @@ try {
             $null -eq $statement.buffers_lost -or $statement.buffers_lost -ne 0) { $allGood=$false }
         $source=if ($role -ceq 'kernel') { $owned.RawPath } else { $owned.MergedPath }
         $legacy=Invoke-TraceNativeBounded -Exe $xperf -Arguments @('-i',$source,'-a','tracestats','-timespan')
-        $priorLoss=Get-DtdEtwLossStatus -ExitCode $legacy.Code -Lines @($legacy.Out -split '
-?
-')
+        $priorLoss=Get-DtdEtwLossStatus -ExitCode $legacy.Code -Lines @($legacy.Out -split '\r?\n')
         if ($priorLoss -ceq 'lost') { $allGood=$false }
         Write-Host ("Owned DTD ETW loss gate "+$role+": "+($statement | ConvertTo-Json -Compress))
         Write-Host ("Separate xperf loss-text gate "+$role+": "+$priorLoss)
@@ -80,45 +84,42 @@ try {
     $ids=@($stop.threads | Where-Object {$_.Tid -ne $stop.window_tid -and $_.Total -gt 0} |
              Sort-Object Total -Descending | Select-Object -First $maxCount | ForEach-Object {[string]$_.Tid})
     if (!$ids.Count -or @($ids | Sort-Object -Unique).Count -ne $ids.Count) { throw 'No distinct high-CPU lifetime candidates.' }
-    $export=Invoke-TraceNativeBounded -Exe $exporter -Arguments (@($owned.Leaf,[string]$stop.pid,[string]$stop.frequency,
-               [string]$sealed.trace_begin_qpc,[string]$sealed.trace_stop_qpc)+$ids) -TimeoutMs 60000
-    if ($export.Code -ne 0) {
-       $v=$export.Out | ConvertFrom-Json -ErrorAction SilentlyContinue
-       $reasons=@('arguments','owned_path','open_trace','header_unsealed','header_loss','header_pointer_width',
-                  'header_clock_kind','header_clock_frequency','spool_create','consume_trace','close_trace',
-                  'spool_flush','missing_event_field','no_buffers','no_profile_samples','no_rows','row_or_spool_limit',
-                  'spool_write','row_format','callback_exception','null_buffer','buffer_loss','buffer_limit','buffer_timeout')
-       if ($export.Code -eq 2 -and $v.status -ceq 'worker_event_export_unverified' -and $v.reason -cin $reasons -and
-           $v.first_field -cmatch '^(none|(?:profile|image|stack|cswitch|ready|thread)_[a-z0-9_]{1,24})$') {
-          $diagnostic=@{status='worker_event_export_unverified';reason=$v.reason;first_field=$v.first_field;
-             field_failures=[int]$v.field_failures;rows=[int]$v.rows;profile_samples=[int]$v.profile_samples;buffers=[int]$v.buffers}
-          Write-Host ("DTD_ETW_NATIVE_DECODER "+($diagnostic | ConvertTo-Json -Compress))
-       }
-       if ($clock.status -ceq 'raw_qpc_anchors_verified') {
-          $narrow=Invoke-TraceNativeBounded -Exe $exporter -Arguments (@('--profile-only',$owned.Leaf,[string]$stop.pid,[string]$stop.frequency,
-                     [string]$stop.inner_begin,[string]$stop.inner_end)+$ids) -TimeoutMs 60000
-          if ($narrow.Code -eq 0) {
-             $n=$narrow.Out | ConvertFrom-Json -ErrorAction Stop
-             if ($n.status -ceq 'private_profile_only_rows_exported' -and $n.profile_samples -gt 0) {
-                 Write-Host ("DTD_ETW_SCOPED_PROFILE_ROWS "+[int]$n.profile_samples+" (count only, no module/worker attribution).")
-             }
-          } else {
-             $n=$narrow.Out | ConvertFrom-Json -ErrorAction SilentlyContinue
-             if ($n.status -ceq 'worker_event_export_unverified' -and $n.reason -cin $reasons) {
-                 Write-Host ("DTD_ETW_SCOPED_PROFILE_UNVERIFIED "+$n.reason)
-             }
-          }
-       }
-       Write-Host 'DTD worker event export unavailable; counters above remain separate.'
-       return
-    }
-    $e=$export.Out | ConvertFrom-Json -ErrorAction Stop
-    if ($e.status -cne 'private_worker_rows_exported' -or $e.rows -le 0 -or $e.rows -gt 100000) {
-        throw 'Unexpected private exporter record.'
-    }
-    Write-Host ("Owned sealed DTD worker rows available for local validation: "+$e.rows+" (not a stack attribution; exact image/stack and independent clock gates remain).")
-    # A later verified exact image/PDB binder must consume rows here before
-    # any claim. Never publish ETL, JSONL or any local identifier.
+    # Qualified module stack lane requires independent clock, loss, and in-run identity.
+    try {
+        if ($clock.status -ceq 'raw_qpc_anchors_verified' -and $modWitness.Pid -eq $stop.pid -and
+            $modWitness.Birth -eq $stop.process_created_100ns -and $modWitness.Modules.Count -gt 0) {
+            $beforeMerge=Get-TraceOwnedFileSnapshot -Trace $owned -Role merged
+            $beforeRaw=Get-TraceOwnedFileSnapshot -Trace $owned -Role kernel
+            Assert-TraceSnapshotMatch -Observed $beforeMerge.file -Pinned $sealed.merged.file
+            Assert-TraceSnapshotMatch -Observed $beforeRaw.file -Pinned $sealed.raw.file
+            $nativeStack=Invoke-TraceNativeBounded -Exe $exporter -Arguments (@('--raw-profile-stack',$owned.Leaf,
+              [string]$stop.pid,[string]$stop.frequency,[string]$sealed.trace_begin_qpc,[string]$sealed.trace_stop_qpc,
+              [string]$stop.inner_begin,[string]$stop.inner_end)+$ids) -TimeoutMs 60000
+            $ns=$nativeStack.Out | ConvertFrom-Json -ErrorAction Stop
+            if ($nativeStack.Code -eq 0 -and $ns.status -ceq 'private_raw_profile_stack_exported') {
+                $spool=Join-Path $owned.Dir 'worker-raw-profile-stack.jsonl'
+                $manifest=Join-Path $owned.Dir 'private-module-stack.json'
+                @{pid=[long]$stop.pid;birth=[long]$stop.process_created_100ns;clock=$clock.status;both_zero=$true;known_loss=$false;
+                  trace=@([long]$sealed.trace_begin_qpc,[long]$sealed.trace_stop_qpc);
+                  phase=@([long]$stop.inner_begin,[long]$stop.inner_end);modules=@($modWitness.Modules);
+                  raw_sha=(Get-Sha $spool).ToLowerInvariant()} | ConvertTo-Json -Depth 10 -Compress |
+                    Set-Content -LiteralPath $manifest -Encoding utf8 -ErrorAction Stop
+                $b=Invoke-TraceNativeBounded -Exe ((Get-Command python -CommandType Application).Source) -Arguments @(
+                    (Join-Path $d 'bind_owned_etw_modules.py'),$manifest,$spool,$staging)
+                $afterMerge=Get-TraceOwnedFileSnapshot -Trace $owned -Role merged
+                $afterRaw=Get-TraceOwnedFileSnapshot -Trace $owned -Role kernel
+                Assert-TraceSnapshotMatch -Observed $afterMerge.file -Pinned $sealed.merged.file
+                Assert-TraceSnapshotMatch -Observed $afterRaw.file -Pinned $sealed.raw.file
+                if ($b.Code -ne 0) { throw 'It did not pass the module binder.' }
+                $metric=$b.Out | ConvertFrom-Json -ErrorAction Stop
+                Write-Host ("DTD_ETW_OWNED_MODULES "+($metric | ConvertTo-Json -Depth 8 -Compress))
+            } else {
+                if ($ns.reason -ceq 'missing_event_field' -and $ns.first_field -cmatch '^(?:thread|profile|image|stack)_raw_[a-z_]{1,24}$') {
+                    Write-Host ("DTD_ETW_OWNED_MODULES raw_layout_unverified: "+$ns.first_field)
+                } else { Write-Host 'DTD_ETW_OWNED_MODULES raw_stack_unavailable' }
+            }
+        } else { Write-Host 'DTD_ETW_OWNED_MODULES raw_clock_or_module_identity_unverified' }
+    } catch { Write-Host 'DTD_ETW_OWNED_MODULES unverified' }
 } finally {
     if ($null -eq $prior) { Remove-Item Env:DTD_DIRECT_THREAD_PROBE -ErrorAction SilentlyContinue } else { $env:DTD_DIRECT_THREAD_PROBE=$prior }
     if ($owned -and $owned.Active) {

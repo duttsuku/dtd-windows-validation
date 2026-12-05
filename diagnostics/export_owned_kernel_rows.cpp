@@ -1,6 +1,7 @@
 // Offline x64 producer for a private owned ETL spool. No new ETW session.
 #include "owned_etl_path.hpp"
 #include "kernel_stack_payload.hpp"
+#include "native_profile_payload.hpp"
 #include <evntrace.h>
 #include <evntcons.h>
 #include <tdh.h>
@@ -25,11 +26,11 @@ constexpr unsigned long long max_spool=12ULL*1024*1024;
 struct State {
     HANDLE out=INVALID_HANDLE_VALUE;
     std::uint32_t pid{};
-    unsigned long long low{},high{},bytes{};
+    unsigned long long low{},high{},phase_low{},phase_high{},bytes{};
     std::vector<std::uint32_t> tids;
     std::size_t rows{},warnings{},buffers{};
     ULONGLONG tick{};
-    bool failed{},profile_only{};
+    bool failed{},profile_only{},raw_profile_stack{};
     const char* reason="none";
     const char* first_field="none";
     std::size_t samples{};
@@ -76,8 +77,63 @@ template<class... A> void row(const char* fmt,A... args) {
     if(n<=0||static_cast<std::size_t>(n)>=sizeof b) {failure("row_format");return;}
     write(b,static_cast<std::size_t>(n));
 }
+bool raw_phase(unsigned long long q){return s.phase_low<=q&&q<s.phase_high;}
+bool retained(unsigned long long q,unsigned long long tid) {
+    // Same deterministic filter for sample and stack independently of event
+    // order. One eighth expected; public counts refer to this subset only.
+    auto x=q^(tid*0x9e3779b97f4a7c15ULL);
+    x=(x^(x>>30))*0xbf58476d1ce4e5b9ULL;
+    x=(x^(x>>27))*0x94d049bb133111ebULL;
+    return ((x^(x>>31))&7ULL)==0;
+}
+void raw_profile_stack(PEVENT_RECORD r) {
+    const auto& e=r->EventHeader;
+    const auto op=e.EventDescriptor.Opcode;
+    const auto ver=e.EventDescriptor.Version;
+    const auto q=static_cast<unsigned long long>(e.TimeStamp.QuadPart);
+    const auto* p=static_cast<const unsigned char*>(r->UserData);
+    const auto n=r->UserDataLength;
+    const bool width64=(e.Flags&EVENT_HEADER_FLAG_64_BIT_HEADER)&&!(e.Flags&EVENT_HEADER_FLAG_32_BIT_HEADER);
+    if(same(e.ProviderId,perf)&&op==46&&raw_phase(q)) {
+        dtd_export::Profile a{};
+        if(!dtd_export::profile_v2(p,n,ver,width64,a)){missing("profile_raw_layout");return;}
+        if(!tracked(a.tid)||a.non_process||!retained(q,a.tid))return;
+        ++s.samples;
+        row("{\"type\":\"sample\",\"qpc\":%llu,\"tid\":%u,\"ip\":%llu}\n",q,a.tid,
+            static_cast<unsigned long long>(a.ip));
+    } else if(same(e.ProviderId,stack)&&op==32) {
+        if(!p||n<16){if(raw_phase(q))missing("stack_raw_prefix");return;}
+        const auto origin=dtd_export::little(p,8);
+        const auto tid=dtd_export::little(p+12,4);
+        if(!raw_phase(origin)||dtd_export::little(p+8,4)!=s.pid||!tracked(tid)||!retained(origin,tid))return;
+        dtd_export::Stack a{};
+        if(!dtd_export::amd64_full_stack(p,n,ver,width64,a)){missing("stack_raw_layout");return;}
+        std::string line="{\"type\":\"stack\",\"qpc\":"+std::to_string(a.timestamp)+",\"pid\":"+std::to_string(a.pid)+
+                         ",\"tid\":"+std::to_string(a.tid)+",\"frames\":[";
+        for(std::size_t i=0;i<a.count;++i) {if(i)line+=",";line+=std::to_string(a.frames[i]);}
+        line+="]}\n";
+        write(line.data(),line.size());
+    } else if(same(e.ProviderId,image)&&(op==10||op==2)&&in_range(q)) {
+        // Classic AMD64 ImageLoad: 2 native pointers followed by PID.
+        if(!p||!width64||n<20||ver<2){missing("image_raw_layout");return;}
+        const auto pid=dtd_export::little(p+16,4);
+        if(pid!=s.pid)return;
+        const auto base=dtd_export::little(p,8),size=dtd_export::little(p+8,8);
+        if(!base||(op==10&&!size)){missing("image_raw_fields");return;}
+        row("{\"type\":\"%s\",\"qpc\":%llu,\"pid\":%llu,\"base\":%llu,\"size\":%llu}\n",
+            op==10?"image_load":"image_unload",q,static_cast<unsigned long long>(pid),
+            static_cast<unsigned long long>(base),static_cast<unsigned long long>(size?size:1));
+    } else if(same(e.ProviderId,thread)&&(op==1||op==2)&&in_range(q)) {
+        dtd_export::ThreadIds a{};
+        if(!dtd_export::amd64_thread_ids(p,n,ver,width64,a)){missing("thread_raw_layout");return;}
+        if(!tracked(a.tid))return;
+        row("{\"type\":\"%s\",\"qpc\":%llu,\"pid\":%u,\"tid\":%u}\n",
+            op==1?"thread_start":"thread_end",q,a.pid,a.tid);
+    }
+}
 void event_impl(PEVENT_RECORD r) {
     if(s.failed||!r) return;
+    if(s.raw_profile_stack){raw_profile_stack(r);return;}
     const auto& e=r->EventHeader;
     const auto op=e.EventDescriptor.Opcode;
     const auto raw=static_cast<unsigned long long>(e.TimeStamp.QuadPart);
@@ -174,13 +230,20 @@ int fail(const char* reason){
 }
 int wmain(int argc,wchar_t** argv) {
     if(argc>1&&std::wcscmp(argv[1],L"--profile-only")==0){s.profile_only=true;--argc;++argv;}
-    if(argc<7||argc>22)return fail("arguments");
+    if(argc>1&&std::wcscmp(argv[1],L"--raw-profile-stack")==0){s.raw_profile_stack=true;--argc;++argv;}
+    if(argc<7||argc>22||(s.profile_only&&s.raw_profile_stack))return fail("arguments");
     // token, pid, QPC freq, enclosing trace-low/wide-high, then tracked TIDs.
     unsigned long long pid{},freq{};
     if(!u64(argv[2],pid)||pid>UINT32_MAX||!u64(argv[3],freq)||!u64(argv[4],s.low)||!u64(argv[5],s.high)||
        s.low>=s.high||(s.high-s.low)/freq>180)return fail("arguments");
     s.pid=static_cast<std::uint32_t>(pid);
-    for(int i=6;i<argc;++i) {
+    int first_tid=6;
+    if(s.raw_profile_stack) {
+        if(argc<9||!u64(argv[6],s.phase_low)||!u64(argv[7],s.phase_high)||
+           s.phase_low<=s.low||s.phase_high>=s.high||s.phase_high<=s.phase_low)return fail("arguments");
+        first_tid=8;
+    }
+    for(int i=first_tid;i<argc;++i) {
         unsigned long long t{};
         if(!u64(argv[i],t)||t>UINT32_MAX)return fail("arguments");
         s.tids.push_back(static_cast<std::uint32_t>(t));
@@ -209,7 +272,7 @@ int wmain(int argc,wchar_t** argv) {
         header_error="header_clock_frequency";
     if(header_error){CloseTrace(handle);return fail(header_error);}
     // This sidecar is private and must never be attached to a public job artifact.
-    const auto out=path.substr(0,path.find_last_of(L'\\')+1)+(s.profile_only?L"worker-profile-only.jsonl":L"worker-events.jsonl");
+    const auto out=path.substr(0,path.find_last_of(L'\\')+1)+(s.raw_profile_stack?L"worker-raw-profile-stack.jsonl":s.profile_only?L"worker-profile-only.jsonl":L"worker-events.jsonl");
     s.out=CreateFileW(out.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(s.out==INVALID_HANDLE_VALUE){CloseTrace(handle);return fail("spool_create");}
     s.tick=GetTickCount64();
@@ -227,7 +290,7 @@ int wmain(int argc,wchar_t** argv) {
         !s.rows?"no_rows":nullptr;
     if(reason){DeleteFileW(out.c_str());return fail(reason);}
     std::printf("{\"status\":\"%s\",\"rows\":%llu,\"profile_samples\":%llu,\"buffers\":%llu}\n",
-                s.profile_only?"private_profile_only_rows_exported":"private_worker_rows_exported",
+                s.raw_profile_stack?"private_raw_profile_stack_exported":s.profile_only?"private_profile_only_rows_exported":"private_worker_rows_exported",
                 static_cast<unsigned long long>(s.rows),static_cast<unsigned long long>(s.samples),
                 static_cast<unsigned long long>(s.buffers));
     return 0;

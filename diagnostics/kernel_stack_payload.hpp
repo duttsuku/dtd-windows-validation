@@ -4,7 +4,7 @@
 #include <cstdint>
 
 namespace dtd_export {
-inline constexpr std::size_t max_frames=48;
+inline constexpr std::size_t max_frames=192;
 struct Stack {
     std::uint64_t timestamp{};
     std::uint32_t pid{},tid{};

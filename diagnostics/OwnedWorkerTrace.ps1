@@ -51,7 +51,7 @@ function Get-TraceOwnedFileSnapshot {
 }
 function Start-TraceOwnedWorkerSession {
  param([string]$Xperf,[string]$XperfSha,[string]$OwnerHelper,[string]$OwnerSha,
-       [string]$SnapshotHelper,[string]$SnapshotSha)
+       [string]$SnapshotHelper,[string]$SnapshotSha,[switch]$ProfileStackOnly)
  if(!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'Disposable Windows runner only.'}
  $exe=Resolve-TracePinnedTool $Xperf $XperfSha
@@ -68,8 +68,10 @@ function Start-TraceOwnedWorkerSession {
  $null=New-Item -ItemType Directory -Path $dir -ErrorAction Stop
  $raw=Join-Path $dir 'kernel.etl'
  $merged=Join-Path $dir 'cpu.etl'
+ $providers=if ($ProfileStackOnly) {'PROC_THREAD+LOADER+PROFILE'} else {'PROC_THREAD+LOADER+PROFILE+CSWITCH+DISPATCHER'}
+ $stacks=if ($ProfileStackOnly) {'Profile'} else {'Profile+CSwitch+ReadyThread'}
  $start=Invoke-TraceNativeBounded -Exe $exe -Arguments @(
-  '-on','PROC_THREAD+LOADER+PROFILE+CSWITCH+DISPATCHER','-stackwalk','Profile+CSwitch+ReadyThread',
+  '-on',$providers,'-stackwalk',$stacks,
   '-BufferSize','256','-MinBuffers','32','-MaxBuffers','128','-MaxFile','192',
   '-FileMode','Sequential','-ClockType','PerfCounter','-f',$raw)
  if($start.Code -ne 0){throw 'Owned worker trace did not start.'}
