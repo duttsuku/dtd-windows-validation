@@ -24,7 +24,7 @@
  
  // GetCommandLineW includes argv[0], unlike the ANSI WinMain argument.
  static const wchar_t* StartupArguments(const wchar_t* line)
-@@ -88,10 +91,24 @@
+@@ -88,10 +91,28 @@
      std::uint64_t statsLoops = 0, statsMsgs = 0, statsPumps = 0;
      double statsSleepMs = 0.0, statsPumpMs = 0.0;
  #endif
@@ -34,6 +34,10 @@
      while (msg.message != WM_QUIT) { // 18
 +#ifdef DTD_VALIDATION_PUMP_PROBE
 +        dtd_pump_probe::Loop(app->PlaybackActive()!=0);
++        if(dtd_pump_probe::capActive)
++            dtd_pump_probe::CapSample(app->FpsLimit(),app->PlaybackActive()!=0,
++                                      app->RecordingWindow()!=nullptr,app->CurrentFrame(),
++                                      app->PlaybackCursorSeconds());
 +#endif
          if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
 +#ifdef DTD_VALIDATION_PUMP_PROBE
@@ -49,7 +53,7 @@
  #ifdef MIKUDANCESTUDIO_DIAG
              if (pumpStats != nullptr)
                  ++statsMsgs;
-@@ -115,7 +132,16 @@
+@@ -115,7 +136,16 @@
  #ifdef MIKUDANCESTUDIO_DIAG
                  DWORD pre = timeGetTime();
  #endif
@@ -66,7 +70,7 @@
                  // x64 0x7FF7CB4FB4FD: divss by the same 0.001f slot, then
                  // cvttss2si r64.  Float division, not double: the last-ulp
                  // difference is magnified by the truncation below.
-@@ -137,7 +163,15 @@
+@@ -137,7 +167,15 @@
  #ifdef MIKUDANCESTUDIO_DIAG
              DWORD pumpT0 = pumpStats != nullptr ? timeGetTime() : 0;
  #endif
@@ -82,7 +86,7 @@
  #ifdef MIKUDANCESTUDIO_DIAG
              if (pumpStats != nullptr) {
                  statsPumpMs += timeGetTime() - pumpT0;
-@@ -165,6 +199,9 @@
+@@ -165,6 +203,9 @@
          std::fclose(pumpStats);
  #endif
  
@@ -142,7 +146,7 @@
      if (GetEnvironmentVariableA("MIKUDANCESTUDIO_AB_FREEZE_PHYSICS", freezePhysics,
 --- /dev/null
 +++ b/src/app/pump_probe.hpp
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,193 @@
 +#pragma once
 +#include <Windows.h>
 +#include <cstddef>
@@ -179,6 +183,60 @@
 +    if(!QueryPerformanceCounter(&n)||n.QuadPart<=0)return false;
 +    t=n.QuadPart; return true;
 +}
++// Dedicated optional validation tape. No hot output, dynamic allocation or extra clock reads.
++inline wchar_t capOutput[MAX_PATH]{};
++inline bool capActive{}, capInvalid{}, capWasPlaying{};
++inline unsigned capStarts{};
++inline int capLastPausedFrame=-1, capStartFrame=-1;
++inline FILETIME capProcessStart{};
++struct CapBucket {
++    LONGLONG firstUs{-1},lastUs{-1};
++    ULONG64 at60{},at1000{},other{},recording{},backward{};
++};
++inline CapBucket capRows[kCapacity]{},capPending{};
++inline void CapArm() noexcept {
++    const DWORD n=GetEnvironmentVariableW(L"DTD_OWNED_CAP_TAPE",capOutput,MAX_PATH);
++    if(!n||n>=MAX_PATH)return;
++    FILETIME exit{},k{},u{};
++    capActive=GetProcessTimes(GetCurrentProcess(),&capProcessStart,&exit,&k,&u)!=FALSE;
++}
++inline void CapSample(float fps,bool play,bool rec,int frame,float cursor) noexcept {
++    if(!armed||invalid||!capActive||capInvalid)return;
++    if(fps==60.0f)++capPending.at60;
++    else if(fps==1000.0f)++capPending.at1000;
++    else ++capPending.other;
++    if(rec)++capPending.recording;
++    if(!play)capLastPausedFrame=frame;
++    if(play&&!capWasPlaying){++capStarts;capStartFrame=capLastPausedFrame;}
++    capWasPlaying=play;
++    if(!play)return;
++    // The owned short trajectory never reaches 24h. Bound before conversion.
++    if(!(cursor>=0.0f&&cursor<=86400.0f)){capInvalid=true;return;}
++    const LONGLONG us=static_cast<LONGLONG>(static_cast<double>(cursor)*1000000.0);
++    if(capPending.firstUs<0)capPending.firstUs=us;
++    if(capPending.lastUs>us)++capPending.backward;
++    capPending.lastUs=us;
++}
++inline void CapFinish() noexcept {
++    if(!capActive)return;
++    std::FILE* f=nullptr;
++    if(_wfopen_s(&f,capOutput,L"wx")!=0||!f)return;
++    bool ok=std::fwprintf(f,L"cap_v1,%lu,%lu,%lld,%llu,%u,%u,%d,%u\n",
++        static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(owner),
++        static_cast<long long>(freq.QuadPart),static_cast<unsigned long long>(ToU64(capProcessStart)),
++        (invalid||capInvalid)?1u:0u,capStarts,capStartFrame,used)>=0;
++    for(unsigned i=0;i<used&&ok;++i){
++        const CapBucket& c=capRows[i];const Bucket& b=rows[i];
++        ok=std::fwprintf(f,L"%u,%lld,%lld,%llu,%llu,%llu,%llu,%lld,%lld,%llu\n",i,
++            static_cast<long long>(b.begin),static_cast<long long>(b.end),
++            static_cast<unsigned long long>(c.at60),static_cast<unsigned long long>(c.at1000),
++            static_cast<unsigned long long>(c.other),static_cast<unsigned long long>(c.recording),
++            static_cast<long long>(c.firstUs),static_cast<long long>(c.lastUs),
++            static_cast<unsigned long long>(c.backward))>=0;
++    }
++    if(ok)std::fwprintf(f,L"end,%u\n",used);
++    std::fclose(f);
++}
 +inline void Begin(LONGLONG t) noexcept {
 +    pending={};pending.begin=t;
 +    pending.cpuBeginValid=ThreadCPU(pending.user0,pending.kernel0);
@@ -190,6 +248,7 @@
 +    const bool sampled=ThreadCPU(u,k);
 +    pending.cpuValid=pending.cpuBeginValid&&sampled&&u>=pending.user0&&k>=pending.kernel0;
 +    if(pending.cpuValid){pending.user=u-pending.user0;pending.kernel=k-pending.kernel0;}
++    if(capActive){capRows[used]=capPending;capPending={};}
 +    rows[used++]=pending;
 +    if(!partial) {
 +        pending={};pending.begin=t;pending.cpuBeginValid=sampled;
@@ -202,6 +261,7 @@
 +    wchar_t mode[2]{};
 +    detail=GetEnvironmentVariableW(L"DTD_VALIDATION_PUMP_DETAIL",mode,2)==1&&mode[0]==L'1';
 +    owner=GetCurrentThreadId();
++    CapArm();
 +    LONGLONG t{};
 +    if(Qpc(t)){Begin(t);armed=true;}
 +}
@@ -259,6 +319,7 @@
 +    LONGLONG t{};
 +    if(!Qpc(t)||t<pending.begin) invalid=true;
 +    else if(t>pending.begin&&!invalid) Close(t,true);
++    CapFinish();
 +    std::FILE* f=nullptr;
 +    if(_wfopen_s(&f,output,L"wx")!=0||!f)return;
 +    bool ok=std::fwprintf(f,L"pump_v1,%lu,%lu,%lld,%u,%u,%u\n",

@@ -7,7 +7,8 @@ function Invoke-PublicDtdCpuAba {
         [Parameter(Mandatory)][Diagnostics.Process]$Editor,
         [Parameter(Mandatory)][IntPtr]$Window,
         [Parameter(Mandatory)][string]$Motion,
-        [ValidateRange(8,20)][int]$Seconds=12
+        [ValidateRange(8,20)][int]$Seconds=12,
+        [ValidateSet(0,60,1000)][int]$PlaybackCap=0
     )
     if (!$env:RUNNER_TEMP -or !$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
         throw 'Requires the hosted Windows smoke-test runner.'
@@ -132,6 +133,17 @@ public static class DtdCpuWindow {
         !PostMessage(picker, 0x0111, new IntPtr(1), ok))
       throw new InvalidOperationException("Could not confirm the native motion picker.");
   }
+  public static uint ReadCapMenu(IntPtr h) {
+    bool a=MenuChecked(h,0xEC,0), b=MenuChecked(h,0xEA,0), c=MenuChecked(h,0xEB,0);
+    if ((a?1:0)+(b?1:0)+(c?1:0)!=1)
+      throw new InvalidOperationException("FPS menu does not have exactly one checked cap.");
+    return a?60u:b?1000u:30u;
+  }
+  public static void SetCapMenu(IntPtr h,uint cap) {
+    if (cap!=60 && cap!=1000) throw new InvalidOperationException("Unsupported cap diagnostic.");
+    Send(h,0x0111,cap==60?0xECu:0xEAu);
+    if (ReadCapMenu(h)!=cap) throw new InvalidOperationException("FPS menu did not confirm target cap.");
+  }
   public static bool MenuChecked(IntPtr h, uint id, uint fallback) {
     IntPtr menu=GetMenu(h);
     if (menu == IntPtr.Zero) throw new InvalidOperationException("Editor menu unavailable.");
@@ -193,6 +205,19 @@ public static class DtdCpuWindow {
     } while ($picker -ne [IntPtr]::Zero -and $pickerWait.Elapsed.TotalSeconds -lt 10)
     if ($picker -ne [IntPtr]::Zero) { throw 'The motion picker did not close or a motion error dialog appeared.' }
     try {
+        if ($PlaybackCap) {
+            $null=[DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id)
+            [DtdCpuWindow]::SetCapMenu($Window,[uint32]$PlaybackCap)
+            [DtdCpuWindow]::SetPlayState($Window,$true)
+            Start-Sleep -Seconds 1
+            $beforeCap=[DtdCpuWindow]::ReadCapMenu($Window)
+            $row=Measure-PublicDtdCpu -Editor $Editor -EditorThread $tid -ReadState $read -Label 'ray-off-play-a' -Seconds $Seconds
+            $afterCap=[DtdCpuWindow]::ReadCapMenu($Window)
+            if ($beforeCap -ne $PlaybackCap -or $afterCap -ne $PlaybackCap) { throw 'FPS cap menu drift.' }
+            $row['observed_cap_menu_before']=$beforeCap
+            $row['observed_cap_menu_after']=$afterCap
+            return $row
+        }
         foreach ($phase in 'ray-off-play-a','ray-off-stopped','ray-off-play-b') {
             $null=[DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id)
             [DtdCpuWindow]::SetPlayState($Window,($phase -ne 'ray-off-stopped'))

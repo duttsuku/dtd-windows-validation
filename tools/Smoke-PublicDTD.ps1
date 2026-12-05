@@ -7,6 +7,7 @@ param(
  [switch]$EmptyTrace,
  [string]$PoseDirectory,
  [switch]$ResidualScout,
+ [ValidateSet(0,60,1000)][int]$PlaybackCap=0,
  [switch]$PoseCycles,
  [switch]$OneWorkerControl,
  [switch]$PmxLocalComparison,
@@ -24,6 +25,9 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Win
  throw 'Run this smoke only on a disposable GitHub Windows runner.'
 }
 . (Join-Path $PSScriptRoot 'EtwTraceLoss.ps1')
+if ($PlaybackCap -and (!$ResidualScout -or !$PmxCpuOnly -or !$CpuGrid -or !$CpuMotion -or $EmptyTrace -or $VisualOnly)) {
+ throw 'Playback cap diagnostic requires isolated owned replay and residual capture.'
+}
 $root=(Resolve-Path -LiteralPath $Workspace).Path
 $exe=Join-Path $root 'source/out/ci/build/Release/MikuDanceStudio.exe'
 
@@ -467,7 +471,7 @@ $pmxMarkerDir=$null
 $pmxMarkerPath=$null
 function Start-DtdMatchedChild {
  param([switch]$Direct,[switch]$CpuCase,[switch]$One,[string]$Marker,[string]$Mode='default',[switch]$PoseChild)
- $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER','DTD_OWNED_PIPELINE_TAPE','DTD_VALIDATION_PUMP_TRACE_FILE','DTD_VALIDATION_PUMP_DETAIL','DTD_OWNED_ADAPTER_TAPE')
+ $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER','DTD_OWNED_PIPELINE_TAPE','DTD_VALIDATION_PUMP_TRACE_FILE','DTD_VALIDATION_PUMP_DETAIL','DTD_OWNED_ADAPTER_TAPE','DTD_OWNED_CAP_TAPE')
  $saved=@{}
  foreach ($n in $names) { $saved[$n]=[Environment]::GetEnvironmentVariable($n,'Process') }
  try {
@@ -480,6 +484,7 @@ function Start-DtdMatchedChild {
     $env:DTD_OWNED_PIPELINE_TAPE=$posePath
     $env:DTD_VALIDATION_PUMP_TRACE_FILE=Join-Path (Split-Path -Parent $posePath) 'pump.csv'
    $env:DTD_VALIDATION_PUMP_DETAIL='1'
+   if ($PlaybackCap) { $env:DTD_OWNED_CAP_TAPE=Join-Path (Split-Path -Parent $posePath) 'cap.csv' }
    if ($env:DTD_DIRECT_THREAD_PROBE -ceq '1') { $env:DTD_OWNED_ADAPTER_TAPE=Join-Path (Split-Path -Parent $posePath) 'adapter.csv' }
    } else { $env:DTD_VALIDATION_POSE_TRACE_FILE=$posePath }
    if ($PoseCycles) { $env:DTD_VALIDATION_POSE_CYCLES='1' }
@@ -1116,7 +1121,13 @@ try {
     $traceMarks+=Add-DtdTraceMark $traceState 2
    }
    $wallBefore=Get-DtdWallClockBracket
-   try { $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion) }
+   try {
+    if ($PlaybackCap) {
+     $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion -Seconds 8 -PlaybackCap $PlaybackCap)
+    } else {
+     $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion)
+    }
+   }
    catch {
     $app.Refresh()
     if ($app.HasExited) {
@@ -1146,6 +1157,16 @@ try {
      try { Write-DtdStoppedTrace $traceState @($traceMarks | Where-Object { $null -ne $_ }) $windows $moduleStart $moduleEnd }
      catch { Write-Host 'Trace: analysis unsupported or counters unavailable.' }
     } else { Write-Host 'Trace: owned session stop/merge failed.' }
+   }
+   if ($PlaybackCap) {
+    if ($windows.Count -ne 1 -or $windows[0].label -cne 'ray-off-play-a' -or
+        $windows[0].process_created_100ns -ne $app.StartTime.ToFileTimeUtc() -or
+        $windows[0].pid -ne $app.Id -or $windows[0].window_tid -ne [DtdPublicWindow]::EditorThread($hwnd,[uint32]$app.Id)) {
+     throw 'Owned single replay phase missing or editor generation changed.'
+    }
+    $poseWindow=@{}
+    foreach ($key in $windows[0].Keys) { $poseWindow[$key]=$windows[0][$key] }
+    return # Existing finally checks graceful exit and writes window.json.
    }
    if ($windows.Count -ne 3) { throw 'Incomplete A/B/A Windows measurement.' }
    if ($ResidualScout) {
