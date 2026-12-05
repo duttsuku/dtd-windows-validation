@@ -14,13 +14,13 @@ I63=(1<<63)-1
 UINT=(1<<32)-1
 TOP=set('order exe_sha fixture_sha seed_sha clock_frequency arms admission_prequalified admission_manifest_sha admission_validated_sha route_corroboration'.split())
 ARM=set('pid tid birth frequency reopened_frame initial_undo initial_redo undo_redo_followup timing exit_end visible mode arm milliseconds'.split())
-ADMIT=set('scope exe_sha fixture_sha seed_sha clock_frequency arms'.split())
+ADMIT=set('scope exe_sha fixture_sha seed_sha clock_frequency arms seed_probe'.split())
 PROOF=set('status exe_sha fixture_sha seed_sha admission_manifest_sha stock_rows snapshot_rows visible_early_and_late_match elapsed_comparison'.split())
 CASE=set('mode pid tid birth nonce frequency action exit_end reopened_frame initial_undo initial_redo undo_redo_followup visible'.split())
-VISIBLE={'seed_lift':.875,'seed_goal':{'visible':True,'goal_on':False},
-         'early_lift':.625,'early_goal':{'visible':True,'goal_on':True},
+SEED_PROBE=set('pid tid birth frequency begin end exit_end reopened_frame initial_undo initial_redo seed_lift seed_goal post_undo post_redo exit_kind'.split())
+VISIBLE={'early_lift':.625,'early_goal':{'visible':True,'goal_on':True},
          'late_lift':.875,'late_goal':{'visible':True,'goal_on':False}}
-GATES=set('timing_shape wrong_arms timing_assets timing_ui timing_actor timing_clock timing_redundancy admission_assets admission_shape admission_actor admission_wire wrong_strategy cursor_scope admission_overlap proof_binding raw_scope duplicate_json arguments malformed'.split())
+GATES=set('timing_shape wrong_arms timing_assets timing_ui timing_actor timing_clock timing_redundancy admission_assets admission_shape admission_actor admission_wire wrong_strategy cursor_scope admission_overlap seed_probe_shape seed_probe_ui seed_probe_actor proof_binding raw_scope duplicate_json arguments malformed'.split())
 def need(ok,gate):
     if not ok:raise ValueError(gate)
 def integer(x,lo,hi):return type(x) is int and lo<=x<=hi
@@ -28,14 +28,25 @@ def finite(x):return type(x) in (int,float) and isfinite(x)
 def hexstr(x,width):
     return type(x) is str and re.fullmatch('[0-9a-f]{%d}'%width,x) is not None and int(x,16)!=0
 def shape(x,keys):return type(x) is dict and set(x)==set(keys)
+def equal(got,want):
+    if type(want) is dict:
+        return shape(got,want) and all(equal(got[k],v) for k,v in want.items())
+    if type(want) is bool:return got is want
+    return finite(got) and abs(got-want)<=.00051
+def initial(c):
+    return integer(c['reopened_frame'],37,37) and c['initial_undo'] is False and c['initial_redo'] is False
 def ui(c):
-    def equal(got,want):
-        if type(want) is dict:
-            return shape(got,want) and all(equal(got[k],v) for k,v in want.items())
-        if type(want) is bool:return got is want
-        return finite(got) and abs(got-want)<=.00051
-    return (integer(c['reopened_frame'],37,37) and c['initial_undo'] is False and
-            c['initial_redo'] is False and c['undo_redo_followup'] is True and equal(c['visible'],VISIBLE))
+    return initial(c) and c['undo_redo_followup'] is True and equal(c['visible'],VISIBLE)
+def isolated_seed(c,hz,used):
+    need(shape(c,SEED_PROBE),'seed_probe_shape')
+    need(initial(c) and equal(c['seed_lift'],.875) and
+         equal(c['seed_goal'],{'visible':True,'goal_on':False}) and
+         type(c['post_undo']) is bool and type(c['post_redo']) is bool and
+         c['exit_kind'] in ('clean_exit','owned_dirty_discard'),'seed_probe_ui')
+    born=actor(c,hz,0,used,'seed_probe_actor')
+    lo,hi,x=(c[k] for k in ('begin','end','exit_end'))
+    need(integer(lo,1,I63) and integer(hi,lo+1,min(lo+30*hz,I63)) and integer(x,hi+1,I63),'seed_probe_actor')
+    return born,x
 def actor(c,hz,previous_birth,used,gate):
     p,t,b=(c[k] for k in ('pid','tid','birth'))
     need(integer(p,1,UINT) and integer(t,1,UINT) and integer(b,previous_birth+1,I63) and
@@ -91,7 +102,8 @@ def reduce(timing,admission,fetch,proof,admission_hash,proof_hash):
          timing['admission_validated_sha']==proof_hash and integer(proof['stock_rows'],0,0) and
          integer(proof['snapshot_rows'],24000,24000) and proof['visible_early_and_late_match'] is True and
          proof['elapsed_comparison'] is False,'proof_binding')
-    used=set();nonces=set();birth=0;prior=0
+    used=set();nonces=set()
+    birth,prior=isolated_seed(admission['seed_probe'],hz,used)
     for mode,n in enumerate(('off','on')):
         c=admission['arms'][n]
         need(shape(c,CASE) and integer(c['mode'],mode,mode) and ui(c),'admission_shape')
@@ -120,7 +132,8 @@ def reduce(timing,admission,fetch,proof,admission_hash,proof_hash):
             'sequence':'ABBA','endpoint':'ordinary_vmd_idok_to_observed_modal_free_editor_ready',
             'route_provenance':'same_pe_same_held_seed_and_vmd_untimed_sibling_off_on_only',
             'route_scope':'exact strategy corroborated in untimed siblings; timed child actual route unobserved',
-            'ui_scope':'reopen frame37, import frame41, early Lift change and early/late Goal visibility samples, Undo/Redo followup; late Lift alone is not a late-morph proof; no Root pose or pixels',
+            'seed_probe_isolated':True,
+            'ui_scope':'baseline Lift/Goal from a distinct pre-admission editor; all six import arms only read post-import visual samples; reopen frame37, import frame41, early Lift change and early/late Goal visibility samples, Undo/Redo followup; late Lift alone is not a late-morph proof; no Root pose or pixels',
             'observer_scope':'same fixed observer, nominal 104ms comparison floor is not a lower bound on physical readiness',
             **normalized_ticks((times[0],times[3]),(times[1],times[2]),hz)}
 

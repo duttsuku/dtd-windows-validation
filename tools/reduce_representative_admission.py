@@ -6,11 +6,12 @@ PIN="dac9059affd2eea8f47a1fa3308adf015aec568193d798c0299a76e0b0a5abae"
 WIRE=struct.Struct("<8s32s32s10I9q")
 BE=2664054
 FINAL=2726474
-BODY={"scope","exe_sha","fixture_sha","seed_sha","clock_frequency","arms"}
+BODY={"scope","exe_sha","fixture_sha","seed_sha","clock_frequency","arms","seed_probe"}
 ARM={"pid","tid","birth","frequency","reopened_frame","initial_undo","initial_redo",
      "undo_redo_followup","action","exit_end","visible","mode","nonce"}
 ACTION={"begin","ready","actual_frame"}
-VIZ={"seed_lift","seed_goal","early_lift","early_goal","late_lift","late_goal"}
+VIZ={"early_lift","early_goal","late_lift","late_goal"}
+PROBE=set("pid tid birth frequency begin end exit_end reopened_frame initial_undo initial_redo post_undo post_redo seed_lift seed_goal exit_kind".split())
 def need(ok,label):
     if not ok:raise ValueError(label)
 def no_duplicates(pairs):
@@ -64,20 +65,29 @@ def reduce(m,fetch):
     need(m["fixture_sha"]==PIN and all(re.fullmatch("[0-9a-f]{64}",m[k]) for k in ("exe_sha","seed_sha")),"admission_input_pins")
     hz=m["clock_frequency"];need(positive(hz),"admission_clock")
     need(type(m["arms"]) is dict and set(m["arms"])=={"off","on"},"admission_arm_set")
-    last=0;seen=set();pids=set()
+    seed=m['seed_probe']
+    need(type(seed) is dict and set(seed)==PROBE and
+         all(positive(seed[k]) for k in ('pid','tid','birth','begin','end','exit_end')) and seed['frequency']==hz and
+         seed['begin']<seed['end']<seed['exit_end'] and seed['reopened_frame']==37 and
+         seed['initial_undo'] is False and seed['initial_redo'] is False and
+         type(seed['post_undo']) is bool and type(seed['post_redo']) is bool and
+         seed['exit_kind'] in ('clean_exit','owned_dirty_discard') and
+         good_lift(seed['seed_lift'],.875) and good_goal(seed['seed_goal'],False),'admission_seed_readback')
+    last=seed['exit_end'];birth=seed['birth'];seen=set();pids={(seed['pid'],birth)}
     for mode,arm in enumerate(("off","on")):
         c=m["arms"][arm]
         need(type(c) is dict and set(c)==ARM and type(c["mode"]) is int and c["mode"]==mode,"admission_arm_shape")
         need(all(positive(c[k]) for k in ("pid","tid","birth","exit_end")) and c["frequency"]==hz,"admission_arm_identity")
         need((c["pid"],c["birth"]) not in pids and re.fullmatch("[0-9a-f]{32}",c["nonce"]) and c["nonce"] not in seen,"admission_arm_not_fresh")
-        pids.add((c["pid"],c["birth"]));seen.add(c["nonce"])
+        need(c['birth']>birth,'admission_arm_not_fresh')
+        birth=c['birth'];pids.add((c['pid'],birth));seen.add(c['nonce'])
         a=c["action"]
         need(type(a) is dict and set(a)==ACTION and all(positive(a[k]) for k in ACTION) and
              last<a["begin"]<a["ready"]<c["exit_end"] and a["actual_frame"]==41,"admission_real_ui_action")
         last=c["exit_end"]
         need(c["reopened_frame"]==37 and c["initial_undo"] is False and c["initial_redo"] is False and c["undo_redo_followup"] is True,"admission_real_history")
         v=c["visible"]
-        need(type(v) is dict and set(v)==VIZ and good_lift(v["seed_lift"],.875) and good_goal(v["seed_goal"],False) and
+        need(type(v) is dict and set(v)==VIZ and
              good_lift(v["early_lift"],.625) and good_goal(v["early_goal"],True) and
              good_lift(v["late_lift"],.875) and good_goal(v["late_goal"],False),"admission_visible_controls")
         observe(fetch(arm),c,mode,hz)

@@ -1,6 +1,7 @@
 # Dot-source only; exact disposable hosted runner.
 function Invoke-DtdRepresentativeAdmissionEditor {
- param([Parameter(Mandatory)][Collections.IDictionary]$Context,[switch]$CreateSeed)
+ param([Parameter(Mandatory)][Collections.IDictionary]$Context,[switch]$CreateSeed,[switch]$ProbeSeed)
+ if($CreateSeed -and $ProbeSeed){throw 'representative_seed_role_conflict'}
  $stack=@(Get-PSCallStack)
  if($stack.Count -lt 2 -or $stack[1].FunctionName -cne 'Invoke-DtdRepresentativeAdmission'){throw 'representative_runner_required'}
  Set-StrictMode -Off
@@ -12,7 +13,7 @@ function Invoke-DtdRepresentativeAdmissionEditor {
    if(![IO.Path]::GetFullPath($Context[$k]).StartsWith($root,[StringComparison]::OrdinalIgnoreCase)){throw 'Path escaped owned runner temp.'}
  }
  if([IO.Path]::GetFileName($Context.seed) -cne 'owned-ui-representative-seed.pmm' -or $Context.seed.Length -ge 240){throw 'Wrong owned seed name/path.'}
- if(!$CreateSeed -and ([IO.Path]::GetFileName($Context.vmd) -cne 'owned-representative-ui-motion.vmd' -or
+ if(!$CreateSeed -and !$ProbeSeed -and ([IO.Path]::GetFileName($Context.vmd) -cne 'owned-representative-ui-motion.vmd' -or
     $env:DTD_VMD_LEGACY_GENERIC_SNAPSHOT -cne [string]$Context.mode -or
     $env:DTD_VMD_GENERIC_RECEIPT_OUTPUT -cne (Join-Path $Context.directory 'vmd-representative-route.bin') -or
     $env:DTD_VMD_GENERIC_RECEIPT_VMD -cne $Context.vmd -or
@@ -21,6 +22,7 @@ function Invoke-DtdRepresentativeAdmissionEditor {
     $env:DTD_VMD_GENERIC_HISTORY_TAPE -or $env:DTD_VMD_GENERIC_HISTORY_OUTPUT)){
      throw 'unexpected_unowned_admission_case'
  }
+ if($ProbeSeed -and ($env:DTD_VMD_LEGACY_GENERIC_SNAPSHOT -or $env:DTD_VMD_GENERIC_RECEIPT_OUTPUT -or $env:DTD_VMD_GENERIC_HISTORY_TAPE)){throw 'representative_seed_probe_not_stock'}
  if(!('Core01OwnedNative' -as [type])){. (Join-Path $PSScriptRoot 'dtd-core01-owned-save-route.ps1');Set-StrictMode -Off}
  if(!('DtdRepresentWindow' -as [type])){$null=Add-Type -Path (Join-Path $PSScriptRoot 'DtdRepresentWindow.cs')}
  if(!('DtdPublicWindow' -as [type])){$null=Add-Type -Path (Join-Path $PSScriptRoot 'DtdPublicWindow.multi.cs')}
@@ -274,11 +276,17 @@ function Invoke-DtdRepresentativeAdmissionEditor {
            Check-History $false $false 'after_reopen'
            $u0=[DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,400)
            $r0=[DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,401)
-           # Seed positive/negative markers outside the clock; any missing control is HOLD.
-           $beforeLift=Read-Lift 45 .875
-           $beforeGoal=Read-Goal 42 $true $false
-           Check-History $false $false 'before_import_after_controls'
+           if($ProbeSeed){
+              $probeBegin=[Diagnostics.Stopwatch]::GetTimestamp()
+              $beforeLift=Read-Lift 45 .875
+              $beforeGoal=Read-Goal 42 $true $false
+              $postUndo=[DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,400)
+              $postRedo=[DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,401)
+              $probeEnd=[Diagnostics.Stopwatch]::GetTimestamp()
+           } else {
            Seek 41
+           # Stock frame refresh enables UI Undo on seek; not evidence of a history entry.
+           Check-History $true $false 'seek_ui_state'
            $action=Import-OwnedMotion
            # Action QPC binds the native route to this ordinary GUI action only.
            Seek 46
@@ -292,6 +300,7 @@ function Invoke-DtdRepresentativeAdmissionEditor {
            $earlyGoal=Read-Goal 42 $true $true
            $lateLift=Read-Lift 6881 .875
            $lateGoal=Read-Goal 6881 $true $false
+           }
         }
         Assert-Model
         if(![DtdPublicWindow]::PostPoseClose($hwnd,$id)){throw 'Owned graceful close unavailable.'}
@@ -302,11 +311,15 @@ function Invoke-DtdRepresentativeAdmissionEditor {
           if(!$CreateSeed -and !$confirmed){$confirmed=[DtdPublicWindow]::ConfirmOwnedPoseQuit($hwnd,$id)}
         }
         $exit=[Diagnostics.Stopwatch]::GetTimestamp()
-        if($app.ExitCode -ne 0 -or (!$CreateSeed -and !$confirmed)){throw 'Normal appropriate dirty/clean exit not observed.'}
+        if($app.ExitCode -ne 0 -or (!$CreateSeed -and !$ProbeSeed -and !$confirmed)){throw 'Normal appropriate dirty/clean exit not observed.'}
         $success=$true
+        if($ProbeSeed){return @{pid=$id;tid=$tid;birth=$birth;frequency=$hz;begin=$probeBegin;end=$probeEnd;
+                                  exit_end=$exit;reopened_frame=$reopened;initial_undo=$u0;initial_redo=$r0;
+                                  post_undo=$postUndo;post_redo=$postRedo;seed_lift=$beforeLift;seed_goal=$beforeGoal;
+                                  exit_kind=$(if($confirmed){'owned_dirty_discard'}else{'clean_exit'})}}
         if(!$CreateSeed){return @{pid=$id;tid=$tid;birth=$birth;frequency=$hz;reopened_frame=$reopened;initial_undo=$u0;
              initial_redo=$r0;undo_redo_followup=$true;action=$action;exit_end=$exit;
-             visible=@{seed_lift=$beforeLift;seed_goal=$beforeGoal;early_lift=$earlyLift;early_goal=$earlyGoal;
+             visible=@{early_lift=$earlyLift;early_goal=$earlyGoal;
                         late_lift=$lateLift;late_goal=$lateGoal}}}
     } finally {
         if(!$success -and $app -and !$app.HasExited) {$app.Kill();$null=$app.WaitForExit(3000)}

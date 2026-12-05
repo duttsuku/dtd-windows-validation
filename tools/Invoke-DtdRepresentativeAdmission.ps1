@@ -92,8 +92,20 @@ function Invoke-DtdRepresentativeAdmission {
        throw 'representative_seed_not_native_v2'
    }
    $seedSha=DigestHeld $holds.seed
+   ClearNeutral
+   $probeDir=Join-Path $case 'seed-probe'
+   $null=New-Item -ItemType Directory -Path $probeDir
+   $probe=Invoke-DtdRepresentativeAdmissionEditor -ProbeSeed -Context @{
+      directory=$probeDir;seed=$seed;pmx=$pmx;vmd=$seedVmd;exe=$exe
+   }
+   if($probe -isnot [Collections.IDictionary] -or $probe.reopened_frame -ne 37 -or
+      $probe.initial_undo -ne $false -or $probe.initial_redo -ne $false -or
+      $probe.begin -le 0 -or $probe.end -le $probe.begin -or $probe.exit_end -le $probe.end -or
+      $probe.exit_kind -cnotin @('clean_exit','owned_dirty_discard') -or
+      (DigestHeld $holds.seed) -cne $seedSha -or
+      !$generation.Add(([string]$probe.pid)+':'+([string]$probe.birth))){throw 'representative_seed_readback_scope'}
    $rows=[ordered]@{}
-   $previous=0;$hz=0
+   $previous=$probe.exit_end;$hz=$probe.frequency
    $modes=@(0,1)
    for($i=0;$i -lt $modes.Count;$i++){
       ClearNeutral
@@ -119,7 +131,6 @@ function Invoke-DtdRepresentativeAdmission {
          $r.initial_undo -ne $false -or $r.initial_redo -ne $false -or $r.undo_redo_followup -ne $true -or
          $r.action.begin -le $previous -or $r.action.ready -le $r.action.begin -or $r.exit_end -le $r.action.ready -or
          !$generation.Add(([string]$r.pid)+':'+([string]$r.birth))){throw 'representative_qualified_arm_missing'}
-      if($i -eq 0){$hz=$r.frequency}
       if($hz -le 0 -or $r.frequency -ne $hz){throw 'representative_clock_domain'}
       foreach($label in $pins.Keys) {
          if((DigestHeld $holds[$label]) -cne $pins[$label]){throw 'representative_input_changed'}
@@ -130,7 +141,7 @@ function Invoke-DtdRepresentativeAdmission {
       $rows[$tag]=$r
    }
    $m=@{scope='representative_admission_only';exe_sha=$pins.exe;fixture_sha=$pins.timedVmd;
-        seed_sha=$seedSha;clock_frequency=$hz;arms=$rows}
+        seed_sha=$seedSha;clock_frequency=$hz;arms=$rows;seed_probe=$probe}
    $d=[IO.File]::Open((Join-Path $case 'representative-admission.private.json'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
    try {
       $bytes=[Text.Encoding]::UTF8.GetBytes(($m|ConvertTo-Json -Depth 9 -Compress))

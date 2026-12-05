@@ -125,11 +125,13 @@ function Invoke-DtdRepresentativeAbba {
       $raw.fixture_sha -cne $pins.timedVmd -or $raw.seed_sha -cne $seedSha -or
       $raw.arms -isnot [Collections.IDictionary] -or $raw.arms.Count -ne 2 -or
       !$raw.arms.Contains('off') -or !$raw.arms.Contains('on') -or
+      $raw.seed_probe -isnot [Collections.IDictionary] -or $raw.seed_probe.exit_end -ge $raw.arms.off.action.begin -or
       $raw.clock_frequency -ne [Diagnostics.Stopwatch]::Frequency -or
       $raw.arms.off.exit_end -le 0 -or $raw.arms.on.exit_end -le $raw.arms.off.exit_end){
        throw 'representative_admission_wrong_case'
    }
    $admissionIdentities=@(
+      (([string]$raw.seed_probe.pid)+':'+([string]$raw.seed_probe.birth)),
       (([string]$raw.arms.off.pid)+':'+([string]$raw.arms.off.birth)),
       (([string]$raw.arms.on.pid)+':'+([string]$raw.arms.on.birth))
    )

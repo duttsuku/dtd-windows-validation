@@ -270,11 +270,9 @@ function Invoke-DtdRepresentativeEditor {
            Check-History $false $false 'after_reopen'
            $u0=[DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,400)
            $r0=[DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,401)
-           # Seed positive/negative markers outside the clock; any missing control is HOLD.
-           $beforeLift=Read-Lift 45 .875
-           $beforeGoal=Read-Goal 42 $true $false
-           Check-History $false $false 'before_import_after_controls'
            Seek 41
+           # Stock frame refresh enables UI Undo on seek; not evidence of a history entry.
+           Check-History $true $false 'seek_ui_state'
            $timing=Import-OwnedMotion
            # Ready boundary ends before any seek or value readback.
            Seek 46
@@ -302,7 +300,7 @@ function Invoke-DtdRepresentativeEditor {
         $success=$true
         if(!$CreateSeed){return @{pid=$id;tid=$tid;birth=$birth;frequency=$hz;reopened_frame=$reopened;initial_undo=$u0;
              initial_redo=$r0;undo_redo_followup=$true;timing=$timing;exit_end=$exit;
-             visible=@{seed_lift=$beforeLift;seed_goal=$beforeGoal;early_lift=$earlyLift;early_goal=$earlyGoal;
+             visible=@{early_lift=$earlyLift;early_goal=$earlyGoal;
                         late_lift=$lateLift;late_goal=$lateGoal}}}
     } finally {
         if(!$success -and $app -and !$app.HasExited) {$app.Kill();$null=$app.WaitForExit(3000)}
