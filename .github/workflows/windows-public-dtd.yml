@@ -1,8 +1,8 @@
-name: Public DTD playback cap A-B-A scout
+name: Public DTD fixed 60 cap wait comparison
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/playback-cap-aba-20261205]
+    branches: [diagnostics/playback-fixed-cap-wait-20261205]
 permissions:
   contents: read
 jobs:

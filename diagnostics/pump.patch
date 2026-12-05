@@ -62,7 +62,7 @@
 +                const DWORD requested=static_cast<DWORD>(sleepSec * 1000.0f);
 +                dtd_pump_probe::SleepEntered(requested);
 +                dtd_pump_probe::ScopedWall observer(dtd_pump_probe::Span::CapSleep);
-+                Sleep(requested);
++                dtd_pump_probe::CapWait60(requested,app->PlaybackActive()!=0&&app->FpsLimit()==60.0f);
 +                }
 +#else
                  Sleep(static_cast<DWORD>(sleepSec * 1000.0f));
@@ -146,7 +146,7 @@
      if (GetEnvironmentVariableA("MIKUDANCESTUDIO_AB_FREEZE_PHYSICS", freezePhysics,
 --- /dev/null
 +++ b/src/app/pump_probe.hpp
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,213 @@
 +#pragma once
 +#include <Windows.h>
 +#include <cstddef>
@@ -185,13 +185,15 @@
 +}
 +// Dedicated optional validation tape. No hot output, dynamic allocation or extra clock reads.
 +inline wchar_t capOutput[MAX_PATH]{};
-+inline bool capActive{}, capInvalid{}, capWasPlaying{};
++inline bool capActive{}, capInvalid{}, capWasPlaying{},capTimerOptIn{};
++inline HANDLE capTimer{};
++inline constexpr DWORD kHighResolutionWaitableTimer=0x00000002UL;
 +inline unsigned capStarts{};
 +inline int capLastPausedFrame=-1, capStartFrame=-1;
 +inline FILETIME capProcessStart{};
 +struct CapBucket {
 +    LONGLONG firstUs{-1},lastUs{-1};
-+    ULONG64 at60{},at1000{},other{},recording{},backward{};
++    ULONG64 at60{},at1000{},other{},recording{},backward{},timerLegacy{},timerHigh{},timerFallback{};
 +};
 +inline CapBucket capRows[kCapacity]{},capPending{};
 +inline void CapArm() noexcept {
@@ -199,6 +201,22 @@
 +    if(!n||n>=MAX_PATH)return;
 +    FILETIME exit{},k{},u{};
 +    capActive=GetProcessTimes(GetCurrentProcess(),&capProcessStart,&exit,&k,&u)!=FALSE;
++    wchar_t choice[2]{};
++    capTimerOptIn=capActive&&GetEnvironmentVariableW(L"DTD_OWNED_FIXED_CAP_WAIT",choice,2)==1&&choice[0]==L'1';
++    if(capTimerOptIn)
++        capTimer=CreateWaitableTimerExW(nullptr,nullptr,kHighResolutionWaitableTimer,TIMER_MODIFY_STATE|SYNCHRONIZE);
++}
++inline void CapWait60(DWORD requested,bool playback60) noexcept {
++    if(!armed||invalid||!capActive||!playback60||!requested||requested>17){Sleep(requested);return;}
++    if(!capTimerOptIn){++capPending.timerLegacy;Sleep(requested);return;}
++    LARGE_INTEGER due{};due.QuadPart=-static_cast<LONGLONG>(requested)*10000;
++    if(!capTimer||!SetWaitableTimer(capTimer,&due,0,nullptr,nullptr,FALSE)){
++        ++capPending.timerFallback;Sleep(requested);return;
++    }
++    const DWORD wr=WaitForSingleObject(capTimer,requested+100);
++    if(wr==WAIT_OBJECT_0){++capPending.timerHigh;return;}
++    ++capPending.timerFallback;CancelWaitableTimer(capTimer);
++    if(wr==WAIT_FAILED)Sleep(requested);
 +}
 +inline void CapSample(float fps,bool play,bool rec,int frame,float cursor) noexcept {
 +    if(!armed||invalid||!capActive||capInvalid)return;
@@ -218,21 +236,23 @@
 +    capPending.lastUs=us;
 +}
 +inline void CapFinish() noexcept {
++    if(capTimer){CloseHandle(capTimer);capTimer=nullptr;}
 +    if(!capActive)return;
 +    std::FILE* f=nullptr;
 +    if(_wfopen_s(&f,capOutput,L"wx")!=0||!f)return;
-+    bool ok=std::fwprintf(f,L"cap_v1,%lu,%lu,%lld,%llu,%u,%u,%d,%u\n",
++    bool ok=std::fwprintf(f,L"cap_v2,%lu,%lu,%lld,%llu,%u,%u,%d,%u\n",
 +        static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(owner),
 +        static_cast<long long>(freq.QuadPart),static_cast<unsigned long long>(ToU64(capProcessStart)),
 +        (invalid||capInvalid)?1u:0u,capStarts,capStartFrame,used)>=0;
 +    for(unsigned i=0;i<used&&ok;++i){
 +        const CapBucket& c=capRows[i];const Bucket& b=rows[i];
-+        ok=std::fwprintf(f,L"%u,%lld,%lld,%llu,%llu,%llu,%llu,%lld,%lld,%llu\n",i,
++        ok=std::fwprintf(f,L"%u,%lld,%lld,%llu,%llu,%llu,%llu,%lld,%lld,%llu,%llu,%llu,%llu\n",i,
 +            static_cast<long long>(b.begin),static_cast<long long>(b.end),
 +            static_cast<unsigned long long>(c.at60),static_cast<unsigned long long>(c.at1000),
 +            static_cast<unsigned long long>(c.other),static_cast<unsigned long long>(c.recording),
 +            static_cast<long long>(c.firstUs),static_cast<long long>(c.lastUs),
-+            static_cast<unsigned long long>(c.backward))>=0;
++            static_cast<unsigned long long>(c.backward),static_cast<unsigned long long>(c.timerLegacy),
++            static_cast<unsigned long long>(c.timerHigh),static_cast<unsigned long long>(c.timerFallback))>=0;
 +    }
 +    if(ok)std::fwprintf(f,L"end,%u\n",used);
 +    std::fclose(f);

@@ -13,7 +13,7 @@ $config=Join-Path $release 'Data/mmconfig.ini'
 if (Test-Path -LiteralPath $config) { throw 'Expected a newly built editor without mmconfig.ini.' }
 $root=Join-Path $env:RUNNER_TEMP ('dtd-cap-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $root
-$names=@('DTD_DIRECT_THREAD_PROBE','MIKUDANCESTUDIO_AB_STABLE_CAPTURE','MIKUDANCESTUDIO_VB_DUMP_DIR','MIKUDANCESTUDIO_AB_FREEZE_PHYSICS','DTD_PARKED_MODE','DTD_PARKED_FIXTURE','DTD_PARKED_MARKER')
+$names=@('DTD_DIRECT_THREAD_PROBE','MIKUDANCESTUDIO_AB_STABLE_CAPTURE','MIKUDANCESTUDIO_VB_DUMP_DIR','MIKUDANCESTUDIO_AB_FREEZE_PHYSICS','DTD_PARKED_MODE','DTD_PARKED_FIXTURE','DTD_PARKED_MARKER','DTD_OWNED_FIXED_CAP_WAIT')
 $saved=@{}
 try {
     foreach ($n in $names) {
@@ -27,7 +27,9 @@ try {
     $sha=[Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('baseline: no Data/mmconfig.ini; no project; fresh process'))
     $baseline=@{exe=(Get-Hash $exe);pmx=(Get-Hash $model);vmd=(Get-Hash $motion);config=[Convert]::ToHexString($sha).ToLowerInvariant()}
     $cases=@()
-    foreach ($cap in 60,1000,60) {
+    foreach ($policy in 0,1,0) {
+        $cap=60
+        $env:DTD_OWNED_FIXED_CAP_WAIT=[string]$policy
         if ((Get-Hash $exe) -cne $baseline.exe -or (Get-Hash $model) -cne $baseline.pmx -or (Get-Hash $motion) -cne $baseline.vmd) {
             throw 'Owned inputs changed between launches.'
         }
@@ -45,7 +47,7 @@ try {
         $identity['process_created_100ns']=$window.process_created_100ns
         @{
             window=$window; identity=$identity; child_exit_ok=$true;
-            control=@{cap=$cap;before_checked=$window.observed_cap_menu_before;after_checked=$window.observed_cap_menu_after;normal=$true;mme=$false;recording=$false;capture_fence=$false};
+            control=@{cap=$cap;wait_policy=[int]$policy;before_checked=$window.observed_cap_menu_before;after_checked=$window.observed_cap_menu_after;normal=$true;mme=$false;recording=$false;capture_fence=$false};
             sealed_tape_sha256=(Get-Hash (Join-Path $case 'pipeline.csv'));
             sealed_pump_sha256=(Get-Hash (Join-Path $case 'pump.csv'));
             sealed_cap_sha256=(Get-Hash (Join-Path $case 'cap.csv'))
