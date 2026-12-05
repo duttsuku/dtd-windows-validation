@@ -27,6 +27,7 @@ jobs:
         run: |
           python ./tools/pump_parse.py --self-test
           python ./tools/make_owned_uv_colors.py
+          python ./tools/make_owned_uv_contrast.py ./tools/make_owned_uv_colors.py
           python -m py_compile ./tools/qualify_owned_uv_colors.py ./tools/freeze_owned_uv_regions.py
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/UvColorNative.cs').Path
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path

@@ -1,2 +1,4 @@
 # Patch context must use LF: the pinned MDS checkout uses LF.
 *.patch text eol=lf
+# The exact authored fixture generator is pinned by Git blob bytes.
+tools/make_owned_uv_colors.py text eol=lf
