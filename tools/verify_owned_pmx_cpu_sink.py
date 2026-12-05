@@ -14,7 +14,7 @@ def nat(x):
 def qualify(rows):
     need([r["case"] for r in rows]==list(NAMES))
     for r in rows:
-        need(r["writes_bytes"]==603979776 and r["calls"]==512 and r["vertices_per_call"]==24576)
+        need(r["writes_bytes"]==805306368 and r["calls"]==512 and r["vertices_per_call"]==24576 and r["pmx_additional_uv_count"]==1)
         need(nat(r["companion_team"]) and 2<=r["companion_team"]<=4)
         need(type(r["seconds"]) in (int,float) and math.isfinite(r["seconds"]) and 0<r["seconds"]<60)
         need(nat(r["process_user_100ns"]) and nat(r["process_kernel_100ns"]))
@@ -43,13 +43,13 @@ def parse(text):
 def test():
     rows=[]
     for i,n in enumerate(NAMES):
-        rows.append(dict(case=n,writes_bytes=603979776,calls=512,vertices_per_call=24576,seconds=2,companion_team=3,
+        rows.append(dict(case=n,writes_bytes=805306368,calls=512,vertices_per_call=24576,pmx_additional_uv_count=1,seconds=2,companion_team=3,
                          process_user_100ns=1000,process_kernel_100ns=0,known_threads_cpu_fraction=.9,
                          stock_ram_fingerprint="9"*16 if i==1 else "1"*16,
                          threads=[dict(lane=j,user_100ns=300,kernel_100ns=0,cycle_delta=None) for j in range(3)]))
     raw="\n".join([*(json.dumps(r) for r in rows),PASS])
     assert parse(raw)["sdef_bookends_stable"]
-    for bad in (raw[:-5],raw.replace("603979776","603979775"),raw.replace("0.9","0.7")):
+    for bad in (raw[:-5],raw.replace("805306368","805306367"),raw.replace("0.9","0.7")):
         try: parse(bad)
         except ValueError: continue
         raise AssertionError("accepted invalid sink transcript")

@@ -22,7 +22,7 @@
      third_party/mmeffect/src/mmhack/mmhack_registry.cpp
 --- /dev/null
 +++ b/tests/dtd_pmx_cpu_sink.cpp
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,290 @@
 +// Diagnostic MSVC/x64-only CPU PMX sink. No HWND, D3D device or Present.
 +// Build with the product-applied skinning source, /openmp, and native D3DX.
 +#if !defined(_M_X64) || !defined(_MSC_VER) || !defined(_OPENMP)
@@ -45,9 +45,9 @@
 +namespace {
 +using namespace mikudancestudio;
 +constexpr unsigned N=24576, WorkCalls=512, WarmCalls=12;
-+using Main=mdl::SkinnedVertex<0>;
++using Main=mdl::SkinnedVertex<1>;
 +using Edge=mdl::EdgeVertex;
-+static_assert(sizeof(Main)==32 && sizeof(Edge)==16);
++static_assert(sizeof(Main)==48 && sizeof(Edge)==16);
 +template<class T> struct Aligned {
 +    static_assert(std::is_trivially_copyable_v<T>);
 +    static constexpr std::size_t payload=N*sizeof(T),pad=64;
@@ -74,7 +74,8 @@
 +    std::array<mdl::BoneRecord,3> bones{};
 +    std::array<mdl::ModelMaterialRecord,1> material{};
 +    explicit Sample(bool sdef) {
-+        model->vertexCount=N;model->pmxVertices=v.data();model->boneTable=bones.data();
++        model->vertexCount=N;model->pmxAdditionalUvCount=1;
++        model->pmxVertices=v.data();model->boneTable=bones.data();
 +        model->boneCount=static_cast<unsigned>(bones.size());model->materials=material.data();
 +        material[0].edgeSize=.44f;material[0].edgeColor[0]=.15f;material[0].edgeColor[1]=.26f;
 +        material[0].edgeColor[2]=.37f;material[0].edgeColor[3]=.77f;
@@ -83,6 +84,10 @@
 +            x.position[0]=float(-5+10*u);x.position[1]=float(4+10*t);
 +            x.normal[2]=-1;
 +            x.uv[0]=float(u);x.uv[1]=float(t);
++            x.additionalUvByComponent[0][0]=float(i%17)*.0625f;
++            x.additionalUvByComponent[1][0]=float(i%23)*-.03125f;
++            x.additionalUvByComponent[2][0]=float(i%31)*.125f;
++            x.additionalUvByComponent[3][0]=(i&1u)?-0.0f:.5f;
 +            x.weightType=sdef?mdl::PmxWeightType::sdef:mdl::PmxWeightType::bdef2;
 +            x.bone[0]=1;x.bone[1]=2;x.weight[0]=float(1-(.1+.8*u));
 +            x.hasPmxEdgeData=1;x.edgeScale=1;
@@ -121,7 +126,7 @@
 +    }
 +};
 +__declspec(noinline) void skin(Sample& s,Output& out) {
-+    SkinPmx<0>(s.model.get(),.137f,true,out.b.p,out.a.p);
++    SkinPmx<1>(s.model.get(),.137f,true,out.b.p,out.a.p);
 +}
 +__declspec(noinline) void sink(const Output& src,Output& dest,int team) {
 +#pragma omp parallel for num_threads(team) schedule(static)
@@ -150,6 +155,10 @@
 +        for(float f:x.normal)if(!std::isfinite(f))return false;
 +        for(float f:a.b.p[i].position)if(!std::isfinite(f))return false;
 +        if(std::memcmp(x.uv,sample.v[i].uv,sizeof x.uv)!=0)return false;
++        for(unsigned c=0;c<4;++c) {
++            const auto& expected=sample.v[i].additionalUvByComponent[c][0];
++            if(std::memcmp(&a.a.p[i].additionalUv[0][c],&expected,sizeof expected)!=0)return false;
++        }
 +        if(a.b.p[i].diffuse!=0xff26425eu)return false;
 +    }
 +    return true;
@@ -266,7 +275,7 @@
 +    }
 +    const double sec=double(q1-q0)/double(hz.QuadPart);
 +    std::printf("{\"case\":\"%s\",\"seconds\":%.9f,\"writes_bytes\":%llu,\"calls\":%u,"
-+                "\"vertices_per_call\":%u,\"companion_team\":%d,\"process_user_100ns\":%llu,"
++                "\"vertices_per_call\":%u,\"pmx_additional_uv_count\":1,\"companion_team\":%d,\"process_user_100ns\":%llu,"
 +                "\"process_kernel_100ns\":%llu,\"known_threads_cpu_fraction\":%.6f,"
 +                "\"stock_ram_fingerprint\":\"%016llx\",\"threads\":[",
 +        name,sec,static_cast<unsigned long long>(N)*WorkCalls*(sizeof(Main)+sizeof(Edge)),WorkCalls,N,t.n,
