@@ -7,6 +7,7 @@ function Invoke-PublicDtdCpuAba {
         [Parameter(Mandatory)][Diagnostics.Process]$Editor,
         [Parameter(Mandatory)][IntPtr]$Window,
         [Parameter(Mandatory)][string]$Motion,
+        [switch]$GeometryMatrixTwoPhases,
         [ValidateRange(8,20)][int]$Seconds=12
     )
     if (!$env:RUNNER_TEMP -or !$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
@@ -193,7 +194,12 @@ public static class DtdCpuWindow {
     } while ($picker -ne [IntPtr]::Zero -and $pickerWait.Elapsed.TotalSeconds -lt 10)
     if ($picker -ne [IntPtr]::Zero) { throw 'The motion picker did not close or a motion error dialog appeared.' }
     try {
-        foreach ($phase in 'ray-off-play-a','ray-off-stopped','ray-off-play-b') {
+        $phases=if ($GeometryMatrixTwoPhases) {
+            # Measure the known initial stopped origin before any playback,
+            # then put the identical motion into play and verify movement.
+            @('ray-off-stopped','ray-off-play-b')
+        } else { @('ray-off-play-a','ray-off-stopped','ray-off-play-b') }
+        foreach ($phase in $phases) {
             $null=[DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id)
             [DtdCpuWindow]::SetPlayState($Window,($phase -ne 'ray-off-stopped'))
             Start-Sleep -Seconds 1

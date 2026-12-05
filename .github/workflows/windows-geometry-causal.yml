@@ -1,0 +1,92 @@
+name: Public DTD geometry load scout
+on:
+  workflow_dispatch:
+    inputs:
+      include_triangles:
+        description: Also compare extra submitted triangles on identical indexed geometry
+        type: boolean
+        default: false
+  push:
+    branches: [diagnostics/geometry-causal-1104c18e]
+    paths:
+      - .github/workflows/windows-geometry-causal.yml
+      - diagnostics/geometry_probe.local.patch
+      - tools/Build-PublicDTD.ps1
+      - tools/Smoke-PublicDTD.ps1
+      - tools/Invoke-PublicDtdCpuAba.ps1
+      - tools/Measure-PublicDtdCpu.ps1
+      - tools/Invoke-OwnedGeometryMatrix.ps1
+      - tools/geometry_fixture.py
+      - tools/geometry_summary.py
+      - tools/test_geometry.py
+permissions:
+  contents: read
+concurrency:
+  group: dtd-geometry-1104c18e
+  cancel-in-progress: false
+jobs:
+  editor:
+    if: github.ref_name == 'diagnostics/geometry-causal-1104c18e'
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact geometry branch and PowerShell syntax
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $base='1104c18e28135d2841e367e437a08fb71c7f002a'
+          git merge-base --is-ancestor $base HEAD
+          $expected=@(
+            '.github/workflows/windows-geometry-causal.yml',
+            'diagnostics/geometry_probe.local.patch',
+            'tools/Build-PublicDTD.ps1',
+            'tools/Invoke-OwnedGeometryMatrix.ps1',
+            'tools/Invoke-PublicDtdCpuAba.ps1',
+            'tools/Measure-PublicDtdCpu.ps1',
+            'tools/Smoke-PublicDTD.ps1',
+            'tools/geometry_fixture.py',
+            'tools/geometry_summary.py',
+            'tools/test_geometry.py'
+          ) | Sort-Object
+          $changed=@(git diff --name-only "$base" HEAD | Sort-Object)
+          if (($expected -join '|') -cne ($changed -join '|')) { throw 'Geometry branch contains unrelated or missing changes.' }
+          foreach ($script in $expected | Where-Object { $_.EndsWith('.ps1') }) {
+            $tok=$null
+            $err=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path -LiteralPath $script).Path,[ref]$tok,[ref]$err)
+            if ($err.Count) { throw ("PowerShell syntax: " + $script + ": " + ($err -join '; ')) }
+          }
+          python -m unittest discover -s tools -p 'test_geometry.py' -v
+      - name: Install pinned validation dependencies
+        shell: pwsh
+        run: python -m pip install --disable-pip-version-check -r requirements-windows.txt
+      - name: Compile standalone geometry observer once
+        shell: pwsh
+        run: ./tools/Build-PublicDTD.ps1 -GeometryProbe -Workspace (Join-Path $env:RUNNER_TEMP 'dtd-geometry-build')
+      - name: Install Microsoft DirectX legacy runtime for this test only
+        shell: pwsh
+        run: |
+          $dx=Join-Path $env:RUNNER_TEMP 'directx_Jun2010_redist.exe'
+          $unpack=Join-Path $env:RUNNER_TEMP 'directx_Jun2010'
+          $null=New-Item -ItemType Directory -Path $unpack
+          Invoke-WebRequest -Uri 'https://download.microsoft.com/download/8/4/a/84a35bf1-dafe-4ae8-82af-ad2ae20b6b14/directx_Jun2010_redist.exe' -OutFile $dx -TimeoutSec 90
+          $sign=Get-AuthenticodeSignature -LiteralPath $dx
+          if ($sign.Status -ne 'Valid' -or $sign.SignerCertificate.Subject -notmatch 'Microsoft Corporation') {
+            throw 'The legacy Microsoft runtime signature was not validated.'
+          }
+          $p=Start-Process -FilePath $dx -ArgumentList "/Q /T:$unpack" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
+          $p=Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
+      - name: Verify matched loaded-vertex and material contrasts
+        shell: pwsh
+        env:
+          INCLUDE_TRIANGLES: ${{ github.event_name == 'workflow_dispatch' && inputs.include_triangles }}
+        run: |
+          ./tools/Invoke-OwnedGeometryMatrix.ps1 -Workspace (Join-Path $env:RUNNER_TEMP 'dtd-geometry-build') -OverlayTools (Join-Path $PWD 'tools') -IncludeTriangles:($env:INCLUDE_TRIANGLES -ceq 'true')

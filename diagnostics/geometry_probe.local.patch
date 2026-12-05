@@ -1,0 +1,264 @@
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -37,6 +37,7 @@
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
+ #include <Windows.h>
++#include "mikudancestudio/dtd_geometry_tape.hpp"
+ #include <d3d9.h>
+ 
+ #include <cstdint>
+@@ -327,6 +328,7 @@
+ }
+ 
+ void FrameDriver(MMDApp* app) {
++    DTD_GEOMETRY_FRAME(app->PlaybackActive()!=0);
+ #ifdef MIKUDANCESTUDIO_DIAG
+     // DIAGNOSTIC ONLY: append a tick per pass to prove liveness of the
+     // frame driver in real-time runs (stderr is unavailable in the GUI
+--- a/src/render/model_renderers.cpp
++++ b/src/render/model_renderers.cpp
+@@ -7,6 +7,7 @@
+ #include "mikudancestudio/mmd_math.hpp"
+ #endif
+ #include <Windows.h>
++#include "mikudancestudio/dtd_geometry_tape.hpp"
+ #include <d3d9.h>
+ 
+ #include <algorithm>
+@@ -852,8 +853,9 @@
+                         DumpMaterialState(app, device, model, record, i, firstIndex);
+                         stateDumped = true;
+                     }
+-                    mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
+-                                              firstIndex, indexCount / 3);
++                    DTD_GEOMETRY_DRAW(dtd_geometry::Kind::Fixed, state.vertexCount, state.materialCount,
++                                      indexCount / 3, mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
++                                              firstIndex, indexCount / 3));
+                 };
+                 // 0x492203 compares the COPY's Diffuse.a (esp+0x138),
+                 // which carries the 0.5 displayState override - not the
+@@ -931,8 +933,9 @@
+                 device->SetFVF(fvf);
+                 device->SetStreamSource(0, vertices, 0, stride);
+                 device->SetIndices(indices);
+-                mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
+-                                          firstIndex, indexCount / 3);
++                DTD_GEOMETRY_DRAW(shadowOnly ? dtd_geometry::Kind::Shadow : dtd_geometry::Kind::Effect, state.vertexCount, state.materialCount,
++                                  indexCount / 3, mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
++                                          firstIndex, indexCount / 3));
+                 if (effectPass && effect != nullptr) {
+                     fx::EndPass(effect);
+                     if (!shadowOnly) {
+@@ -1003,8 +1006,9 @@
+             device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+             device->SetStreamSource(0, vb, 0, sizeof(mdl::EdgeVertex));
+             device->SetIndices(ib);
+-            mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
+-                                      firstIndex, count / 3);
++            DTD_GEOMETRY_DRAW(projectedShadow ? dtd_geometry::Kind::Projected : dtd_geometry::Kind::Edge, state.vertexCount, state.materialCount,
++                              count / 3, mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
++                                      firstIndex, count / 3));
+         }
+         firstIndex += count;
+     }
+--- a/src/render/mme/mme_bridge.cpp
++++ b/src/render/mme/mme_bridge.cpp
+@@ -21,6 +21,7 @@
+ #include "mikudancestudio/mme_bridge.hpp"
+ 
+ #include <Windows.h>
++#include "mikudancestudio/dtd_geometry_tape.hpp"
+ #include <string.h>
+ 
+ #include "mikudancestudio/accessory_layout.hpp"
+@@ -226,7 +227,7 @@
+         MmeHostSetDrawnWindow(destinationWindow != nullptr ? destinationWindow
+                                                            : static_cast<HWND>(app->Hwnd()));
+     }
+-    return device->Present(source, destination, destinationWindow, dirtyRegion);
++    return DTD_GEOMETRY_PRESENT(device->Present(source, destination, destinationWindow, dirtyRegion));
+ }
+ 
+ void PreRenderTargetCopy(MMDApp* app, IDirect3DDevice9* device, IDirect3DSurface9* source) {
+--- a/src/model/model_skinning.cpp
++++ b/src/model/model_skinning.cpp
+@@ -30,6 +30,7 @@
+ #endif
+ 
+ #include "mikudancestudio/d3dx_api.hpp"
++#include "mikudancestudio/dtd_geometry_tape.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+@@ -633,6 +634,9 @@
+ #pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
+ #endif
+     for (int i = 0; i < static_cast<int>(vertexCount); ++i) {
++#ifdef _OPENMP
++        DTD_GEOMETRY_TEAM(i,static_cast<unsigned>(workers),static_cast<unsigned>(omp_get_num_threads()));
++#endif
+         const mdl::PmxVertex& source = vertices[i];
+         mdl::SkinnedVertex<AdditionalUvCount>& main = mainVertices[i];
+         mdl::EdgeVertex& edge = edgeVertices[i];
+--- /dev/null
++++ b/include/mikudancestudio/dtd_geometry_tape.hpp
+@@ -0,0 +1,144 @@
++#pragma once
++// Opt-in disposable Windows trace; no calls, writes or storage in default build.
++#ifdef DTD_VALIDATION_GEOMETRY_MATRIX
++#include <Windows.h>
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++
++namespace dtd_geometry {
++enum class Kind : std::size_t { Fixed, Effect, Shadow, Edge, Projected, Count };
++inline constexpr auto kinds=static_cast<std::size_t>(Kind::Count);
++struct Work { std::uint64_t attempted{},success{},triangles{}; };
++struct Frame {
++    std::int64_t begin{},end{};
++    std::uint32_t vertex_count{},materials{};
++    std::uint32_t present_attempted{},present_success{},team_requested{},team_actual{};
++    bool playing{};
++    std::array<Work,kinds> draws{};
++};
++class Tape {
++public:
++    Tape() noexcept {
++        const DWORD len=GetEnvironmentVariableW(L"DTD_GEOMETRY_DRAW_TAPE",filename_,MAX_PATH);
++        active_=len>0 && len<MAX_PATH && QueryPerformanceFrequency(&hz_) && hz_.QuadPart>0;
++        if(active_) tid_=GetCurrentThreadId();
++    }
++    bool enter(bool playing) noexcept {
++        if (!active_) return false;
++        if (GetCurrentThreadId()!=tid_) return false;
++        if (++depth_!=1) {
++            bad_=true;
++            return true;
++        }
++        p_={};
++        p_.playing=playing;
++        LARGE_INTEGER x{};
++        if (!QueryPerformanceCounter(&x)) bad_=true;
++        p_.begin=x.QuadPart;
++        return true;
++    }
++    void leave() noexcept {
++        if (depth_==0 || --depth_!=0) return;
++        LARGE_INTEGER x{};
++        if (!QueryPerformanceCounter(&x) || x.QuadPart<p_.begin || count_==slots_.size()) {
++            bad_=true;
++            return;
++        }
++        p_.end=x.QuadPart;
++        slots_[count_++]=p_;
++    }
++    void observe(Kind kind,std::uint32_t nv,std::uint32_t nm,
++                 std::uint32_t triangles,bool success) noexcept {
++        if (!active_ || GetCurrentThreadId()!=tid_ || depth_!=1) return;
++        if (p_.vertex_count==0) { p_.vertex_count=nv; p_.materials=nm; }
++        if (p_.vertex_count!=nv || p_.materials!=nm) { bad_=true; return; }
++        auto& w=p_.draws[static_cast<std::size_t>(kind)];
++        ++w.attempted;
++        if (success) { ++w.success; w.triangles+=triangles; }
++    }
++    void present(bool success) noexcept {
++        if (!active_ || GetCurrentThreadId()!=tid_ || depth_!=1) return;
++        ++p_.present_attempted;
++        if (success) ++p_.present_success;
++    }
++    void observe_team(unsigned requested,unsigned actual) noexcept {
++        // i==0 of a static, contiguous OpenMP loop belongs to the
++        // encountering thread. Reject missing or conflicting witnesses.
++        if (!active_ || GetCurrentThreadId()!=tid_ || depth_!=1) return;
++        if (requested==0 || requested>4 || actual==0 || actual>requested) { bad_=true; return; }
++        if (p_.team_requested && (p_.team_requested!=requested || p_.team_actual!=actual)) bad_=true;
++        p_.team_requested=requested;
++        p_.team_actual=actual;
++    }
++    ~Tape() {
++        if (!active_) return;
++        const auto f=CreateFileW(filename_,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++        if (f==INVALID_HANDLE_VALUE) return;
++        char b[512]{};
++        auto send=[&](int n) {
++            if(n<=0 || static_cast<std::size_t>(n)>=sizeof b) return false;
++            DWORD written{};
++            return WriteFile(f,b,static_cast<DWORD>(n),&written,nullptr) && written==static_cast<DWORD>(n);
++        };
++        bool ok=send(std::snprintf(b,sizeof b,"dtd_geo_draw_v1,%lu,%lu,%lld,%zu,%u\n",
++                     static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(tid_),
++                     static_cast<long long>(hz_.QuadPart),count_,(bad_ || depth_!=0)?1u:0u));
++        for (std::size_t i=0;i<count_ && ok;++i) {
++            const auto& x=slots_[i];
++            int n=std::snprintf(b,sizeof b,"%zu,%lld,%lld,%u,%u,%u,%u,%u,%u,%u",i,
++                  static_cast<long long>(x.begin),static_cast<long long>(x.end),
++                  x.playing?1u:0u,x.vertex_count,x.materials,x.present_attempted,x.present_success,x.team_requested,x.team_actual);
++            for(const auto& w:x.draws) {
++                if(n<0 || static_cast<std::size_t>(n)>=sizeof b) break;
++                const int a=std::snprintf(b+n,sizeof b-static_cast<std::size_t>(n),",%llu,%llu,%llu",
++                      static_cast<unsigned long long>(w.attempted),
++                      static_cast<unsigned long long>(w.success),
++                      static_cast<unsigned long long>(w.triangles));
++                if(a<0) { n=-1; break; }
++                n+=a;
++            }
++            if(n>=0 && static_cast<std::size_t>(n)+1<sizeof b) {
++                b[n++]='\n';
++                ok=send(n);
++            } else ok=false;
++        }
++        if(ok) (void)send(std::snprintf(b,sizeof b,"end,%zu\n",count_));
++        CloseHandle(f);
++    }
++private:
++    std::array<Frame,32768> slots_{};
++    std::size_t count_{};
++    wchar_t filename_[MAX_PATH]{};
++    LARGE_INTEGER hz_{};
++    DWORD tid_{};
++    unsigned depth_{};
++    bool active_{},bad_{};
++    Frame p_{};
++};
++inline Tape& Get() noexcept { static Tape tape; return tape; }
++struct FrameScope {
++    explicit FrameScope(bool playback): active(Get().enter(playback)) {}
++    ~FrameScope() { if(active) Get().leave(); }
++    bool active;
++};
++inline HRESULT Observe(HRESULT hr, Kind kind, std::uint32_t nv, std::uint32_t nm, std::uint32_t count) noexcept {
++    Get().observe(kind,nv,nm,count,SUCCEEDED(hr));
++    return hr;
++}
++inline HRESULT ObservePresent(HRESULT hr) noexcept {
++    Get().present(SUCCEEDED(hr));
++    return hr;
++}
++} // namespace dtd_geometry
++#define DTD_GEOMETRY_FRAME(playing) dtd_geometry::FrameScope dtdGeometryFrame(playing)
++#define DTD_GEOMETRY_DRAW(kind,v,m,c,call) dtd_geometry::Observe((call),(kind),(v),(m),(c))
++#define DTD_GEOMETRY_PRESENT(call) dtd_geometry::ObservePresent((call))
++#define DTD_GEOMETRY_TEAM(i,n,t) do { if ((i)==0) dtd_geometry::Get().observe_team((n),(t)); } while(false)
++#else
++#define DTD_GEOMETRY_FRAME(playing) ((void)0)
++#define DTD_GEOMETRY_DRAW(kind,v,m,c,call) (call)
++#define DTD_GEOMETRY_PRESENT(call) (call)
++#define DTD_GEOMETRY_TEAM(i,n,t) ((void)0)
++#endif
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -232,6 +232,11 @@
+ # contains none of that code.  Turn ON only while running A/B sessions:
+ #   cmake -B build-x64/diag -DMIKUDANCESTUDIO_DIAG=ON ..
+ # ---------------------------------------------------------------------------
++option(DTD_VALIDATION_GEOMETRY_MATRIX "Owned disposable geometry trace" OFF)
++if(DTD_VALIDATION_GEOMETRY_MATRIX)
++    target_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_GEOMETRY_MATRIX=1)
++endif()
++
+ option(MIKUDANCESTUDIO_DIAG
+        "Compile the porting-era diagnostics probes (MIKUDANCESTUDIO_* env dumps/traces)" OFF)
+ if (MIKUDANCESTUDIO_DIAG)

@@ -53,14 +53,14 @@ function Measure-PublicDtdCpu {
     }
     $outerBegin = [Diagnostics.Stopwatch]::GetTimestamp()
     $Editor.Refresh()
-    $cpu0 = $Editor.TotalProcessorTime.TotalSeconds
+    [long]$cpu0 = $Editor.TotalProcessorTime.Ticks
     $beginRows = Read-Threads
     $innerBegin = [Diagnostics.Stopwatch]::GetTimestamp()
     Start-Sleep -Seconds $Seconds
     $innerEnd = [Diagnostics.Stopwatch]::GetTimestamp()
     $endRows = Read-Threads
     $Editor.Refresh()
-    $cpu1 = $Editor.TotalProcessorTime.TotalSeconds
+    [long]$cpu1 = $Editor.TotalProcessorTime.Ticks
     $outerEnd = [Diagnostics.Stopwatch]::GetTimestamp()
     if ($direct -and $nativeBefore) {
         try { $nativeAfter=[DtdDirectThreadCpu]::Take($Editor,[int]$EditorThread,$false,$true) }
@@ -90,7 +90,7 @@ function Measure-PublicDtdCpu {
     [ordered]@{
         format=1; label=$Label; pid=$Editor.Id; process_created_100ns=$created; window_tid=$EditorThread
         outer_begin=$outerBegin; inner_begin=$innerBegin; inner_end=$innerEnd; outer_end=$outerEnd
-        frequency=[Diagnostics.Stopwatch]::Frequency; process_cpu=($cpu1-$cpu0); threads=$records
+        frequency=[Diagnostics.Stopwatch]::Frequency; process_cpu=(($cpu1-$cpu0)/10000000.0); threads=$records
         observed_model_movement_px=$motion
         native_thread_start=$nativeBefore; native_thread_end=$nativeAfter
     }

@@ -7,6 +7,7 @@ param(
  [switch]$EmptyTrace,
  [string]$PoseDirectory,
  [switch]$ResidualScout,
+ [string]$GeometryMatrixFixture,
  [switch]$PoseCycles,
  [switch]$OneWorkerControl,
  [switch]$PmxLocalComparison,
@@ -28,6 +29,10 @@ $root=(Resolve-Path -LiteralPath $Workspace).Path
 $exe=Join-Path $root 'source/out/ci/build/Release/MikuDanceStudio.exe'
 
 if ($ResidualScout -and (!$PoseDirectory -or $PoseCycles -or $OneWorkerControl -or $VerifyPmxMarker)) { throw 'Residual capture needs fresh isolated sampling and unchanged worker mode.' }
+if ($GeometryMatrixFixture -and (!$ResidualScout -or !$CpuGrid -or !$CpuMotion -or !$PmxCpuOnly -or $OneWorkerControl -or $VerifyPmxMarker)) {
+ throw 'Geometry matrix requires a normal-mode owned residual child and the sealed fixture manifest.'
+}
+$geometryPixelEvidence=$null
 $poseWindow=$null
 $posePath=$null
 $poseMeta=$null
@@ -42,7 +47,7 @@ if ($PoseDirectory) {
      @(Get-ChildItem -LiteralPath $poseDir.FullName -Force).Count -ne 0) {
   throw 'Expected an empty owned pose-capture directory under the disposable runner.'
  }
- $posePath=Join-Path $poseDir.FullName $(if ($ResidualScout) { 'pipeline.csv' } else { 'pose.csv' })
+ $posePath=Join-Path $poseDir.FullName $(if ($GeometryMatrixFixture) { 'geometry-draw.csv' } elseif ($ResidualScout) { 'pipeline.csv' } else { 'pose.csv' })
  $poseMeta=Join-Path $poseDir.FullName 'window.json'
  if ($posePath.Length -ge 240) { throw 'Pose capture path is too long.' }
  $PmxCpuOnly=$true
@@ -155,7 +160,26 @@ if ($CpuGrid) {
  $fixtureComment='DTD-owned CPU fixture'
  $model=(Get-Item -LiteralPath $CpuGrid).FullName
  $expected=@('grid-16256.pmx','grid-16384.pmx','grid-24576.pmx' | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $root "public-cpu-fixture/$_")) })
- if ($model -cnotin $expected) { throw 'Expected one of the two generated CPU scenes.' }
+ if ($GeometryMatrixFixture) {
+  # Do not relax the ordinary whitelist: use only a sealed directory from
+  # the isolated geometry wrapper, with exact names and freshly checked hashes.
+  $geoDir=(Get-Item -LiteralPath $GeometryMatrixFixture -ErrorAction Stop)
+  $runner=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar
+  if ($geoDir -isnot [IO.DirectoryInfo] -or $geoDir.LinkType -or
+      !$geoDir.FullName.StartsWith($runner,[StringComparison]::OrdinalIgnoreCase)) { throw 'Not an owned geometry fixture directory.' }
+  $seal=Get-Content -LiteralPath (Join-Path $geoDir.FullName 'geometry.json') -Raw | ConvertFrom-Json
+  $name=(Get-Item -LiteralPath $model).Name
+  $geoCases=@($seal.cases.PSObject.Properties | ForEach-Object { $_.Value } | Where-Object { $_.name -ceq $name })
+  if ($seal.schema -cne 'dtd_geometry_fixture_v1' -or $geoCases.Count -ne 1 -or
+      $name -cnotin 'geo-base.pmx','geo-vertices.pmx','geo-triangles.pmx','geo-materials.pmx' -or
+      $model -cne (Join-Path $geoDir.FullName $name) -or
+      (Get-Item -LiteralPath $model).LinkType -or (Get-Item -LiteralPath $CpuMotion).LinkType -or
+      (Get-Item -LiteralPath $CpuMotion).FullName -cne (Join-Path $geoDir.FullName 'shared-loop.vmd') -or
+      (Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash.ToLowerInvariant() -cne $geoCases[0].sha256 -or
+      (Get-FileHash -LiteralPath $CpuMotion -Algorithm SHA256).Hash.ToLowerInvariant() -cne $seal.vmd) {
+    throw 'Owned geometry PMX/VMD identity mismatch.'
+  }
+ } elseif ($model -cnotin $expected) { throw 'Expected one of the two generated CPU scenes.' }
  if ($VerifyPmxMarker) {
   $expectedGrid=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/grid-24576.pmx'))
   $expectedMotion=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/shared-loop.vmd'))
@@ -467,7 +491,7 @@ $pmxMarkerDir=$null
 $pmxMarkerPath=$null
 function Start-DtdMatchedChild {
  param([switch]$Direct,[switch]$CpuCase,[switch]$One,[string]$Marker,[string]$Mode='default',[switch]$PoseChild)
- $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER','DTD_OWNED_PIPELINE_TAPE','DTD_VALIDATION_PUMP_TRACE_FILE','DTD_VALIDATION_PUMP_DETAIL','DTD_OWNED_ADAPTER_TAPE')
+ $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER','DTD_OWNED_PIPELINE_TAPE','DTD_VALIDATION_PUMP_TRACE_FILE','DTD_VALIDATION_PUMP_DETAIL','DTD_OWNED_ADAPTER_TAPE','DTD_GEOMETRY_DRAW_TAPE')
  $saved=@{}
  foreach ($n in $names) { $saved[$n]=[Environment]::GetEnvironmentVariable($n,'Process') }
  try {
@@ -476,7 +500,9 @@ function Start-DtdMatchedChild {
   if ($PoseChild) {
    if ($null -ne [Environment]::GetEnvironmentVariable('DTD_VALIDATION_POSE_ORDER','Process')) { throw 'Baseline pose scout inherited a candidate order mode.' }
    if (!$posePath -or (Test-Path -LiteralPath $posePath)) { throw 'Expected a fresh owned pose path.' }
-   if ($ResidualScout) {
+   if ($GeometryMatrixFixture) {
+    $env:DTD_GEOMETRY_DRAW_TAPE=$posePath
+   } elseif ($ResidualScout) {
     $env:DTD_OWNED_PIPELINE_TAPE=$posePath
     $env:DTD_VALIDATION_PUMP_TRACE_FILE=Join-Path (Split-Path -Parent $posePath) 'pump.csv'
    $env:DTD_VALIDATION_PUMP_DETAIL='1'
@@ -1057,13 +1083,23 @@ try {
   try {
    $canvas.CopyFromScreen($x,$y,0,0,$size)
    $hits=0
+   $pixels=$null
+   if ($GeometryMatrixFixture) { $pixels=[Collections.Generic.List[string]]::new() }
    for ($i=0; $i -lt $size.Width; $i+=3) {
     for ($j=0; $j -lt $size.Height; $j+=3) {
      $p=$image.GetPixel($i,$j)
-     if ($p.G -gt 105 -and ($p.G-$p.R) -gt 80 -and ($p.G-$p.B) -gt 48) { $hits++ }
+     if ($p.G -gt 105 -and ($p.G-$p.R) -gt 80 -and ($p.G-$p.B) -gt 48) {
+      $hits++
+      if ($GeometryMatrixFixture) { $pixels.Add(("{0},{1},{2},{3},{4}" -f $i,$j,$p.R,$p.G,$p.B)) }
+     }
     }
    }
-  } finally { $canvas.Dispose(); $image.Dispose() }
+    if ($GeometryMatrixFixture -and $hits -ge 120) {
+    $colorBytes=[Text.Encoding]::UTF8.GetBytes(($pixels -join ';'))
+    $geometryPixelEvidence=@{width=$size.Width;height=$size.Height;green_samples=$hits;
+      sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($colorBytes)).ToLowerInvariant()}
+   }
+ } finally { $canvas.Dispose(); $image.Dispose() }
  }
  if ($viewportAttempts -eq 0) {
   $windowState=[DtdPublicWindow]::DescribeEditorWindows([uint32]$app.Id)
@@ -1116,7 +1152,13 @@ try {
     $traceMarks+=Add-DtdTraceMark $traceState 2
    }
    $wallBefore=Get-DtdWallClockBracket
-   try { $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion) }
+   try {
+    if ($GeometryMatrixFixture) {
+     $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion -Seconds 8 -GeometryMatrixTwoPhases)
+    } else {
+     $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion)
+    }
+   }
    catch {
     $app.Refresh()
     if ($app.HasExited) {
@@ -1147,15 +1189,18 @@ try {
      catch { Write-Host 'Trace: analysis unsupported or counters unavailable.' }
     } else { Write-Host 'Trace: owned session stop/merge failed.' }
    }
-   if ($windows.Count -ne 3) { throw 'Incomplete A/B/A Windows measurement.' }
+   $geometryPhaseValid=$GeometryMatrixFixture -and $windows.Count -eq 2 -and (($windows.label -join '|') -ceq 'ray-off-stopped|ray-off-play-b')
+   if (!$geometryPhaseValid -and $windows.Count -ne 3) { throw 'Incomplete A/B/A Windows measurement.' }
    if ($ResidualScout) {
-    if (($windows.label -join '|') -cne 'ray-off-play-a|ray-off-stopped|ray-off-play-b') { throw 'Residual phase order invalid.' }
+    if (!$geometryPhaseValid -and ($windows.label -join '|') -cne 'ray-off-play-a|ray-off-stopped|ray-off-play-b') { throw 'Residual phase order invalid.' }
     foreach ($row in $windows) {
      if ($row.process_created_100ns -ne $app.StartTime.ToFileTimeUtc() -or $row.pid -ne $app.Id -or $row.window_tid -ne [DtdPublicWindow]::EditorThread($hwnd,[uint32]$app.Id)) { throw 'Residual phase identity drifted.' }
     }
     $poseWindow=@{}
-    foreach ($k in $windows[1].Keys) { $poseWindow[$k]=$windows[1][$k] }
+    $stopIndex=if ($geometryPhaseValid) { 0 } else { 1 }
+    foreach ($k in $windows[$stopIndex].Keys) { $poseWindow[$k]=$windows[$stopIndex][$k] }
     $poseWindow['residual_windows']=@($windows)
+    if ($geometryPhaseValid) { $poseWindow['geometry_pixel_evidence']=$geometryPixelEvidence; return }
    }
    $records=foreach ($phase in $windows) {
      $record=Join-Path $root ($phase.label+'.json')
