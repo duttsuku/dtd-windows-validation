@@ -77,7 +77,7 @@ function Measure-DtdOwnedProfileLeaf {
  return @{status='owned_profile_leaf_unverified';reason='proof_transport'}
 }
 
-function Get-DtdStableModuleNameSnapshot([Diagnostics.Process]$Editor,[string]$PinnedEditorSha) {
+function Get-DtdStableModuleNameSnapshot([Diagnostics.Process]$Editor,[string]$PinnedEditorSha,[string]$SignedSliceSource) {
     try {
         $Editor.Refresh()
         if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -85,12 +85,70 @@ function Get-DtdStableModuleNameSnapshot([Diagnostics.Process]$Editor,[string]$P
         $born=$Editor.StartTime.ToFileTimeUtc()
         $allowed=@('d3d10warp.dll','d3d12warp.dll','d3d9.dll','d3d9on12.dll','ntdll.dll','vcomp140.dll',
                    'mikudancestudio.exe','dxgi.dll','d3d11.dll','d3d12.dll','kernelbase.dll','kernel32.dll')
+        $signed=@{}
+        $checks=@{}
+        $native=$false
+        try {
+            if (!(('DtdSignedMappedSlice' -as [type]))) { Add-Type -Path $SignedSliceSource -ErrorAction Stop }
+            $native=$null -ne ('DtdSignedMappedSlice' -as [type])
+        } catch {}
+        $system32=[IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32'))
         $map=@{}
         foreach ($m in $Editor.Modules) {
             $nm=$m.ModuleName.ToLowerInvariant()
             if ($nm -cin $allowed -and $m.BaseAddress.ToInt64() -gt 0 -and $m.ModuleMemorySize -gt 0) {
                 if ($map.ContainsKey($nm)) { return $null }
                 $map[$nm]=@{Range=@($m.BaseAddress.ToInt64(),[long]$m.ModuleMemorySize);Path=[IO.Path]::GetFullPath($m.FileName)}
+                if ($nm -cin @('d3d10warp.dll','d3d12warp.dll','d3d9.dll','d3d9on12.dll','ntdll.dll')) {
+                    $checks[$nm]='native_not_available'
+                    if (!$native) { continue }
+                    $path=$map[$nm].Path
+                    $expected=[IO.Path]::GetFullPath((Join-Path $system32 $nm))
+                    if ($path -ine $expected -or ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) {
+                        $checks[$nm]='not_regular_system_image';continue
+                    }
+                    $held=$null
+                    try {
+                        $held=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+                        $s=Get-AuthenticodeSignature -LiteralPath $path
+                        if ($s.Status -ne 'Valid' -or !$s.SignerCertificate -or
+                            $s.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -notin @('Microsoft Windows Publisher','Microsoft Windows','Microsoft Corporation')) {
+                            $checks[$nm]='microsoft_signature_unverified';continue
+                        }
+                        $checks[$nm]=[DtdSignedMappedSlice]::Check([uint32]$Editor.Id,$m.BaseAddress.ToInt64(),[int]$m.ModuleMemorySize,$held)
+                        if ($checks[$nm] -ceq 'signed_image_slices_match') {
+                          $held.Position=0
+                          $hash=(Get-FileHash -InputStream $held -Algorithm SHA256).Hash.ToLowerInvariant()
+                          if($hash -cmatch '^[a-f0-9]{64}
+            }
+        }
+        if (!$map.ContainsKey('mikudancestudio.exe') -or $Editor.HasExited -or $Editor.StartTime.ToFileTimeUtc() -ne $born) { return $null }
+        return @{Pid=$Editor.Id;Birth=$born;NameMap=$map;Checks=$checks;Signed=$signed}
+    } catch { return $null }
+}
+function Confirm-DtdStableModuleNameSnapshot($Before,$After) {
+    if (!$Before -or !$After -or $Before.Pid -ne $After.Pid -or $Before.Birth -ne $After.Birth) { return $null }
+    $stable=@(foreach ($k in $Before.NameMap.Keys) {
+        $a=$Before.NameMap[$k];$b=$After.NameMap[$k]
+        if ($b -and $a.Path -ieq $b.Path -and ($a.Range -join '|') -ceq ($b.Range -join '|')) {
+            @{image=$k;before=$a.Range;after=$b.Range}
+        }
+    })
+    $exact=@(foreach ($m in $stable) {
+        $k=$m.image
+        if ($Before.Signed[$k] -and $Before.Signed[$k] -ceq $After.Signed[$k]) {
+            $a=@([long]$m.before[0],[long]$m.before[1],$Before.Signed[$k])
+            @{image=$k;attestation='microsoft_signed';before=$a;after=$a}
+        }
+    })
+    return @{Pid=$Before.Pid;Birth=$Before.Birth;Modules=$stable;Signed=$exact;
+             Proof=@{before=$Before.Checks;after=$After.Checks;signed_mapped_images=$exact.Count}}
+}
+) {$signed[$nm]=$hash}
+                        }
+                    } catch { $checks[$nm]='proof_failed' }
+                    finally { if ($held) { $held.Dispose() } }
+                }
             }
         }
         if (!$map.ContainsKey('mikudancestudio.exe') -or $Editor.HasExited -or $Editor.StartTime.ToFileTimeUtc() -ne $born) { return $null }

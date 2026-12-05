@@ -201,7 +201,7 @@ public static class DtdCpuWindow {
             [DtdCpuWindow]::SetPlayState($Window,($phase -ne 'ray-off-stopped'))
             Start-Sleep -Seconds 1
             if ($phase -ceq 'ray-off-stopped' -and $OwnedModuleWitness) {
-                $stableModuleBefore=Get-DtdStableModuleNameSnapshot -Editor $Editor -PinnedEditorSha $OwnedModuleWitness.ImageSha
+                $stableModuleBefore=Get-DtdStableModuleNameSnapshot -Editor $Editor -PinnedEditorSha $OwnedModuleWitness.ImageSha -SignedSliceSource (Join-Path (Split-Path -Parent $OwnedModuleWitness.Instance) 'Read-SignedMappedSlice.cs')
                 $ownedMap=Open-DtdPrivateModuleBinder -Editor $Editor -Birth ($Editor.StartTime.ToFileTimeUtc()) `
                     -PinnedEditorSha $OwnedModuleWitness.ImageSha -PrivateDir $OwnedModuleWitness.Stage `
                     -CodeviewParser $OwnedModuleWitness.Codeview -ReadImageInstanceSource $OwnedModuleWitness.Instance
@@ -222,7 +222,7 @@ public static class DtdCpuWindow {
                 }
             }
             if ($phase -ceq 'ray-off-stopped' -and $OwnedModuleWitness -and $stableModuleBefore) {
-                $stableModuleAfter=Get-DtdStableModuleNameSnapshot -Editor $Editor -PinnedEditorSha $OwnedModuleWitness.ImageSha
+                $stableModuleAfter=Get-DtdStableModuleNameSnapshot -Editor $Editor -PinnedEditorSha $OwnedModuleWitness.ImageSha -SignedSliceSource (Join-Path (Split-Path -Parent $OwnedModuleWitness.Instance) 'Read-SignedMappedSlice.cs')
                 $OwnedModuleWitness.Stable=Confirm-DtdStableModuleNameSnapshot -Before $stableModuleBefore -After $stableModuleAfter
             }
             if ($phase -ceq 'ray-off-stopped' -and $ownedMap) {

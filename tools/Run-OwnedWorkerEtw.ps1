@@ -87,7 +87,13 @@ try {
     $ids=@($stop.threads | Where-Object {$_.Tid -ne $stop.window_tid -and $_.Total -gt 0} |
              Sort-Object Total -Descending | Select-Object -First $maxCount | ForEach-Object {[string]$_.Tid})
     if (!$ids.Count -or @($ids | Sort-Object -Unique).Count -ne $ids.Count) { throw 'No distinct high-CPU lifetime candidates.' }
-    $scope=Measure-DtdOwnedProfileLeaf -Trace $owned -Stopped $sealed -Window $stop -ClockProof $clock -Helper $leaf -HelperSha (Get-Sha $leaf) -CandidateTids $ids -ExactWitness $modWitness -StableNameWitness $modWitness.Stable -BothSdkLossVerified -NoKnownXperfLoss
+    $signedMapping=$null
+    if ($modWitness.Stable -and $modWitness.Stable.Pid -eq $stop.pid -and $modWitness.Stable.Birth -eq $stop.process_created_100ns) {
+        $signedMapping=@{Pid=$stop.pid;Birth=$stop.process_created_100ns;Modules=$modWitness.Stable.Signed}
+        Write-Host ("DTD_ETW_SIGNED_MAPPED_IMAGE "+(@{status='parallel_header_and_code_slices';proof=$modWitness.Stable.Proof} | ConvertTo-Json -Depth 6 -Compress))
+    }
+    $leafExact=if ($signedMapping -and $signedMapping.Modules.Count -gt 0) { $signedMapping } else { $modWitness }
+    $scope=Measure-DtdOwnedProfileLeaf -Trace $owned -Stopped $sealed -Window $stop -ClockProof $clock -Helper $leaf -HelperSha (Get-Sha $leaf) -CandidateTids $ids -ExactWitness $leafExact -StableNameWitness $modWitness.Stable -BothSdkLossVerified -NoKnownXperfLoss
     Write-Host ("DTD_ETW_OWNED_LEAF "+($scope | ConvertTo-Json -Depth 8 -Compress))
     # Qualified module stack lane requires independent clock, loss, and in-run identity.
     try {
