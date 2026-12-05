@@ -2,7 +2,8 @@ param(
  [Parameter(Mandatory)][string]$Workspace,
  [string]$CpuGrid,
  [string]$CpuMotion,
- [switch]$DirectStartup
+ [switch]$DirectStartup,
+ [switch]$VisualOnly
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -12,6 +13,31 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Win
 $root=(Resolve-Path -LiteralPath $Workspace).Path
 $exe=Join-Path $root 'source/out/ci/build/Release/MikuDanceStudio.exe'
 if ([bool]$CpuGrid -ne [bool]$CpuMotion) { throw 'Specify both CPU fixtures or neither.' }
+
+# The visual and CPU cases are independent child launches. Preserve both
+# outcomes, but never let the small-model case suppress the CPU attempt.
+if (!$CpuGrid -and !$VisualOnly) {
+ $failed=[Collections.Generic.List[string]]::new()
+ try {
+  $cpu=Join-Path $root 'public-cpu-fixture'
+  python (Join-Path $PSScriptRoot 'make_public_cpu_fixture.py') $cpu
+  Write-Host 'Independent Windows case: CPU fixture and stopped-phase trace.'
+  & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu 'grid-16256.pmx') -CpuMotion (Join-Path $cpu 'shared-loop.vmd') -DirectStartup:$DirectStartup
+ } catch {
+  $failed.Add('cpu')
+  Write-Error -ErrorRecord $_ -ErrorAction Continue
+ }
+ try {
+  Write-Host 'Independent Windows case: small-model visual smoke.'
+  & $PSCommandPath -Workspace $root -VisualOnly -DirectStartup:$DirectStartup
+ } catch {
+  $failed.Add('visual')
+  Write-Error -ErrorRecord $_ -ErrorAction Continue
+ }
+ if ($failed.Count) { throw ("Windows validation cases failed: "+($failed -join ', ')) }
+ return
+}
+if ($CpuGrid -and $VisualOnly) { throw 'Visual and CPU cases require independent editor processes.' }
 $fixtureComment='DTD-owned smoke fixture'
 $model=Join-Path $root 'public-owned-smoke.pmx'
 if ($CpuGrid) {
@@ -570,8 +596,3 @@ try {
  }
 }
 
-if (!$CpuGrid -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Invoke-PublicDtdCpuAba.ps1') -PathType Leaf)) {
- $cpu=Join-Path $root 'public-cpu-fixture'
- python (Join-Path $PSScriptRoot 'make_public_cpu_fixture.py') $cpu
- & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu 'grid-16256.pmx') -CpuMotion (Join-Path $cpu 'shared-loop.vmd') -DirectStartup:$DirectStartup
-}
