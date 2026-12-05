@@ -348,7 +348,64 @@ function Add-DtdTraceMark($trace,[int]$i) {
  $q1=[Diagnostics.Stopwatch]::GetTimestamp()
  if ($m.Code -eq 0 -and $q1 -gt $q0) { [pscustomobject]@{ Q0=$q0; Q1=$q1 } }
 }
-function Write-DtdStoppedTrace($trace,$marks,$windows) {
+
+function Read-DtdModules($app) {
+ $out=@{}
+ $app.Refresh()
+ if ($app.HasExited) { return $out }
+ foreach ($m in $app.Modules) {
+  try {
+   $base=[uint64]$m.BaseAddress.ToInt64()
+   $size=[uint64]$m.ModuleMemorySize
+   if ($base -gt 0 -and $size -gt 0) {
+    $out["$base/$size/$($m.ModuleName.ToLowerInvariant())"]=@{ Base=$base; End=($base+$size); Name=$m.ModuleName.ToLowerInvariant() }
+   }
+  } catch {
+   # An inaccessible module range is not attributed.
+  } finally { $m.Dispose() }
+ }
+ return $out
+}
+function Write-DtdHotSampleGroups($dump,$target,$hot,$clock,[long]$begin,[long]$end,$known,$moduleStart,$moduleEnd) {
+ $hotSet=@{}
+ foreach ($thread in $hot) { $hotSet[[int]$thread.Tid]=$true }
+ $images=@(foreach ($key in $moduleStart.Keys) {
+  if ($moduleEnd.ContainsKey($key)) { $moduleStart[$key] }
+ })
+ $rows=0; $pidRows=0; $hotRows=0; $leaf=@{}
+ $head='^\s*SampledProfile\s*,\s*(?<time>\d+(?:\.\d+)?)\s*,\s*"?MikuDanceStudio(?:\.exe)?\s*\((?<pid>\d+)\)"?\s*,\s*(?<tid>\d+)\s*,\s*(?<pc>[^,]*)'
+ foreach ($line in [IO.File]::ReadLines($dump)) {
+  if (!$line.TrimStart().StartsWith('SampledProfile,',[StringComparison]::OrdinalIgnoreCase) -and
+      !$line.TrimStart().StartsWith('SampledProfile ',[StringComparison]::OrdinalIgnoreCase)) { continue }
+  $rows++
+  $m=[regex]::Match($line,$head,[Text.RegularExpressions.RegexOptions]::IgnoreCase)
+  if (!$m.Success -or [int]$m.Groups['pid'].Value -ne $target.pid) { continue }
+  $stamp=[double]::Parse($m.Groups['time'].Value,[Globalization.CultureInfo]::InvariantCulture)*$clock.Scale
+  if ($stamp -lt $begin -or $stamp -ge $end) { continue }
+  $pidRows++
+  if (!$hotSet.ContainsKey([int]$m.Groups['tid'].Value)) { continue }
+  $hotRows++
+  $name=''
+  $pc=$m.Groups['pc'].Value.Trim().Trim('"')
+  if ($pc -match '^(?i)0x([a-f0-9]{1,16})$') {
+   $address=[Convert]::ToUInt64($Matches[1],16)
+   foreach ($image in $images) {
+    if ($image.Base -le $address -and $address -lt $image.End) {
+     if ($name) { $name=''; break }
+     $name=$image.Name
+    }
+   }
+  } elseif ($pc -match '(?i)^([a-z0-9_.-]+\.(?:dll|exe|sys))!') {
+   $name=$Matches[1].ToLowerInvariant()
+  }
+  $group=if (!$name) {'unknown'} elseif ($known.ContainsKey($name)) {$known[$name]} else {'other'}
+  $leaf[$group]++
+ }
+ [ordered]@{ sampled_profile_rows=$rows; target_samples_in_stopped_range=$pidRows; hot_samples_in_stopped_range=$hotRows;
+             stable_user_module_ranges=$images.Count; sampled_hot_ip_groups=$leaf;
+             qualification='Unweighted sampled instruction-pointer rows for stopped hot thread IDs with validated CPU lifetimes; not whole stacks.' } | ConvertTo-Json -Depth 4 | Write-Host
+}
+function Write-DtdStoppedTrace($trace,$marks,$windows,$moduleStart=@{},$moduleEnd=@{}) {
  if ($marks.Count -ne 4 -or ($windows.Count -notin 1,3)) { Write-Host 'Trace: incomplete phase or mark brackets.'; return }
  $etl=Join-Path $trace.Dir 'cpu.etl'
  $dump=Join-Path $trace.Dir 'local.csv'
@@ -382,7 +439,7 @@ function Write-DtdStoppedTrace($trace,$marks,$windows) {
     foreach ($value in $stamp[$i+1]) {
      $lo=[Math]::Max($band.Lo,$value*$scale-$markHi-1000)
      $hi=[Math]::Min($band.Hi,$value*$scale-$markLo+1000)
-     if ($lo -le $hi) { [pscustomobject]@{ Lo=$lo; Hi=$hi } }
+     if ($lo -le $hi) { [pscustomobject]@{ Lo=$lo; Hi=$hi; Scale=$scale } }
     }
    })
    $merged=[Collections.Generic.List[object]]::new()
@@ -426,10 +483,11 @@ function Write-DtdStoppedTrace($trace,$marks,$windows) {
    $groups[$bucket]+=$weight
   }
   $hot=@($target.threads | Where-Object { $_.Tid -ne $target.window_tid -and $_.Total -gt 0 } | Sort-Object Total -Descending | Select-Object -First 5)
+  Write-DtdHotSampleGroups $dump $target $hot $clocks[0] $begin $end $known $moduleStart $moduleEnd
   $stackCode=-1
   $seen=@{}
   if ($hot.Count -gt 0) {
-   $arguments=@('-i',$etl,'-a','stack')+$range+@('-pid',"$($target.pid)",'-tid')+@($hot | ForEach-Object { "$($_.Tid)" })
+   $arguments=@('-i',$etl,'-a','stack','-butterfly','10')+$range+@('-pid',"$($target.pid)",'-tid')+@($hot | ForEach-Object { "$($_.Tid)" })
    $st=Invoke-DtdWpt $trace.Tool $arguments
    $stackCode=$st.Code
    foreach ($raw in $st.Lines) {
@@ -677,7 +735,9 @@ try {
  if ($CpuGrid) {
    . (Join-Path $PSScriptRoot 'Invoke-PublicDtdCpuAba.ps1')
    $traceMarks=@()
+   $moduleStart=@{}; $moduleEnd=@{}
    if ($traceOwn) {
+    try { $moduleStart=Read-DtdModules $app } catch { Write-Host 'Trace: opening module snapshot unavailable.' }
     $traceMarks+=Add-DtdTraceMark $traceState 1
     Start-Sleep -Milliseconds 200
     $traceMarks+=Add-DtdTraceMark $traceState 2
@@ -687,10 +747,11 @@ try {
     $traceMarks+=Add-DtdTraceMark $traceState 3
     Start-Sleep -Milliseconds 200
     $traceMarks+=Add-DtdTraceMark $traceState 4
+    try { $moduleEnd=Read-DtdModules $app } catch { Write-Host 'Trace: closing module snapshot unavailable.' }
     $stop=Invoke-DtdWpt $traceState.Tool @('-stop','NT Kernel Logger','-d',(Join-Path $traceState.Dir 'cpu.etl'))
     $traceOwn=$false
     if ($stop.Code -eq 0) {
-     try { Write-DtdStoppedTrace $traceState @($traceMarks | Where-Object { $null -ne $_ }) $windows }
+     try { Write-DtdStoppedTrace $traceState @($traceMarks | Where-Object { $null -ne $_ }) $windows $moduleStart $moduleEnd }
      catch { Write-Host 'Trace: analysis unsupported or counters unavailable.' }
     } else { Write-Host 'Trace: owned session stop/merge failed.' }
    }
