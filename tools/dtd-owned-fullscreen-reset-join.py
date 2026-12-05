@@ -89,13 +89,16 @@ def bind_backbuffer(root,m):
     check(m["frame"]==0,"fence-frame-not-owned-zero")
     rgb=[]
     scenes=[]
+    sampleTypes=[]
     previous=0
     for phase,name in enumerate(("before","after")):
         for i in (1,2):
             stem=f"backbuffer-{name}{i}"
             a=(root/(stem+".meta.private")).read_text(encoding="ascii").split()
-            check(len(a)==13 and all(re.fullmatch("[0-9]+",x) for x in a),"fence-meta-shape")
-            stage,index,pid,tid,pre,post,x,y,w,h,bw,bh,expected=map(int,a)
+            check(len(a)==15 and all(re.fullmatch("[0-9]+",x) for x in a),"fence-meta-shape")
+            stage,index,pid,tid,pre,post,x,y,w,h,bw,bh,expected,sampleType,sampleQuality=map(int,a)
+            check(0<=sampleType<=16 and 0<=sampleQuality<=0xffffffff,"fence-source-sample-type")
+            sampleTypes.append((sampleType,sampleQuality))
             sample=m[name][i-1]
             check((stage,index,pid,tid)==(phase,i,m["pid"],m["tid"]),"fence-native-identity")
             check(previous<pre<post and post==sample["qpc"],"fence-native-present-order")
@@ -113,7 +116,8 @@ def bind_backbuffer(root,m):
     check(scenes[0]==scenes[1] and scenes[2]==scenes[3],"native-rebinding-unstable")
     check(all(v[0]==scenes[0][0] for v in scenes),"native-nominal-scene-mismatch")
     delta=[label for i,label in enumerate(("world","view","projection","lookat_eye"),1) if scenes[0][i]!=scenes[2][i]]
-    return rgb,delta
+    check(all(x==sampleTypes[0] for x in sampleTypes),"fence-source-sample-type-changed")
+    return rgb,delta,sampleTypes[0][0]
 def main(root,exe,fixture):
     m=json.loads((root/"manifest.private.json").read_text())
     def sha(path):
@@ -123,9 +127,10 @@ def main(root,exe,fixture):
         return h.hexdigest()
     check(sha(exe)==m["exe_sha256"] and sha(fixture)==m["fixture_sha256"],"pinned-input-mismatch")
     raw=(root/"reset-observer.private").read_text(encoding="ascii")
-    rgb,delta=bind_backbuffer(root,m)
+    rgb,delta,sampleType=bind_backbuffer(root,m)
     result=reduce(m,raw,rgb)
     result["changed_rebinding_components"]=delta
+    result["primary_capture_mode"]="same_format_msaa_resolve" if sampleType else "direct_single_sample"
     # A stable flat white after frame is allowed; baseline must truly show green fixture.
     green=sum(1 for t in zip(rgb[0][0::3],rgb[0][1::3],rgb[0][2::3]) if t[1] > t[0]+22 and t[1] > t[2]+22)
     check(green>=16,"owned-green-baseline-not-visible")

@@ -70,7 +70,7 @@ if ($VmdPackedProbe) {
 }
 if ($OwnedFullscreenReset) {
     if ($ResidualProbe -or $OwnedVmdProbe) { throw 'Select the isolated owned fullscreen observer only.' }
-    foreach ($name in 'reset-observer.patch','fullscreen-rgb.patch','fullscreen-scene.patch','fullscreen-baseline-enum.patch') {
+    foreach ($name in 'reset-observer.patch','fullscreen-rgb.patch','fullscreen-scene.patch','fullscreen-baseline-enum.patch','fullscreen-msaa-resolve.patch') {
         $p=Join-Path $Root ('diagnostics/'+$name)
         git -C $Source apply --check $p
         git -C $Source apply $p

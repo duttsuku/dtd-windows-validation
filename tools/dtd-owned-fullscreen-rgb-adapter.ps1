@@ -48,11 +48,11 @@ public static class DtdOwnedResetPaint {
     } while($stop.ElapsedMilliseconds -lt 1800)
     if(-not $ended) {throw 'native-backbuffer-not-qualified'}
     $fields=([IO.File]::ReadAllText($stem+'.meta.private')).Trim().Split(' ')
-    if ($fields.Count -ne 13 -or @($fields | Where-Object {$_ -cnotmatch '^[0-9]+$'}).Count -ne 0) {throw 'native-raster-meta'}
+    if ($fields.Count -ne 15 -or @($fields | Where-Object {$_ -cnotmatch '^[0-9]+$'}).Count -ne 0) {throw 'native-raster-meta'}
     $a=@($fields | ForEach-Object {[Int64]$_})
     if($a[0] -ne $phase -or $a[1] -ne $n -or $a[2] -ne $p -or $a[3] -ne $Tid -or $a[4] -ge $a[5] -or
        $a[8] -le 0 -or $a[9] -le 0 -or $a[8] -gt 4096 -or $a[9] -gt 4096 -or
-       $a[6]+$a[8] -gt $a[10] -or $a[7]+$a[9] -gt $a[11] -or $a[12] -ne $a[8]*$a[9]*3) {throw 'native-raster-sample-scope'}
+       $a[6]+$a[8] -gt $a[10] -or $a[7]+$a[9] -gt $a[11] -or $a[12] -ne $a[8]*$a[9]*3 -or $a[13] -lt 0 -or $a[13] -gt 16 -or $a[14] -lt 0 -or $a[14] -gt 4294967295) {throw 'native-raster-sample-scope'}
     $file=Get-Item -LiteralPath ($stem+'.rgb.private')
     if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -ne $a[12]) {throw 'native-raster-incomplete'}
     $fieldsNative=([IO.File]::ReadAllText($stem+'.scene.private')).Trim().Split(' ')

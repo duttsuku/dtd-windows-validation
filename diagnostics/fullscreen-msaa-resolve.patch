@@ -1,0 +1,86 @@
+--- a/include/mikudancestudio/owned_fullscreen_rgb_fence.hpp
++++ b/include/mikudancestudio/owned_fullscreen_rgb_fence.hpp
+@@ -40,7 +40,8 @@
+ enum class Why : unsigned char {
+     OuterReached=1, NormalPresentNotTaken, NormalPresentReached, FrameNotPausedZero,
+     SwapchainOrWindow, ScenePre, Backbuffer, Msaa, Format, Crop, SystemSurface,
+-    Readback, LockOrUnlock, PresentHr, ScenePost, Commit, Complete
++    Readback, LockOrUnlock, PresentHr, ScenePost, Commit, Complete,
++    ResolveCreate, ResolveBlit, ResolveAccepted
+ };
+ inline void Baseline(Why why) {
+     if (owned_reset::State().phase!=0 || !Ready())return;
+@@ -80,7 +81,7 @@
+ struct Stamp {
+     RECT crop{};
+     unsigned index=0,phase=0;
+-    DWORD backWidth=0,backHeight=0;
++    DWORD backWidth=0,backHeight=0,sourceSamples=0,sourceQuality=0;
+     LONGLONG before=0;
+     std::vector<std::uint8_t> rgb;
+     MMDApp* app=nullptr;
+@@ -120,18 +121,38 @@
+     if (dst!=editor || hwndTid!=g.tid || hwndPid!=GetCurrentProcessId()) {DTD_OWNED_BASELINE_SAY(SwapchainOrWindow);return p;}
+     if(!owned_fullscreen_scene::Scene(app,dev,p.scene)){DTD_OWNED_BASELINE_SAY(ScenePre);return p;}
+     p.app=app;p.dev=dev;
+-    Ref<IDirect3DSurface9> surface, system;
++    Ref<IDirect3DSurface9> surface, resolved, system;
+     D3DSURFACE_DESC d{};
+     if (chain.p->GetBackBuffer(0,D3DBACKBUFFER_TYPE_MONO,&surface.p)!=D3D_OK || !surface.p ||
+         surface.p->GetDesc(&d)!=D3D_OK) {DTD_OWNED_BASELINE_SAY(Backbuffer);return p;}
+-    if(d.MultiSampleType!=D3DMULTISAMPLE_NONE){DTD_OWNED_BASELINE_SAY(Msaa);return p;}
+     if(d.Format!=D3DFMT_X8R8G8B8 && d.Format!=D3DFMT_A8R8G8B8){DTD_OWNED_BASELINE_SAY(Format);return p;}
+     if(!d.Width || !d.Height || d.Width>4096 || d.Height>4096 ||
+         crop.left<0 || crop.top<0 || crop.right<=crop.left || crop.bottom<=crop.top ||
+         static_cast<DWORD>(crop.right)>d.Width || static_cast<DWORD>(crop.bottom)>d.Height) {DTD_OWNED_BASELINE_SAY(Crop);return p;}
++    IDirect3DSurface9* source=surface.p;
++    if(d.MultiSampleType!=D3DMULTISAMPLE_NONE) {
++        DTD_OWNED_BASELINE_SAY(Msaa);
++        // Full-surface same-size/same-format explicit resolve after EndScene.
++        // No backbuffer/device replacement, renderer setting, or rescaling.
++        if (dev->CreateRenderTarget(d.Width,d.Height,d.Format,D3DMULTISAMPLE_NONE,
++                                   0,FALSE,&resolved.p,nullptr)!=D3D_OK || !resolved.p) {
++            DTD_OWNED_BASELINE_SAY(ResolveCreate);return p;
++        }
++        D3DSURFACE_DESC check{};
++        if (resolved.p->GetDesc(&check)!=D3D_OK || check.Pool!=D3DPOOL_DEFAULT ||
++            check.Width!=d.Width || check.Height!=d.Height || check.Format!=d.Format ||
++            check.MultiSampleType!=D3DMULTISAMPLE_NONE || !(check.Usage&D3DUSAGE_RENDERTARGET)) {
++            DTD_OWNED_BASELINE_SAY(ResolveCreate);return p;
++        }
++        if (dev->StretchRect(surface.p,nullptr,resolved.p,nullptr,D3DTEXF_NONE)!=D3D_OK) {
++            DTD_OWNED_BASELINE_SAY(ResolveBlit);return p;
++        }
++        DTD_OWNED_BASELINE_SAY(ResolveAccepted);
++        source=resolved.p;
++    }
+     if (dev->CreateOffscreenPlainSurface(d.Width,d.Height,d.Format,D3DPOOL_SYSTEMMEM,&system.p,nullptr)!=D3D_OK ||
+         !system.p) {DTD_OWNED_BASELINE_SAY(SystemSurface);return p;}
+-    if(dev->GetRenderTargetData(surface.p,system.p)!=D3D_OK){DTD_OWNED_BASELINE_SAY(Readback);return p;}
++    if(dev->GetRenderTargetData(source,system.p)!=D3D_OK){DTD_OWNED_BASELINE_SAY(Readback);return p;}
+     const auto width=static_cast<size_t>(crop.right-crop.left);
+     const auto height=static_cast<size_t>(crop.bottom-crop.top);
+     try {p.rgb.resize(width*height*3);} catch(...) {DTD_OWNED_BASELINE_SAY(SystemSurface);return Stamp{};}
+@@ -153,7 +174,7 @@
+     if(!valid || unlocked!=D3D_OK || !QueryPerformanceCounter(&q)){DTD_OWNED_BASELINE_SAY(LockOrUnlock);return Stamp{};}
+     // All scoped COM references (including swapchain) are gone before Present.
+     g.editor=editor;g.device=dev;
+-    p.crop=crop;p.index=g.committed[phase]+1;p.phase=phase;p.backWidth=d.Width;p.backHeight=d.Height;p.before=q.QuadPart;
++    p.crop=crop;p.index=g.committed[phase]+1;p.phase=phase;p.backWidth=d.Width;p.backHeight=d.Height;p.sourceSamples=static_cast<DWORD>(d.MultiSampleType);p.sourceQuality=d.MultiSampleQuality;p.before=q.QuadPart;
+     return p;
+ }
+ inline bool WriteNew(const wchar_t* leaf,const void* data,DWORD bytes) {
+@@ -188,11 +209,11 @@
+     Hex(p.scene.projection,ph);Hex(p.scene.eye,eh);
+     const int sceneLen=sprintf_s(record,sizeof(record),"%lld %s %s %s %s %s\n",q.QuadPart,nh,wh,vh,ph,eh);
+     char info[256]{};
+-    const int n=sprintf_s(info,sizeof(info),"%u %u %lu %lu %lld %lld %ld %ld %ld %ld %lu %lu %llu\n",
++    const int n=sprintf_s(info,sizeof(info),"%u %u %lu %lu %lld %lld %ld %ld %ld %ld %lu %lu %llu %lu %lu\n",
+        p.phase,p.index,static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(g.tid),
+        p.before,q.QuadPart,p.crop.left,p.crop.top,p.crop.right-p.crop.left,p.crop.bottom-p.crop.top,
+        static_cast<unsigned long>(p.backWidth),static_cast<unsigned long>(p.backHeight),
+-       static_cast<unsigned long long>(p.rgb.size()));
++       static_cast<unsigned long long>(p.rgb.size()),static_cast<unsigned long>(p.sourceSamples),static_cast<unsigned long>(p.sourceQuality));
+     if (n<=0 || sceneLen<=0 || !WriteNew(file,p.rgb.data(),static_cast<DWORD>(p.rgb.size())) ||
+         !WriteNew(stem,record,static_cast<DWORD>(sceneLen)) ||
+         !WriteNew(meta,info,static_cast<DWORD>(n))) {DTD_OWNED_BASELINE_SAY(Commit);g.disabled=true;return;}

@@ -54,20 +54,17 @@ try {
         throw 'owned isolated native viewport did not become ready'
     }
     $read=New-DtdNativeResetRasterCallback -OwnedCase $case
-    # Baseline-only structural diagnostic. Do not call the full-screen or Escape route.
-    $beforeQualified=$false
     try {
-        $null=& $read $proc $hwnd 0 $tid
-        $beforeQualified=$true
+        Invoke-DtdOwnedFullscreenObserver -Editor $proc -Window $hwnd -UiTid $tid -OwnedCase $case -Exe $exe -Fixture $fixture -ExeSha256 $pe -FixtureSha256 $fixtureSha -Frame 0 -ReadPresentBoundRaster $read
     } catch {
-        Write-Host 'Owned native baseline raster did not qualify; inspecting bounded stage codes only.'
+        $status=Join-Path $case 'baseline-status.private'
+        if (Test-Path -LiteralPath $status -PathType Leaf) {
+            & python (Join-Path $PSScriptRoot 'dtd-owned-fullscreen-baseline-enum-decode.py') $status
+        }
+        throw
     }
     if ($proc.HasExited -or $proc.StartTime.ToUniversalTime().ToFileTimeUtc() -ne $birth) {throw 'editor generation changed'}
-    $status=Join-Path $case 'baseline-status.private'
-    if (!(Test-Path -LiteralPath $status -PathType Leaf)) {throw 'No baseline phase-native status receipt.'}
-    & python (Join-Path $PSScriptRoot 'dtd-owned-fullscreen-baseline-enum-decode.py') $status
-    @{status='owned_windowed_baseline_only';native_sample_qualified=$beforeQualified;fullscreen_requested=$false} |
-        ConvertTo-Json -Compress | Write-Host
+    & python (Join-Path $PSScriptRoot 'dtd-owned-fullscreen-reset-join.py') $case $exe $fixture
     if(![DtdPublicWindow]::PostPoseClose($hwnd,$id)){throw 'owned editor close command was unavailable'}
     $close=[Diagnostics.Stopwatch]::StartNew()
     while(!$proc.WaitForExit(80) -and $close.ElapsedMilliseconds -lt 4500) {
