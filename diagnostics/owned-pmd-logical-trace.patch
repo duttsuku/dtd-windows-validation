@@ -1,0 +1,124 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -82,6 +82,9 @@
+ #include "mikudancestudio/VmdGenericPmxFamily.hpp"
+ #ifdef DTD_VALIDATION_VMD_GENERIC_RECEIPT
+ #include "mikudancestudio/VmdLegacyGenericSnapshotReceipt.hpp"
++#ifdef DTD_VALIDATION_VMD_PMD_GRAPH
++#include "mikudancestudio/VmdOwnedPmdLogicalGraph.hpp"
++#endif
+ #endif
+ #endif
+ 
+@@ -612,6 +615,10 @@
+ #ifdef DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT
+ #ifdef DTD_VALIDATION_VMD_GENERIC_RECEIPT
+     genericReceipt.publish(genericBoneSnapshot.records());
++#ifdef DTD_VALIDATION_VMD_PMD_GRAPH
++    if(const auto* pmdo=genericReceipt.SealedRecord())
++        vmd_owned_pmd_graph::Emit(*pmdo, model, s.state.currentFrame);
++#endif
+ #endif
+ #endif
+     _close(fileHandle);
+--- a/include/mikudancestudio/VmdLegacyGenericSnapshotReceipt.hpp
++++ b/include/mikudancestudio/VmdLegacyGenericSnapshotReceipt.hpp
+@@ -25,6 +25,9 @@
+     wchar_t output_[1024]{};
+     Wire w_{{'D','T','D','V','G','N','0','1'},{},{},0,0,0,0,0,0,0xffffffffu,0,0,0,0,0,0,-1,-1,-1,-1,-1,0};
+     bool armed_=false,done_=false;
++#ifdef DTD_VALIDATION_VMD_PMD_GRAPH
++    bool sealed_=false;
++#endif
+     static bool stamp(std::int64_t& value) noexcept {
+         LARGE_INTEGER q{};
+         if(!QueryPerformanceCounter(&q)||q.QuadPart<=0)return false;
+@@ -103,6 +106,9 @@
+         armed_=true;
+     }
+     ~Receipt(){close();}
++#ifdef DTD_VALIDATION_VMD_PMD_GRAPH
++    const Wire* SealedRecord() const noexcept { return sealed_ ? &w_ : nullptr; }
++#endif
+     void close() noexcept {if(pin_!=INVALID_HANDLE_VALUE)CloseHandle(pin_);pin_=INVALID_HANDLE_VALUE;}
+     void start() noexcept {if(armed_&&!stamp(w_.qStart))armed_=false;}
+     void prepared() noexcept {if(armed_)w_.postPrepareOffset=_telli64(fd_);}
+@@ -123,7 +129,11 @@
+         const auto o=CreateFileW(output_,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+         if(o==INVALID_HANDLE_VALUE)return;
+         static constexpr char end[8]={'D','T','D','V','G','E','N','D'};
++#ifdef DTD_VALIDATION_VMD_PMD_GRAPH
++        sealed_=write(o,&w_,sizeof w_)&&FlushFileBuffers(o)&&write(o,end,sizeof end);
++#else
+         if(write(o,&w_,sizeof w_)&&FlushFileBuffers(o))(void)write(o,end,sizeof end);
++#endif
+         CloseHandle(o);
+     }
+ };
+--- /dev/null
++++ b/include/mikudancestudio/VmdOwnedPmdLogicalGraph.hpp
+@@ -0,0 +1,64 @@
++#pragma once
++#ifdef DTD_VALIDATION_VMD_PMD_GRAPH
++#include <Windows.h>
++#include <cstdint>
++#include <cstring>
++#include "mikudancestudio/model.hpp"
++#include "mikudancestudio/undo_layout.hpp"
++#include "mikudancestudio/VmdLegacyGenericSnapshotReceipt.hpp"
++namespace mikudancestudio::vmd_owned_pmd_graph {
++inline std::uint32_t Bits(float f) noexcept {std::uint32_t u;std::memcpy(&u,&f,4);return u;}
++#pragma pack(push,1)
++struct Logical { std::uint32_t frame,x,y,z,flag; };
++struct Graph {
++    char magic[8],nonce[32];
++    std::uint32_t pid,tid,mode,at,bones,vertices,modelFamily,undoFrames;
++    std::int64_t hz,stamp,originalClose;
++    Logical root[3];
++};
++#pragma pack(pop)
++static_assert(sizeof(Graph)==156);
++inline bool write(HANDLE f,const void* p,DWORD n) noexcept {
++    DWORD wrote=0;return WriteFile(f,p,n,&wrote,nullptr)&&wrote==n;
++}
++inline void Emit(const vmd_generic_receipt::Wire& w,const mdl::ModelRecord* m,int at) noexcept {
++    static constexpr unsigned char digest[]={0xf1,0x3f,0x04,0xc3,0xcb,0xa7,0xf1,0xef,0xd2,0xd2,0xa3,0x16,0xc0,0x64,0xb1,0x0b,0x5d,0xa2,0xe8,0xa6,0x5a,0xfa,0x1e,0xd0,0x83,0xcd,0x30,0x88,0x2a,0x5d,0x07,0x46};
++    if(w.requested>1||w.reason!=(w.requested?1u:0u)||w.prepared||w.engaged||w.decoded||
++       w.declared!=4||w.independentBytes||w.fileSize!=518||w.boneEnd!=498||w.closeOffset!=518||
++       w.preOffset!=54||w.postPrepareOffset!=54||w.postCommitOffset!=54||
++       std::memcmp(w.digest,digest,sizeof digest)!=0||at!=37||!m||m->physicsMode==2||m->vertexCount!=3||
++       !m->rawVertices||m->pmxVertices||m->boneCount!=2||!m->boneTable||!m->boneKeys||
++       std::strcmp(m->boneTable[0].name,"Root")||std::strcmp(m->boneTable[1].name,"Tip"))return;
++    wchar_t out[260]{};const DWORD n=GetEnvironmentVariableW(L"DTD_VMD_OWNED_PMD_GRAPH_OUT",out,260);
++    if(n<8||n>=260||out[1]!=L':'||out[2]!=L'\\')return;
++    const auto ring=m->UndoCursor();
++    if(ring>=mdl::kUndoHistoryDepth||m->LatestUndoCursor()!=ring)return;
++    const auto& undo=m->undoRings[0].slots[ring];
++    if(undo.operation!=mdl::UndoOperation::BoneKeys||undo.frame!=37||undo.recordCount<1||undo.recordCount>4||
++       !undo.bonePose||!undo.keySnapshots)return;
++    Graph g{{'D','T','D','P','M','G','0','1'},{},w.pid,w.tid,w.requested,37,2,3,
++             static_cast<unsigned>(m->physicsMode),static_cast<unsigned>(undo.recordCount),w.hz,0,w.closeOffset,{}};
++    std::memcpy(g.nonce,w.nonce,32);
++    constexpr unsigned frames[]={38,42,46},flags[]={0,1,0};
++    constexpr float xs[]={.125f,-.875f,1.25f},ys[]={0.f,.375f,.5f};
++    if(m->boneKeys[0].frame!=0||m->boneKeys[0].previous||m->boneKeys[1].frame!=0||m->boneKeys[1].next)return;
++    unsigned previous=0,index=m->boneKeys[0].next;
++    for(unsigned i=0;i<3;++i){
++        if(index<2||index>=mdl::kBoneKeyCapacity)return;
++        const auto& k=m->boneKeys[index];
++        if(k.previous!=previous||k.frame!=frames[i]||Bits(k.position[0])!=Bits(xs[i])||
++           Bits(k.position[1])!=Bits(ys[i])||Bits(k.position[2])!=Bits(0.f)||
++           k.physicsDisabled!=flags[i]||(i==2)!=(k.next==0))return;
++        g.root[i]={k.frame,Bits(k.position[0]),Bits(k.position[1]),Bits(k.position[2]),k.physicsDisabled};
++        previous=index;index=k.next;
++    }
++    LARGE_INTEGER t{};if(!QueryPerformanceCounter(&t)||t.QuadPart<w.qEnd)return;
++    g.stamp=t.QuadPart;
++    HANDLE f=CreateFileW(out,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++    if(f==INVALID_HANDLE_VALUE)return;
++    constexpr char end[8]={'D','T','D','P','M','E','N','D'};
++    if(write(f,&g,sizeof g)&&FlushFileBuffers(f))(void)write(f,end,sizeof end);
++    CloseHandle(f);
++}
++} // namespace mikudancestudio::vmd_owned_pmd_graph
++#endif

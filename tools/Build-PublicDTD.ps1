@@ -104,12 +104,12 @@ if ($OwnedVmdGeneric) {
     if (!$ResidualProbe -or $OwnedVmdProbe -or $VmdPackedProbe -or $VmdMultisectionProbe -or $VmdBoundaryProbe -or $OwnedVmdReimport) {
         throw 'Select only the generic owned motion lane.'
     }
-    foreach ($name in 'generic-integrated-receipt.patch','generic-history.patch','generic-pmx-family.patch') {
+    foreach ($name in 'generic-integrated-receipt.patch','generic-history.patch','generic-pmx-family.patch','owned-pmd-logical-trace.patch') {
         $p=Join-Path $Root ("diagnostics/"+$name)
         git -C $Source apply --check --whitespace=error-all $p
         git -C $Source apply --whitespace=error-all $p
     }
-    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT=1 DTD_VALIDATION_VMD_GENERIC_RECEIPT=1 DTD_VALIDATION_VMD_GENERIC_HISTORY=1)"
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT=1 DTD_VALIDATION_VMD_GENERIC_RECEIPT=1 DTD_VALIDATION_VMD_GENERIC_HISTORY=1 DTD_VALIDATION_VMD_PMD_GRAPH=1)"
 }
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check

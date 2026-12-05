@@ -1,8 +1,8 @@
-name: Public DTD same-editor authorized A then same-size stock B
+name: Public DTD legacy PMD stock motion route and logical keys
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-vmd-same-child-failover-20261206]
+    branches: [diagnostics/night-pmd-vmd-stock-fallback-20261206]
 permissions:
   contents: read
 jobs:
@@ -37,7 +37,7 @@ jobs:
             if (Test-Path -LiteralPath $case) { Remove-Item -LiteralPath $case -Recurse -Force }
           }
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedVmdSameChild.ps1','tools/Invoke-DtdSameChildFailover.ps1','tools/Invoke-DtdSameChildOwnedEditor.ps1','tools/dtd-core01-owned-save-route.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedPmdVmdFallback.ps1','tools/Invoke-OwnedPmdFallback.ps1','tools/Invoke-OwnedPmdEditor.ps1','tools/dtd-core01-owned-save-route.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -61,6 +61,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Verify actual stock fallback for a different equal-size VMD after A in the same editor
+      - name: Verify owned PMD model stays stock and loads exact canonical VMD2 Root keys
         shell: pwsh
-        run: ./tools/Run-OwnedVmdSameChild.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedPmdVmdFallback.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
