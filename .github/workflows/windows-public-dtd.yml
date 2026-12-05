@@ -1,31 +1,27 @@
-name: Public DTD synthetic xperf marker calibration
+name: DTD synthetic process context calibration
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/xperf-marker-calibration-20261205]
+    branches: [diagnostics/pss-control-calibration-20261205]
 permissions:
   contents: read
 jobs:
-  marker-format:
+  pss-control:
     runs-on: windows-2022
-    timeout-minutes: 5
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Compile owned ETW controls and check PowerShell syntax
+      - name: Compile x64 context-only calibration
         shell: pwsh
         run: |
-          $tokens=$null
-          $errors=$null
-          $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path './tools/Calibrate-OwnedXperfMarks.ps1').Path,[ref]$tokens,[ref]$errors)
-          if ($errors.Count) { throw 'Marker calibration script has invalid syntax.' }
           $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs=(& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
           if (!$vs) { throw 'MSVC not found.' }
           $dev=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
-          & cmd.exe /d /c ('call "{0}" && cl /nologo /std:c++17 /EHsc diagnostics/snapshot_owned_etl.cpp bcrypt.lib && cl /nologo /std:c++17 /EHsc diagnostics/verify_kernel_session.cpp advapi32.lib && cl /nologo /std:c++17 /EHsc diagnostics/read_owned_etl_loss.cpp advapi32.lib' -f $dev)
-          if ($LASTEXITCODE -ne 0) { throw 'Owned control compilation failed.' }
-      - name: Check marker visibility on a synthetic interval without DTD
+          & cmd.exe /d /c ('call "{0}" && cl /nologo /std:c++17 /EHsc /W4 /O2 /D_WIN32_WINNT=0x0603 diagnostics/pss-owned-calibrate.cpp' -f $dev)
+          if ($LASTEXITCODE -ne 0) { throw 'Calibration compilation failed.' }
+      - name: Sample only the fixed child created by this tool
         shell: pwsh
-        run: ./tools/Calibrate-OwnedXperfMarks.ps1
+        run: ./pss-owned-calibrate.exe
