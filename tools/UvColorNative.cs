@@ -75,24 +75,77 @@ public sealed class UvColorNative {
    for(int i=0;i<100;++i){if(!Own(h)||!IsWindowVisible(h))return;Thread.Sleep(100);}
    throw new InvalidOperationException("Owned dialog remained open");
  }
+ [StructLayout(LayoutKind.Sequential)] struct CRect { public int L,T,R,B; }
+ [StructLayout(LayoutKind.Sequential)] struct Cbi {
+   public int Size; public CRect Item,Button; public uint Flags;
+   public IntPtr Combo,Edit,List;
+ }
+ [DllImport("user32.dll")] static extern bool GetComboBoxInfo(IntPtr h,ref Cbi info);
+ bool PickerChild(IntPtr h,IntPtr picker) {
+   uint p;
+   if(h==IntPtr.Zero || GetWindowThreadProcessId(h,out p)==0 || p!=pid) return false;
+   for(var a=GetParent(h);a!=IntPtr.Zero;a=GetParent(a)) if(a==picker)return true;
+   return false;
+ }
+ bool InFileCombo(IntPtr h,IntPtr picker) {
+   for(var a=h;a!=IntPtr.Zero&&a!=picker;a=GetParent(a))
+       if(GetDlgCtrlID(a)==0x47c)return true;
+   return false;
+ }
+ bool ValidEdit(IntPtr h,IntPtr picker) {
+   return PickerChild(h,picker)&&IsWindowVisible(h)&&IsWindowEnabled(h)&&
+          String.Equals(Kind(h),"Edit",StringComparison.OrdinalIgnoreCase);
+ }
+ void CheckPicker(IntPtr picker,IntPtr owner,string title) {
+   Need(Own(owner)&&Own(picker)&&IsWindowVisible(picker)&&GetForegroundWindow()==picker&&
+        GetWindow(picker,4)==owner&&Kind(picker)=="#32770"&&Caption(picker)==title,
+        "Owned picker identity changed");
+ }
  void PickFile(IntPtr owner,int command,string title,string path) {
    Post(owner,0x111,command,IntPtr.Zero);
    var picker=WaitOne(owner,h=>Caption(h)==title);
-   var hits=new List<IntPtr>();
+   CheckPicker(picker,owner,title);
+   var comboEdits=new HashSet<IntPtr>();
+   var edt1=new List<IntPtr>(); var inCmb13=new List<IntPtr>(); var all=new List<IntPtr>();
+   var inventory=new StringBuilder();
    EnumChildWindows(picker,(h,u)=>{
-       if(Own(h)&&IsWindowVisible(h)&&IsWindowEnabled(h)&&Kind(h)=="Edit") {
-           if(GetDlgCtrlID(h)==0x480)hits.Add(h);
-           else for(var q=GetParent(h);q!=IntPtr.Zero&&q!=picker;q=GetParent(q))
-              if(GetDlgCtrlID(q)==0x47c){hits.Add(h);break;}
+       if(!PickerChild(h,picker)||!IsWindowVisible(h)||!IsWindowEnabled(h))return true;
+       string k=Kind(h); int id=GetDlgCtrlID(h);
+       if(inventory.Length<350&&k.Length>0)
+           inventory.AppendFormat("{0}:{1:x} ",k,id);
+       if((k=="ComboBox"||k=="ComboBoxEx32")&&InFileCombo(h,picker)) {
+           var info=new Cbi{Size=Marshal.SizeOf(typeof(Cbi))};
+           if(GetComboBoxInfo(h,ref info)&&ValidEdit(info.Edit,picker)&&InFileCombo(info.Edit,picker))
+               comboEdits.Add(info.Edit);
+       }
+       if(ValidEdit(h,picker)) {
+           all.Add(h);
+           if(id==0x480)edt1.Add(h);
+           if(InFileCombo(h,picker))inCmb13.Add(h);
        }
        return true;
    },IntPtr.Zero);
-   Need(hits.Count==1,"Ambiguous owned file entry");
-   IntPtr z;var edit=hits[0];
-   Need(WriteText(edit,12,IntPtr.Zero,path,0x22,1500,out z)!=IntPtr.Zero&&z!=IntPtr.Zero&&
-        Text(edit,13,path.Length+2,path.Length+2)==path,"Expected path not echoed");
-   var ok=GuardedChild(picker,1,"Button");Need(IsWindowEnabled(ok),"File picker cannot accept");
-   Post(ok,0x00f5,0,IntPtr.Zero);Gone(picker);
+   IntPtr edit=IntPtr.Zero;
+   if(comboEdits.Count==1)foreach(var h in comboEdits)edit=h;
+   else if(comboEdits.Count==0) {
+       var named=new HashSet<IntPtr>(edt1); named.UnionWith(inCmb13);
+       if(named.Count==1)foreach(var h in named)edit=h;
+       else if(named.Count==0&&all.Count==1)edit=all[0];
+   }
+   Need(ValidEdit(edit,picker),"Owned filename structure did not identify one control. " + inventory);
+   CheckPicker(picker,owner,title);
+   IntPtr z;
+   Need(WriteText(edit,12,IntPtr.Zero,path,0x22,1500,out z)!=IntPtr.Zero&&z!=IntPtr.Zero,
+        "Expected filename text write rejected");
+   var echoed=new StringBuilder(path.Length+2);
+   Need(ReadText(edit,13,new IntPtr(echoed.Capacity),echoed,0x22,1500,out z)!=IntPtr.Zero&&
+        z.ToInt64()==path.Length&&String.Equals(echoed.ToString(),path,StringComparison.Ordinal),
+        "Expected path not echoed");
+   CheckPicker(picker,owner,title);
+   var ok=GetDlgItem(picker,1);
+   Need(PickerChild(ok,picker)&&Kind(ok)=="Button"&&IsWindowVisible(ok)&&IsWindowEnabled(ok),
+        "Expected owned file confirmation absent");
+   Post(picker,0x111,1,ok);Gone(picker);
  }
  public void Map(string path,bool remove) {
    Ready();Post(editor,0x111,40005,IntPtr.Zero);
