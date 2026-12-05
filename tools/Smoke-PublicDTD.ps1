@@ -3,7 +3,8 @@ param(
  [string]$CpuGrid,
  [string]$CpuMotion,
  [switch]$DirectStartup,
- [switch]$VisualOnly
+ [switch]$VisualOnly,
+ [switch]$EmptyTrace
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -16,8 +17,15 @@ if ([bool]$CpuGrid -ne [bool]$CpuMotion) { throw 'Specify both CPU fixtures or n
 
 # The visual and CPU cases are independent child launches. Preserve both
 # outcomes, but never let the small-model case suppress the CPU attempt.
-if (!$CpuGrid -and !$VisualOnly) {
+if (!$CpuGrid -and !$VisualOnly -and !$EmptyTrace) {
  $failed=[Collections.Generic.List[string]]::new()
+ try {
+  Write-Host 'Independent Windows case: empty stopped editor control.'
+  & $PSCommandPath -Workspace $root -EmptyTrace
+ } catch {
+  $failed.Add('empty-control')
+  Write-Error -ErrorRecord $_ -ErrorAction Continue
+ }
  try {
   $cpu=Join-Path $root 'public-cpu-fixture'
   python (Join-Path $PSScriptRoot 'make_public_cpu_fixture.py') $cpu
@@ -37,7 +45,7 @@ if (!$CpuGrid -and !$VisualOnly) {
  if ($failed.Count) { throw ("Windows validation cases failed: "+($failed -join ', ')) }
  return
 }
-if ($CpuGrid -and $VisualOnly) { throw 'Visual and CPU cases require independent editor processes.' }
+if (($CpuGrid -and $VisualOnly) -or ($EmptyTrace -and ($CpuGrid -or $VisualOnly -or $DirectStartup))) { throw 'Select one independent editor case.' }
 $fixtureComment='DTD-owned smoke fixture'
 $model=Join-Path $root 'public-owned-smoke.pmx'
 if ($CpuGrid) {
@@ -45,7 +53,7 @@ if ($CpuGrid) {
  $model=(Get-Item -LiteralPath $CpuGrid).FullName
  $expected=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/grid-16256.pmx'))
  if ($model -cne $expected) { throw 'Expected the generated below-threshold CPU scene.' }
-} else {
+} elseif (!$EmptyTrace) {
  python (Join-Path $PSScriptRoot 'make_owned_probe_pmx.py') $model
 }
 Add-Type -AssemblyName System.Drawing
@@ -77,6 +85,25 @@ public static class DtdPublicWindow {
  [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr h);
  [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr h);
  [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", CharSet=CharSet.Unicode)] private static extern IntPtr SetControlText(IntPtr h, uint msg, IntPtr w, string value, uint flags, uint ms, out IntPtr result);
+
+ [DllImport("user32.dll")] private static extern IntPtr GetMenu(IntPtr h);
+ [DllImport("user32.dll")] private static extern uint GetMenuState(IntPtr menu, uint id, uint flags);
+ public static uint EditorThread(IntPtr editor, uint pid) {
+   uint owner;
+   uint tid=GetWindowThreadProcessId(editor,out owner);
+   return (owner == pid && editor != IntPtr.Zero && IsWindowVisible(editor) && IsWindowEnabled(editor)) ? tid : 0;
+ }
+ public static bool EmptyModeValid(IntPtr editor, uint pid, bool setMmeOff) {
+   if (EditorThread(editor,pid) == 0) return false;
+   IntPtr menu=GetMenu(editor);
+   if (menu == IntPtr.Zero) return false;
+   uint mode=GetMenuState(menu,299,0);
+   uint mme=GetMenuState(menu,40006,0);
+   if (mme == UInt32.MaxValue) mme=GetMenuState(menu,40020,0);
+   if (mode == UInt32.MaxValue || mme == UInt32.MaxValue || (mode & 8)!=0) return false;
+   if ((mme & 8)==0) return true;
+   return setMmeOff && PostMessage(editor,0x0111,new IntPtr(40006),IntPtr.Zero);
+ }
  public static bool OpenModelPicker(IntPtr editor, uint pid) {
    IntPtr button = GetDlgItem(editor, 435);
    uint owner = 0;
@@ -322,7 +349,7 @@ function Add-DtdTraceMark($trace,[int]$i) {
  if ($m.Code -eq 0 -and $q1 -gt $q0) { [pscustomobject]@{ Q0=$q0; Q1=$q1 } }
 }
 function Write-DtdStoppedTrace($trace,$marks,$windows) {
- if ($marks.Count -ne 4 -or $windows.Count -ne 3) { Write-Host 'Trace: incomplete phase or mark brackets.'; return }
+ if ($marks.Count -ne 4 -or ($windows.Count -notin 1,3)) { Write-Host 'Trace: incomplete phase or mark brackets.'; return }
  $etl=Join-Path $trace.Dir 'cpu.etl'
  $dump=Join-Path $trace.Dir 'local.csv'
  $r=Invoke-DtdWpt $trace.Tool @('-i',$etl,'-o',$dump,'-a','dumper')
@@ -351,8 +378,8 @@ function Write-DtdStoppedTrace($trace,$marks,$windows) {
   }
   if ($lo -le $hi) { [pscustomobject]@{ Lo=$lo; Hi=$hi } }
  })
- if ($clocks.Count -ne 1 -or $marks[1].Q1 -ge $windows[0].inner_begin -or $marks[2].Q0 -le $windows[2].inner_end) { Write-Host 'Trace: clock mapping rejected.'; return }
- $target=$windows[1]
+ if ($clocks.Count -ne 1 -or $marks[1].Q1 -ge $windows[0].inner_begin -or $marks[2].Q0 -le $windows[-1].inner_end) { Write-Host 'Trace: clock mapping rejected.'; return }
+ $target=if ($windows.Count -eq 1) { $windows[0] } else { $windows[1] }
  if ($target.label -cne 'ray-off-stopped' -or $target.frequency -ne [Diagnostics.Stopwatch]::Frequency) { return }
  $begin=[long][Math]::Ceiling(($target.inner_begin-$origin)/$rate+$clocks[0].Hi+100000)
  $end=[long][Math]::Floor(($target.inner_end-$origin)/$rate+$clocks[0].Lo-100000)
@@ -399,10 +426,55 @@ function Write-DtdStoppedTrace($trace,$marks,$windows) {
  } finally { $env:_NT_SYMBOL_PATH=$prev }
 }
 
+
+function Read-EmptyThreadTimes($process) {
+ $process.Refresh()
+ $out=@{}
+ foreach ($thread in $process.Threads) {
+  try {
+   $birth=$thread.StartTime.ToFileTimeUtc()
+   $out["$($thread.Id):$birth"]=@{ Tid=$thread.Id; Total=$thread.TotalProcessorTime.TotalSeconds }
+  } catch {
+   # A thread that cannot be matched in the two snapshots is not attributed.
+  } finally { $thread.Dispose() }
+ }
+ return $out
+}
+function Measure-EmptyDtd($process,[IntPtr]$editor) {
+ $pidValue=[uint32]$process.Id
+ $tid=[DtdPublicWindow]::EditorThread($editor,$pidValue)
+ if ($tid -eq 0 -or ![DtdPublicWindow]::EmptyModeValid($editor,$pidValue,$true)) { throw 'Empty editor was not in the expected normal mode.' }
+ Start-Sleep -Milliseconds 750
+ if (![DtdPublicWindow]::EmptyModeValid($editor,$pidValue,$false)) { throw 'Empty editor MME-off state was not confirmed.' }
+ $process.Refresh()
+ $lifetime=$process.StartTime.ToFileTimeUtc()
+ $processSeconds=$process.TotalProcessorTime.TotalSeconds
+ $start=Read-EmptyThreadTimes $process
+ $q0=[Diagnostics.Stopwatch]::GetTimestamp()
+ Start-Sleep -Seconds 12
+ $q1=[Diagnostics.Stopwatch]::GetTimestamp()
+ $end=Read-EmptyThreadTimes $process
+ $process.Refresh()
+ if ($process.HasExited -or $process.StartTime.ToFileTimeUtc() -ne $lifetime -or
+     [DtdPublicWindow]::EditorThread($editor,$pidValue) -ne $tid -or ![DtdPublicWindow]::EmptyModeValid($editor,$pidValue,$false)) {
+  throw 'Empty editor identity or graphics state changed.'
+ }
+ $used=[Math]::Max(0,$process.TotalProcessorTime.TotalSeconds-$processSeconds)
+ $threads=@(foreach ($key in $start.Keys) {
+  if ($end.ContainsKey($key) -and $end[$key].Total -ge $start[$key].Total) {
+    @{ Tid=$start[$key].Tid; Total=($end[$key].Total-$start[$key].Total) }
+  }
+ })
+ $rate=[Diagnostics.Stopwatch]::Frequency
+ $uiSeconds=($threads | Where-Object { $_.Tid -eq $tid } | Measure-Object -Sum Total).Sum
+ $seenSeconds=($threads | Measure-Object -Sum Total).Sum
+ Write-Host ('Empty control: logical_cpu={0:F3}; ui_share={1}; thread_coverage={2}.' -f ($used*$rate/($q1-$q0)),$(if ($used -gt 0) {[Math]::Round($uiSeconds/$used,3)} else {'n/a'}),$(if ($used -gt 0) {[Math]::Round($seenSeconds/$used,3)} else {'n/a'}))
+ @{ label='ray-off-stopped'; pid=$pidValue; window_tid=$tid; inner_begin=$q0; inner_end=$q1; frequency=$rate; threads=$threads }
+}
 $traceState=$null
 $traceOwn=$false
 try {
- if ($CpuGrid) {
+ if ($CpuGrid -or $EmptyTrace) {
   $wpt=Join-Path $([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10/Windows Performance Toolkit/xperf.exe'
   if (!(Test-Path -LiteralPath $wpt -PathType Leaf)) { Write-Host 'Trace: xperf unavailable.' }
   else {
@@ -449,6 +521,10 @@ try {
   $hwnd=[DtdPublicWindow]::FindEditor([uint32]$app.Id)
   $editorVisible=$hwnd -ne [IntPtr]::Zero -and [DtdPublicWindow]::IsWindowVisible($hwnd)
   $editorEnabled=$editorVisible -and [DtdPublicWindow]::IsWindowEnabled($hwnd)
+  if ($EmptyTrace -and $editorEnabled) {
+   $ready=$true
+   break
+  }
   if (!$DirectStartup -and !$modelPickerOpened -and $editorEnabled) {
    if (![DtdPublicWindow]::OpenModelPicker($hwnd,[uint32]$app.Id)) { throw 'Could not open the native Load Model picker.' }
    $modelPickerOpened=$true
@@ -498,6 +574,28 @@ try {
   }
   Write-Host "DTD empty-editor control: $controlState"
   throw "No visible editor window ($windowState; acceptedFixtureDialog=$confirmed)."
+ }
+
+ if ($EmptyTrace) {
+  $marks=@()
+  if ($traceOwn) {
+   $marks+=Add-DtdTraceMark $traceState 1
+   Start-Sleep -Milliseconds 200
+   $marks+=Add-DtdTraceMark $traceState 2
+  }
+  $emptyWindows=@(Measure-EmptyDtd $app $hwnd)
+  if ($traceOwn) {
+   $marks+=Add-DtdTraceMark $traceState 3
+   Start-Sleep -Milliseconds 200
+   $marks+=Add-DtdTraceMark $traceState 4
+   $stop=Invoke-DtdWpt $traceState.Tool @('-stop','NT Kernel Logger','-d',(Join-Path $traceState.Dir 'cpu.etl'))
+   $traceOwn=$false
+   if ($stop.Code -eq 0) {
+    try { Write-DtdStoppedTrace $traceState @($marks | Where-Object { $null -ne $_ }) $emptyWindows }
+    catch { Write-Host 'Empty CPU trace: analysis unsupported or counters unavailable.' }
+   } else { Write-Host 'Empty CPU trace: owned session stop/merge failed.' }
+  }
+  return
  }
  $hits=0
  $viewportAttempts=0
