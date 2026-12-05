@@ -61,7 +61,10 @@ function Open-DtdPrivateModuleBinder {
                 $stream=$null
             } finally { if ($null -ne $stream) { $stream.Dispose() } }
         }
-        if (@($entries | Where-Object Name -ceq 'mikudancestudio.exe').Count -ne 1) { throw 'identity' }
+        # Candidate process identity is verified separately. Do not make a release EXE
+        # without CodeView invalidate independently identified OS image instances.
+        if (!$entries.Count) { throw 'identity' }
+        if ((Get-FileHash -LiteralPath $Editor.MainModule.FileName).Hash -ine $PinnedEditorSha) { throw 'identity' }
         return [pscustomobject]@{Entries=$entries;Editor=$Editor;Birth=$Birth}
     } catch {
         foreach ($m in $entries) { $m.Hold.Dispose() }

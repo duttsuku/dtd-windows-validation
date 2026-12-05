@@ -7,6 +7,7 @@ $d=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../diagnostics')).Path
 . (Join-Path $d 'CoarseOwnedProfile.ps1')
 . (Join-Path $d 'OwnedRawQpcProof.ps1')
 . (Join-Path $d 'OwnedModuleBinder.ps1')
+. (Join-Path $d 'OwnedProfileLeaf.ps1')
 . (Join-Path $PSScriptRoot 'EtwTraceLoss.ps1')
 $owned=$null
 $tag=[guid]::NewGuid().ToString('N')
@@ -18,6 +19,7 @@ $owner=(Resolve-Path -LiteralPath './verify_kernel_session.exe').Path
 $snap=(Resolve-Path -LiteralPath './snapshot_owned_etl.exe').Path
 $loss=(Resolve-Path -LiteralPath './read_owned_etl_loss.exe').Path
 $exporter=(Resolve-Path -LiteralPath './export_owned_kernel_rows.exe').Path
+$leaf=(Resolve-Path -LiteralPath './export_owned_profile_leaf.exe').Path
 $cal=(Resolve-Path -LiteralPath './prove_owned_raw_qpc.exe').Path
 $xperf=Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Windows Performance Toolkit/xperf.exe'
 function Get-Sha([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash}
@@ -85,6 +87,8 @@ try {
     $ids=@($stop.threads | Where-Object {$_.Tid -ne $stop.window_tid -and $_.Total -gt 0} |
              Sort-Object Total -Descending | Select-Object -First $maxCount | ForEach-Object {[string]$_.Tid})
     if (!$ids.Count -or @($ids | Sort-Object -Unique).Count -ne $ids.Count) { throw 'No distinct high-CPU lifetime candidates.' }
+    $scope=Measure-DtdOwnedProfileLeaf -Trace $owned -Stopped $sealed -Window $stop -ClockProof $clock -Helper $leaf -HelperSha (Get-Sha $leaf) -CandidateTids $ids -ExactWitness $modWitness -StableNameWitness $modWitness.Stable -BothSdkLossVerified -NoKnownXperfLoss
+    Write-Host ("DTD_ETW_OWNED_LEAF "+($scope | ConvertTo-Json -Depth 8 -Compress))
     # Qualified module stack lane requires independent clock, loss, and in-run identity.
     try {
         if ($clock.status -ceq 'raw_qpc_anchors_verified' -and $modWitness.Pid -eq $stop.pid -and

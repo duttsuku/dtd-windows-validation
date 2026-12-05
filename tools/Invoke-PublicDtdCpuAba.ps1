@@ -194,12 +194,14 @@ public static class DtdCpuWindow {
     } while ($picker -ne [IntPtr]::Zero -and $pickerWait.Elapsed.TotalSeconds -lt 10)
     if ($picker -ne [IntPtr]::Zero) { throw 'The motion picker did not close or a motion error dialog appeared.' }
     $ownedMap=$null
+    $stableModuleBefore=$null
     try {
         foreach ($phase in 'ray-off-play-a','ray-off-stopped','ray-off-play-b') {
             $null=[DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id)
             [DtdCpuWindow]::SetPlayState($Window,($phase -ne 'ray-off-stopped'))
             Start-Sleep -Seconds 1
             if ($phase -ceq 'ray-off-stopped' -and $OwnedModuleWitness) {
+                $stableModuleBefore=Get-DtdStableModuleNameSnapshot -Editor $Editor -PinnedEditorSha $OwnedModuleWitness.ImageSha
                 $ownedMap=Open-DtdPrivateModuleBinder -Editor $Editor -Birth ($Editor.StartTime.ToFileTimeUtc()) `
                     -PinnedEditorSha $OwnedModuleWitness.ImageSha -PrivateDir $OwnedModuleWitness.Stage `
                     -CodeviewParser $OwnedModuleWitness.Codeview -ReadImageInstanceSource $OwnedModuleWitness.Instance
@@ -218,6 +220,10 @@ public static class DtdCpuWindow {
                     catch { $OwnedProfileMarks[$index]=$null }
                     if ($index -eq 3) { Start-Sleep -Milliseconds 200 }
                 }
+            }
+            if ($phase -ceq 'ray-off-stopped' -and $OwnedModuleWitness -and $stableModuleBefore) {
+                $stableModuleAfter=Get-DtdStableModuleNameSnapshot -Editor $Editor -PinnedEditorSha $OwnedModuleWitness.ImageSha
+                $OwnedModuleWitness.Stable=Confirm-DtdStableModuleNameSnapshot -Before $stableModuleBefore -After $stableModuleAfter
             }
             if ($phase -ceq 'ray-off-stopped' -and $ownedMap) {
                 $OwnedModuleWitness.Modules=@(Confirm-DtdPrivateModuleBinder $ownedMap)
