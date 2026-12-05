@@ -26,7 +26,7 @@ try {
     $env:DTD_OWNED_FULLSCREEN_RGB_DIR=$case
     $env:DTD_OWNED_FULLSCREEN_GREEN_PMX=$fixture
     $env:DTD_OWNED_ISOLATED_DESKTOP='1'
-    $proc=Start-Process -FilePath $exe -WorkingDirectory (Split-Path -LiteralPath $exe -Parent) -ArgumentList ('"{0}"' -f $fixture) -PassThru
+    $proc=Start-Process -FilePath $exe -WorkingDirectory ([IO.Path]::GetDirectoryName($exe)) -ArgumentList ('"{0}"' -f $fixture) -PassThru
     $id=[uint32]$proc.Id
     $birth=$proc.StartTime.ToUniversalTime().ToFileTimeUtc()
     $clock=[Diagnostics.Stopwatch]::StartNew()
