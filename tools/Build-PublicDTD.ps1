@@ -69,7 +69,7 @@ if ($VmdPackedProbe) {
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_PACKED_BONES=1 DTD_VALIDATION_VMD_PACKED_EVIDENCE=1)"
 }
 if ($OwnedSelectorWorld) {
-    $p=Join-Path $Root 'diagnostics/selector-world.patch'
+    $p=Join-Path $Root 'diagnostics/selector-world-epoch.patch'
     git -C $Source apply --check $p
     git -C $Source apply $p
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_SELECTOR_WORLD=1)`ntarget_compile_definitions(MikuDanceStudio PRIVATE DTD_VALIDATION_SELECTOR_WORLD=1)"

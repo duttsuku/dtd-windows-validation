@@ -3,6 +3,7 @@ using System.Text;
 using System.Runtime.InteropServices;
 using System.Globalization;
 public static class DtdSelectorOwnedUi {
+  [DllImport("user32.dll")] private static extern bool InvalidateRect(IntPtr h,IntPtr rect,bool erase);
   [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr h,int id);
   [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
   [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h,uint c);
@@ -20,6 +21,10 @@ public static class DtdSelectorOwnedUi {
      if(GetWindowText(h,s,s.Capacity)<=0)return false;
      var title=s.ToString();
      return title.IndexOf(leaf,StringComparison.OrdinalIgnoreCase)>=0 && title.IndexOf('*')<0;
+  }
+  public static void RequestOwnedPaint(IntPtr h,uint pid,uint tid,string leaf) {
+     if(!Ready(h,pid,tid,leaf)||!InvalidateRect(h,IntPtr.Zero,false))
+         throw new InvalidOperationException("Owned frame paint request was not accepted.");
   }
   private static IntPtr Owned(IntPtr editor,int id,uint pid,uint tid) {
      var h=GetDlgItem(editor,id);

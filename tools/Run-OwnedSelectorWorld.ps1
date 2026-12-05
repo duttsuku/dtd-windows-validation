@@ -86,11 +86,16 @@ try {
                     $q1=[Diagnostics.Stopwatch]::GetTimestamp()
                     if($q0 -ge $q1){throw 'Owned selector seek did not have a bounded synchronous envelope.'}
                     $outer.Add(@{frame=$frame;q0=$q0;q1=$q1})
-                    Start-Sleep -Milliseconds 85
+                    [DtdSelectorOwnedUi]::RequestOwnedPaint($hwnd,$id,$tid,[IO.Path]::GetFileName($pmm))
+                    Start-Sleep -Milliseconds 170
                 }
             }
             Assert-CaseEditor
+            $q0=[Diagnostics.Stopwatch]::GetTimestamp()
             [DtdSelectorOwnedUi]::Seek($hwnd,$id,$tid,6)
+            $q1=[Diagnostics.Stopwatch]::GetTimestamp()
+            if($q0 -ge $q1){throw 'Owned selector pre-play seek had no native envelope.'}
+            $outer.Add(@{frame=6;q0=$q0;q1=$q1})
             Start-Sleep -Milliseconds 115
             Assert-CaseEditor
             [DtdSelectorOwnedUi]::SetRange($hwnd,$id,$tid)
