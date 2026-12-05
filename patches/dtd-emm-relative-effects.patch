@@ -1,0 +1,92 @@
+--- a/third_party/mmeffect/src/mmeffect/emm_manager.cpp
++++ b/third_party/mmeffect/src/mmeffect/emm_manager.cpp
+@@ -180,6 +180,22 @@
+     }
+     result += path;
+     return result;
++}
++
++// Prefer the EMM's directory for relative shader assignments. Keep the
++// legacy path when no local file exists (including missing-file diagnostics).
++// Absolute/rooted values and "none" pass through unchanged.
++std::string ResolveEmmEffectPath(const std::string& emmDir, const std::string& path)
++{
++    if (path.empty() || path == kNone || emmDir.empty()) {
++        return path;
++    }
++    const std::string joined = JoinPath(emmDir, path);
++    if (joined == path) {
++        return path;
++    }
++    const std::string absolute = AbsPathCopy(joined);
++    return _access_s(absolute.c_str(), 4) == 0 ? absolute : path;
+ }
+ 
+ // Case-insensitive "shorter string equals the tail of the longer" (the
+@@ -1235,9 +1251,25 @@
+         return false;
+     }
+ 
++    // The EMM's own directory (the "Path" global FUN_18002E8D0 joins with).
++    std::string emmDir;
++    {
++        char drive[3] = { 0 };
++        char dir[0x100] = { 0 };
++        const std::string fullPath = AbsPathCopy(path);
++        if (_splitpath_s(fullPath.c_str(), drive, sizeof(drive), dir, sizeof(dir),
++                         nullptr, 0, nullptr, 0) == 0) {
++            char out[_MAX_PATH];
++            if (_makepath_s(out, sizeof(out), drive, dir, nullptr, nullptr) == 0) {
++                emmDir = out;
++            }
++        }
++    }
++
+     // The default row: "none" means no default (FUN_180030590 mode 0).
+     const std::string defaultRow = emm.defaultEffect();
+-    MmeEmmSetDefaultEffect(defaultRow == kNone ? std::string() : defaultRow);
++    MmeEmmSetDefaultEffect(defaultRow == kNone ? std::string()
++                                                  : ResolveEmmEffectPath(emmDir, defaultRow));
+ 
+     MmeContext* ctx = g_context;
+     if (ctx == nullptr) {
+@@ -1306,20 +1338,6 @@
+                      [](const EmmObjectRecord& a, const EmmObjectRecord& b) {
+                          return a.slot < b.slot;
+                      });
+-
+-    // The EMM's own directory (the "Path" global FUN_18002E8D0 joins with).
+-    std::string emmDir;
+-    {
+-        char drive[3] = { 0 };
+-        char dir[0x100] = { 0 };
+-        if (_splitpath_s(path, drive, sizeof(drive), dir, sizeof(dir),
+-                         nullptr, 0, nullptr, 0) == 0) {
+-            char out[_MAX_PATH];
+-            if (_makepath_s(out, sizeof(out), drive, dir, nullptr, nullptr) == 0) {
+-                emmDir = out;
+-            }
+-        }
+-    }
+ 
+     // --- two-pass type+path identity matching (NOT slot based) -------------
+     std::map<std::string, ModelData*> byKey;
+@@ -1370,7 +1388,17 @@
+     // Apply base assignments first, then resolve owner-scoped rows against
+     // their declaring offscreen resources. An Owner line alone assigns no path.
+     std::vector<std::string> assignedPaths;
+-    const std::vector<EmmEffectSection>& sections = emm.effectSections();
++    std::vector<EmmEffectSection> sections = emm.effectSections();
++    // Resolve before any binding so scene, material subsets, and offscreen
++    // Owner overrides all interpret the same EMM record in the same folder.
++    for (auto& section : sections) {
++        for (auto& entry : section.entries) {
++            entry.effectPath = ResolveEmmEffectPath(emmDir, entry.effectPath);
++            for (auto& subset : entry.subsetPaths) {
++                subset.second = ResolveEmmEffectPath(emmDir, subset.second);
++            }
++        }
++    }
+     std::map<ModelData*, std::string> basePaths;
+     for (const EmmEffectSection& section : sections) {
+         if (!section.isDefault()) continue;

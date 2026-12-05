@@ -1,0 +1,16 @@
+dtd-pmm-relative-assets.patch
+dtd-emm-relative-effects.patch
+dtd-camera-panel-refresh.patch
+dtd-bone-numeric-input.patch
+dtd-camera-numeric-input.patch
+dtd-language-menu-refresh.patch
+dtd-mme-wide-effect-picker.patch
+dtd-emm-unicode-project-path.patch
+dtd-unicode-project-caption.patch
+dtd-unicode-startup-path.patch
+dtd-vmd-import-status.patch
+dtd-mme-wide-effect-drop.patch
+dtd-main-file-drop-routing.patch
+dtd-dropped-vmd-status.patch
+dtd-startup-file-kind.patch
+dtd-skinning-worker-budget.patch

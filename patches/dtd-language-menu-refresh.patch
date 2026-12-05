@@ -1,0 +1,126 @@
+diff --git a/src/window/enhance_model_io.cpp b/src/window/enhance_model_io.cpp
+--- a/src/window/enhance_model_io.cpp
++++ b/src/window/enhance_model_io.cpp
+@@ -463,45 +463,44 @@
+ void RefreshMenuLanguage(MMDApp* app) { // VA 0x0040B5A0
+     HWND hwnd = app->state.hwnd;
+     HMENU menu = GetMenu(hwnd);
+-    MENUITEMINFOA mii;
+-    std::memset(&mii, 0, sizeof(mii));
+-    mii.cbSize = sizeof(mii);
+-    mii.fMask = 0x40 /*MIIM_STRING*/;
+     const bool english = app->state.englishUI != 0;
+-
++    // The reference labels are CP932, regardless of the host system ACP.
++    // Changing only MIIM_STRING keeps the popup handles, command states,
++    // submenus and accelerators attached to their original menu items.
++    const auto setMenuLabel = [](HMENU parent, UINT pos, const char* text) {
++        wchar_t label[256]{};
++        if (parent == nullptr ||
++            MultiByteToWideChar(932, MB_ERR_INVALID_CHARS, text, -1, label, 256) == 0) {
++            return;
++        }
++        MENUITEMINFOW item{};
++        item.cbSize = sizeof(item);
++        item.fMask = MIIM_STRING;
++        item.dwTypeData = label;
++        SetMenuItemInfoW(parent, pos, TRUE, &item);
++    };
+     for (const MenuBlock& block : kMenus) {
+-        ModifyMenuA(menu, block.topPos, 0x400 /*MF_BYPOSITION*/, 0,
+-                    english ? block.titleEn : block.titleJp);
+-        HMENU sub = GetSubMenu(menu, block.topPos);
++        setMenuLabel(menu, static_cast<UINT>(block.topPos), english ? block.titleEn : block.titleJp);
++        const HMENU sub = GetSubMenu(menu, block.topPos);
+         for (int i = 0; i < block.itemCount; ++i) {
+             const MenuText& item = block.items[i];
+-            mii.dwTypeData = const_cast<char*>(english ? item.en : item.jp);
+-            SetMenuItemInfoA(sub, static_cast<UINT>(item.pos), TRUE, &mii);
+-        }
+-    }
+-
+-    // the full-screen item becomes the 3D-Vision variant when the renderer
+-    // has NVAPI stereo enabled
++            setMenuLabel(sub, static_cast<UINT>(item.pos), english ? item.en : item.jp);
++        }
++    }
++
+     D3DRenderer* renderer = app->Renderer();
+     if (renderer != nullptr && renderer->stereoEnabled != 0) {
+-        HMENU sub = GetSubMenu(menu, 2);
+-        mii.dwTypeData =
+-            const_cast<char*>(english ? "NDIVIA 3D Vision(Alt+Enter)"
+-                                      : "\x4e\x56\x49\x44\x49\x41\x20\x33\x44\x20\x56\x69"
+-                                        "\x73\x69\x6f\x6e\x95\x5c\x8e\xa6\x28\x41\x6c\x74"
+-                                        "\x2b\x45\x6e\x74\x65\x72\x29");
+-        SetMenuItemInfoA(sub, 0x1C, TRUE, &mii);
+-    }
+-
+-    // the "enhance model" submenu hangs below help item 2
+-    {
+-        HMENU sub = GetSubMenu(GetSubMenu(menu, 7), 2);
+-        for (const MenuText& item : kEnhanceMenu) {
+-            mii.dwTypeData = const_cast<char*>(english ? item.en : item.jp);
+-            SetMenuItemInfoA(sub, static_cast<UINT>(item.pos), TRUE, &mii);
+-        }
+-    }
+-
++        setMenuLabel(GetSubMenu(menu, 2), 0x1C,
++                     english ? "NDIVIA 3D Vision(Alt+Enter)"
++                             : "\x4e\x56\x49\x44\x49\x41\x20\x33\x44\x20\x56\x69"
++                               "\x73\x69\x6f\x6e\x95\x5c\x8e\xa6\x28\x41\x6c\x74"
++                               "\x2b\x45\x6e\x74\x65\x72\x29");
++    }
++
++    const HMENU enhanceMenu = GetSubMenu(GetSubMenu(menu, 7), 2);
++    for (const MenuText& item : kEnhanceMenu) {
++        setMenuLabel(enhanceMenu, static_cast<UINT>(item.pos), english ? item.en : item.jp);
++    }
+     DrawMenuBar(hwnd);
+ }
+ // VA 0x0042AE20 - path copy: real port moved to src/media/media_load.cpp.
+diff --git a/src/window/localize_ui.cpp b/src/window/localize_ui.cpp
+--- a/src/window/localize_ui.cpp
++++ b/src/window/localize_ui.cpp
+@@ -153,13 +153,16 @@
+     const bool english = s.EnglishUI() != 0;     // 658252
+     const bool cameraMode = s.CameraMode() != 0; // 760
+ 
++    HWND viewport = s.state.floatingWindow;
++    if (viewport == nullptr) viewport = static_cast<HWND>(s.Hwnd());
++    const HWND modeToggle = GetDlgItem(viewport, panel::kModelEditToggle);
+     HWND interpolationChannelCombo = Dlg(app, panel::kInterpCurveCombo);
+     SendMessageA(interpolationChannelCombo, CB_RESETCONTENT, 0, 0);
+ 
+     if (english) {
+         for (const TextEntry& t : kEnTexts)
+             SetWindowTextA(Dlg(app, t.id), t.en);
+-        SetWindowTextA(Dlg(app, panel::kModelEditToggle), cameraMode ? "To model" : "camera");
++        SetWindowTextA(modeToggle, cameraMode ? "To model" : "To camera");
+         SendMessageA(interpolationChannelCombo, CB_ADDSTRING, 0, (LPARAM) "x axis move");
+         SendMessageA(interpolationChannelCombo, CB_ADDSTRING, 0, (LPARAM) "y axis move");
+         SendMessageA(interpolationChannelCombo, CB_ADDSTRING, 0, (LPARAM) "z axis move");
+@@ -172,7 +175,8 @@
+     } else {
+         for (const TextEntry& t : kEnTexts)
+             SetWindowTextW(Dlg(app, t.id), JpControlText(t.id));
+-        SetWindowTextW(Dlg(app, panel::kModelEditToggle), JpControlText(panel::kModelEditToggle));
++        SetWindowTextW(modeToggle, cameraMode ? L"\x30e2\x30c7\x30eb\x7de8"
++                                             : L"\x30ab\x30e1\x30e9\x7de8");
+         // JP combo strings verified byte-exact against the push sequence
+         // 0x442909..0x442991 of the original: X translation(0x52D3D4) Y translation(0x52D3CC)
+         // Z translation(0x52D3C4) rotation(0x52D470, full-width space) [distance(0x52D3BC)
+@@ -215,9 +219,10 @@
+ 
+     if (cameraMode) {
+         HWND combo434 = Dlg(app, panel::kRegisterScopeCombo);
+-        SendMessageA(combo434, CB_DELETESTRING, 0, 0);
+-        SendMessageA(combo434, CB_DELETESTRING, 0, 0);
+-        SendMessageA(combo434, CB_DELETESTRING, 0, 0);
++        // Replace all four fixed camera scopes; following accessory rows stay intact.
++        for (int i = 0; i < 4; ++i) {
++            SendMessageA(combo434, CB_DELETESTRING, 0, 0);
++        }
+         if (english) {
+             SendMessageA(combo434, CB_INSERTSTRING, 0, (LPARAM) "gravity");
+             SendMessageA(combo434, CB_INSERTSTRING, 0, (LPARAM) "s shadow");

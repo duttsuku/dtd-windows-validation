@@ -1,0 +1,112 @@
+#pragma code_page(65001)
+// UI authored for DTD. The existing host command/control IDs are an interface.
+LANGUAGE 0x11, 1
+50101 MENU
+BEGIN
+    MENUITEM "材質にエフェクトを割り当てる…", 40005
+    MENUITEM SEPARATOR
+    MENUITEM "エフェクト描画を有効にする", 40006, CHECKED
+    MENUITEM "変更を自動で読み直す", 40001, CHECKED
+    MENUITEM "割り当てを自動保存する", 40022, CHECKED
+    MENUITEM SEPARATOR
+    MENUITEM "すべてのエフェクトを読み直す", 40004
+    MENUITEM "エフェクトの実行ログ…", 40002
+    MENUITEM SEPARATOR
+    MENUITEM "エフェクト互換について", 40003
+END
+50109 MENU
+BEGIN
+    POPUP "割り当て"
+    BEGIN
+        MENUITEM "設定を開く…", 40009
+        MENUITEM "設定を書き出す…", 40010
+        MENUITEM SEPARATOR
+        MENUITEM "このモデルの設定を開く…", 40016, GRAYED
+        MENUITEM "このモデルの設定を書き出す…", 40017, GRAYED
+        MENUITEM SEPARATOR
+        MENUITEM "ダイアログを閉じる", 40011
+    END
+    POPUP "選択部分"
+    BEGIN
+        MENUITEM "FXファイルを選ぶ…", 40007, GRAYED
+        MENUITEM "FXを外す", 40012, GRAYED
+        MENUITEM "表示を切り替える", 40013, GRAYED
+        MENUITEM "既定に戻す", 40008, GRAYED
+        MENUITEM SEPARATOR
+        MENUITEM "材質を展開する", 40006, GRAYED
+    END
+    POPUP "詳細"
+    BEGIN
+        MENUITEM "シェーダーの内容を調べる", 40014
+        MENUITEM SEPARATOR
+        MENUITEM "デバイス検証を省略", 40028
+    END
+END
+50105 DIALOGEX 0, 0, 352, 208
+STYLE 0x80CC0040
+CAPTION "DTD 効果ログ"
+FONT 9, "Segoe UI"
+BEGIN
+    CONTROL "", 1001, "Edit", 0x50A11844, 10, 9, 332, 169
+    PUSHBUTTON "閉じる", 2, 274, 185, 68, 15
+END
+50108 DIALOGEX 0, 0, 412, 245
+STYLE 0x80CD0040
+CAPTION "DTD 効果の割り当て"
+MENU 50109
+FONT 9, "Segoe UI"
+BEGIN
+    CONTROL "", 1002, "SysTabControl32", 0x50010000, 9, 8, 394, 172
+    LTEXT "現在の描画先", 1004, 20, 31, 364, 14
+    CONTROL "", 1003, "SysListView32", 0x50814009, 17, 50, 378, 122
+    GROUPBOX "選んだ材質", 1006, 9, 187, 200, 45
+    PUSHBUTTON "FXを選ぶ", 1007, 17, 203, 58, 17, 0x08000000
+    PUSHBUTTON "外す", 1008, 79, 203, 51, 17, 0x08000000
+    PUSHBUTTON "表示切替", 1011, 134, 203, 66, 17, 0x08000000
+    DEFPUSHBUTTON "OK", 1, 219, 216, 54, 16
+    PUSHBUTTON "取消", 2, 278, 216, 54, 16
+    PUSHBUTTON "適用", 1005, 337, 216, 65, 16, 0x08000000
+END
+
+LANGUAGE 0x09, 1
+50107 MENU
+BEGIN
+    MENUITEM "Assign effects to materials…", 40005
+    MENUITEM SEPARATOR
+    MENUITEM "Enable effect rendering", 40020, CHECKED
+    MENUITEM "Reload modified effects", 40001, CHECKED
+    MENUITEM "Save assignments automatically", 40022
+    MENUITEM SEPARATOR
+    MENUITEM "Refresh all effects", 40004
+    MENUITEM "View effect log…", 40002
+    MENUITEM SEPARATOR
+    MENUITEM "About effect compatibility", 40003
+END
+50110 MENU
+BEGIN
+    POPUP "Assignments"
+    BEGIN
+        MENUITEM "Open assignments…", 40009
+        MENUITEM "Export assignments…", 40010
+        MENUITEM SEPARATOR
+        MENUITEM "Open for selected model…", 40016, GRAYED
+        MENUITEM "Export for selected model…", 40017, GRAYED
+        MENUITEM SEPARATOR
+        MENUITEM "Close editor", 40011
+    END
+    POPUP "Selection"
+    BEGIN
+        MENUITEM "Choose an FX file…", 40007, GRAYED
+        MENUITEM "Clear assigned FX", 40012, GRAYED
+        MENUITEM "Switch visibility", 40013, GRAYED
+        MENUITEM "Restore default assignment", 40008, GRAYED
+        MENUITEM SEPARATOR
+        MENUITEM "Expand materials", 40006, GRAYED
+    END
+    POPUP "Advanced"
+    BEGIN
+        MENUITEM "Inspect compiled effect", 40014
+        MENUITEM SEPARATOR
+        MENUITEM "Bypass device validation", 40028
+    END
+END

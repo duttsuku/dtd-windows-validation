@@ -1,0 +1,117 @@
+diff --git a/src/window/command_view_menu.cpp b/src/window/command_view_menu.cpp
+index 4d15139..03d7829 100644
+--- a/src/window/command_view_menu.cpp
++++ b/src/window/command_view_menu.cpp
+@@ -585,7 +585,7 @@ INT_PTR CALLBACK PhysicsOnOffFrameDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
+ // (set by the case-300 camera path: posx/y/z, -cam2.., cam3.., cam4..,
+ // -camangle) are written as "%7.3f" into edits 637..642 + 644 via
+ // EM_REPLACESEL; focus 637 + select all.
+-// WM_COMMAND: id 1 -> read all seven edits back into the temps (atof),
++// WM_COMMAND: id 1 -> validate all seven edits and update changed temps,
+ // EndDialog(1); id 2 -> EndDialog(2).  The caller converts back to radians.
+ // Reference: MikuMikuDance.exe sub_40FBC0.
+ // ===========================================================================
+@@ -596,9 +596,9 @@ INT_PTR CALLBACK CameraNumericInputDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
+     if (msg == WM_INITDIALOG) {
+         MakeDialogTopmostIfRequested(app, hDlg);
+         static const std::size_t kEditIds[7] = {637, 638, 639, 640, 641, 642, 644};
+-        char buf[20];
++        char buf[64];
+         for (int i = 0; i < 7; ++i) {
+-            sprintf_s(buf, 0x14, "%7.3f", static_cast<double>(app->RotationDialogTemp(i)));
++            sprintf_s(buf, sizeof(buf), "%7.3f", static_cast<double>(app->RotationDialogTemp(i)));
+             PrefillEdit(hDlg, static_cast<int>(kEditIds[i]), buf);
+         }
+         SelectAllEdit(hDlg, panel::kNumInputPosXEdit);
+@@ -608,9 +608,28 @@ INT_PTR CALLBACK CameraNumericInputDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
+         const WORD id = LOWORD(wParam);
+         if (id == IDOK) {
+             static const std::size_t kEditIds[7] = {637, 638, 639, 640, 641, 642, 644};
++            float edits[7];
+             for (int i = 0; i < 7; ++i) {
+-                app->RotationDialogTemp(i) = ReadFloatFromEdit(hDlg, static_cast<int>(kEditIds[i]));
++                const HWND edit = GetDlgItem(hDlg, static_cast<int>(kEditIds[i]));
++                char text[64]{};
++                const int length = GetWindowTextA(edit, text, static_cast<int>(sizeof(text)));
++                char* end = nullptr;
++                const float value = std::strtof(text, &end);
++                if (length == 0 || length == sizeof(text) - 1 || end == text ||
++                    end[std::strspn(end, " \t\r\n")] != '\0' || !std::isfinite(value)) {
++                    MessageBeep(MB_ICONWARNING);
++                    SelectAllEdit(hDlg, static_cast<int>(kEditIds[i]));
++                    return TRUE;
++                }
++                // The displayed value is rounded. Preserve the original float
++                // when the user accepts that value, including untouched fields.
++                const float original = app->RotationDialogTemp(i);
++                char displayed[64];
++                sprintf_s(displayed, sizeof(displayed), "%7.3f", static_cast<double>(original));
++                edits[i] = value == std::strtof(displayed, nullptr) ? original : value;
+             }
++            for (int i = 0; i < 7; ++i)
++                app->RotationDialogTemp(i) = edits[i];
+             EndDialog(hDlg, IDOK);
+         } else if (id == IDCANCEL) {
+             EndDialog(hDlg, IDCANCEL);
+@@ -1647,31 +1666,43 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
+     case MDS_CMD_NUMERIC_INPUT: {
+         const double kD1 = kPiTruncatedDouble; // pi (truncated)
+         const double kD2 = kDegreesScale;      // 180.0
+-        const double kD3 = kPiWidenedFloat;    // (double)(float)pi
+         app->state.enterKeyState = 1;
+         if (app->CameraMode() != 0) {
+-            // ---- camera path (0x48A2D9..0x48A407) -----------------------
+-            const float t0 = app->CameraPositionX();
+-            const float t1 = app->CameraPositionY();
+-            const float t2 = app->CameraPositionZ();
+-            const float t3 =
+-                static_cast<float>(-static_cast<double>(app->CameraPitch()) * kD2 / kD1);
+-            const float t4 = static_cast<float>(static_cast<double>(app->CameraYaw()) * kD2 / kD1);
+-            const float t5 = static_cast<float>(static_cast<double>(app->CameraRoll()) * kD2 / kD1);
+-            const float t6 = static_cast<float>(-static_cast<double>(app->CameraDistance()));
++            // Match the camera angle readout: pitch is negated, yaw and roll
++            // are positive radians-to-degrees; distance has the opposite sign.
++            float* const camera[7] = {
++                &app->CameraPositionX(), &app->CameraPositionY(), &app->CameraPositionZ(),
++                &app->CameraPitch(), &app->CameraYaw(), &app->CameraRoll(), &app->CameraDistance()
++            };
++            const double toStorage[7] = {1.0, 1.0, 1.0, -kD1 / kD2, kD1 / kD2, kD1 / kD2, -1.0};
++            float prior[7];
++            for (int i = 0; i < 7; ++i) {
++                prior[i] = static_cast<float>(*camera[i] / toStorage[i]);
++                if (!std::isfinite(prior[i]))
++                    return;
++                app->RotationDialogTemp(i) = prior[i];
++            }
+             if (DialogBoxParamA(hInst,
+                                 MAKEINTRESOURCEA(english ? MDS_DLG_CAMERA_NUMERIC_INPUT_EN
+                                                          : MDS_DLG_CAMERA_NUMERIC_INPUT_JP),
+-                                hwnd, CameraNumericInputDlgProc, 0) == IDCANCEL) {
++                                hwnd, CameraNumericInputDlgProc, 0) != IDOK) {
+                 return;
+             }
+-            app->CameraPositionX() = t0;
+-            app->CameraPositionY() = t1;
+-            app->CameraPositionZ() = t2;
+-            app->CameraPitch() = static_cast<float>(-static_cast<double>(t3) * kD3 / kD2);
+-            app->CameraYaw() = static_cast<float>(static_cast<double>(t4) * kD3 / kD2);
+-            app->CameraRoll() = static_cast<float>(kD2 / (kD3 * static_cast<double>(t5)));
+-            app->CameraDistance() = static_cast<float>(-static_cast<double>(t6));
++            float next[7];
++            bool changed = false;
++            for (int i = 0; i < 7; ++i) {
++                const float value = app->RotationDialogTemp(i);
++                if (!std::isfinite(value))
++                    return;
++                next[i] = value == prior[i] ? *camera[i] : static_cast<float>(value * toStorage[i]);
++                if (!std::isfinite(next[i]))
++                    return;
++                changed |= next[i] != *camera[i];
++            }
++            if (!changed)
++                return;
++            for (int i = 0; i < 7; ++i)
++                *camera[i] = next[i];
+             app->SceneModified() = 1;
+             PostViewRefresh(app); // 0x40D130
+             return;

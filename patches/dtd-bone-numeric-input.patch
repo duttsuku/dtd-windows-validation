@@ -1,0 +1,141 @@
+--- a/src/window/command_view_menu.cpp
++++ b/src/window/command_view_menu.cpp
+@@ -1648,9 +1648,6 @@
+         const double kD1 = kPiTruncatedDouble; // pi (truncated)
+         const double kD2 = kDegreesScale;      // 180.0
+         const double kD3 = kPiWidenedFloat;    // (double)(float)pi
+-        const float kPi = kPiFloat;            // +pi float
+-        const float kNegPi = kNegativePiFloat;
+-        const float kThr = kAngleEpsilon;
+         app->state.enterKeyState = 1;
+         if (app->CameraMode() != 0) {
+             // ---- camera path (0x48A2D9..0x48A407) -----------------------
+@@ -1679,73 +1676,70 @@
+             PostViewRefresh(app); // 0x40D130
+             return;
+         }
+-        // ---- bone path (0x48A40C..0x48A85D) -----------------------------
++        // Bone numeric input: the modal dialog reads and writes RotationDialogTemp.
++        // Keep the existing edit/undo/registration flow and use the same displayed
++        // XYZ angle signs as the normal bone readout.
+         mdl::ModelRecord* model = ActiveModel(app);
+-        const std::int32_t curBone = model->selectedBone;
+-        if (curBone == -1) {
++        if (!model || model->selectedBone < 0)
+             return;
+-        }
+-        mikudancestudio::mdl::BoneRecord* bone = model->boneTable + curBone;
+-        const float t0 = bone->trans[0];
+-        const float t1 = bone->trans[1];
+-        const float t2 = bone->trans[2];
+-        // rotation matrix from the bone's stored quaternion (0x14C)
++        const std::int32_t curBone = model->selectedBone;
++        auto* bone = model->boneTable + curBone;
+         d3dx::D3DXMATRIXF m{};
+         d3dx::Get().matrixRotationQuaternion(&m, reinterpret_cast<const float*>(bone->rotQuat));
+-        // euler extraction: t5 = atan2(m10, m01), t3 = asin(-m20),
+-        // t4 = atan2(m21, m13) - helper results are float-rounded
+-        float t5 = static_cast<float>(AngleAtan2(m.m[1][0], m.m[0][1]));
+-        float t3 = static_cast<float>(AngleAsin(-m.m[2][0]));
+-        float t4 = static_cast<float>(AngleAtan2(m.m[2][1], m.m[1][3]));
+-        // quadrant fixes (0x48A531..0x48A5BB): when
+-        // fabs(cos(t3)) < flt_52B740, add -pi/+pi to t5 and t4 depending
+-        // on the sign of m01 / m13 (m13 == 0 -> +pi, as in the original's
+-        // 0.0-vs-m13 compare)
+-        const double r1 = AngleFabs(static_cast<float>(AngleCos(t3)));
+-        if (r1 < static_cast<double>(kThr)) {
+-            t5 = static_cast<float>(static_cast<double>(t5) + (!(m.m[0][1] > 0.0f) ? kNegPi : kPi));
+-            t4 = static_cast<float>(static_cast<double>(t4) + (!(m.m[1][3] > 0.0f) ? kNegPi : kPi));
+-        }
+-        // clamp to zero (0x48A5BF..0x48A632)
+-        if (static_cast<float>(AngleFabs(t3)) < kThr) {
+-            t3 = 0.0f;
+-        }
+-        if (static_cast<float>(AngleFabs(t4)) < kThr) {
+-            t4 = 0.0f;
+-        }
+-        if (static_cast<float>(AngleFabs(t5)) < kThr) {
+-            t5 = 0.0f;
+-        }
+-        // degrees for the dialog (0x48A634..0x48A677)
+-        t3 = static_cast<float>(static_cast<double>(t3) * kD2 / kD1);
+-        t4 = static_cast<float>(-static_cast<double>(t4) * kD2 / kD1);
+-        t5 = static_cast<float>(-kD1 * kD2 / static_cast<double>(t5));
++        const double sx = std::fmax(-1.0, std::fmin(1.0, -static_cast<double>(m.m[2][1])));
++        const double rx = std::asin(sx);
++        const bool singular = std::abs(std::cos(rx)) < 1e-6;
++        const double ry = singular ? 0.0 : std::atan2(m.m[2][0], m.m[2][2]);
++        const double rz = singular ? std::atan2(-m.m[1][0], m.m[0][0])
++                                   : std::atan2(m.m[0][1], m.m[1][1]);
++        const float prior[6] = {
++            bone->trans[0], bone->trans[1], bone->trans[2],
++            static_cast<float>(rx * kD2 / kD1),
++            static_cast<float>(-ry * kD2 / kD1),
++            static_cast<float>(-rz * kD2 / kD1)
++        };
++        for (int i = 0; i < 6; ++i)
++            app->RotationDialogTemp(i) = prior[i];
+         if (DialogBoxParamA(hInst,
+-                            MAKEINTRESOURCEA(english ? MDS_DLG_BONE_NUMERIC_INPUT_EN
+-                                                     : MDS_DLG_BONE_NUMERIC_INPUT_JP),
+-                            hwnd, BoneNumericInputDlgProc, 0) == IDCANCEL) {
++                           MAKEINTRESOURCEA(english ? MDS_DLG_BONE_NUMERIC_INPUT_EN
++                                                    : MDS_DLG_BONE_NUMERIC_INPUT_JP),
++                           hwnd, BoneNumericInputDlgProc, 0) != IDOK)
++            return;
++        float edits[6];
++        bool changed[6];
++        bool changedPosition = false, changedRotation = false;
++        for (int i = 0; i < 6; ++i) {
++            edits[i] = app->RotationDialogTemp(i);
++            if (!std::isfinite(edits[i]))
++                return;
++            // Prefill rounds to three decimals. Do not edit an untouched field.
++            changed[i] = std::abs(static_cast<double>(edits[i]) - prior[i]) > 0.00051;
++            if (i < 3) changedPosition |= changed[i];
++            else changedRotation |= changed[i];
++        }
++        if (!changedPosition && !changedRotation)
++            return;
++        if (ActiveModel(app) != model || model->selectedBone != curBone)
++            return;
++        PushBoneEditUndo(app);
++        for (int i = 0; i < 3; ++i)
++            if (changed[i]) bone->trans[i] = edits[i];
++        if (!changedRotation) {
++            // A position-only edit must not round-trip and perturb the quaternion.
++            model->bonePhysicsState[curBone] = 1;
++            app->SceneModified() = 1;
++            PostViewRefresh(app);
+             return;
+         }
+-        PushBoneEditUndo(app); // 0x42D6E0 (bone-edit keyframe register)
+-        // write back position and angles
+-        model = ActiveModel(app);
+-        bone = model->boneTable + curBone;
+-        bone->trans[0] = t0;
+-        bone->trans[1] = t1;
+-        bone->trans[2] = t2;
+-        t3 = static_cast<float>(static_cast<double>(t3) * kD1 / kD2);
+-        t4 = static_cast<float>(-static_cast<double>(t4) * kD1 / kD2);
+-        t5 = static_cast<float>(-kD2 / (static_cast<double>(t5) * kD1));
+-        // combined rotation matrix: Rz(t5) * Rx(t3) * Ry(t4) (0x48A746..)
+-        d3dx::D3DXMATRIXF tmp{};
+-        d3dx::D3DXMATRIXF rot{};
+-        d3dx::Get().rotZ(&rot, t5);
+-        d3dx::Get().rotX(&tmp, t3);
++        const float newRx = changed[3] ? static_cast<float>(edits[3] * kD1 / kD2) : static_cast<float>(rx);
++        const float newRy = changed[4] ? static_cast<float>(-edits[4] * kD1 / kD2) : static_cast<float>(ry);
++        const float newRz = changed[5] ? static_cast<float>(-edits[5] * kD1 / kD2) : static_cast<float>(rz);
++        d3dx::D3DXMATRIXF tmp{}, rot{};
++        d3dx::Get().rotZ(&rot, newRz);
++        d3dx::Get().rotX(&tmp, newRx);
+         d3dx::Get().multiply(&rot, &rot, &tmp);
+-        d3dx::Get().rotY(&tmp, t4);
++        d3dx::Get().rotY(&tmp, newRy);
+         d3dx::Get().multiply(&rot, &rot, &tmp);
+-        // shared tail (0x48A805): quaternion writeback + frameFlag +
+-        // dirty + PostViewRefresh
+         BoneRotationWriteback(app, rot);
+         return;
+     }

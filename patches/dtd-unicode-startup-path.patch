@@ -1,0 +1,63 @@
+diff --git a/src/main/winmain.cpp b/src/main/winmain.cpp
+--- a/src/main/winmain.cpp
++++ b/src/main/winmain.cpp
+@@ -4,9 +4,7 @@
+ // Full 1:1 port.  Flow (verified against decompilation + disassembly):
+ //   1. operator new(0xA4530) -> ctor (0x42AE60) -> Block (0x54593C)
+ //      -> memset 0 -> InitDefaults (0x40A730)
+-//   2. command line -> ConvertAnsiToWide (0x407A70) into wchar_t[256]
+-//      @ this+0xA0900;  empty command line -> swprintf_s(buf, 0x100, L"%s%s")
+-//      with ZERO varargs (faithful to the original call site).
++//   2. UTF-16 startup arguments -> fixed path slot; empty when no document is passed.
+ //   3. InitMainWindowAndD3D (0x47A5B0);  failure -> return 0.
+ //   4. FPS-capped PeekMessage loop; idle branch computes the frame delta
+ //      from timeGetTime() and calls the frame driver (0x46B090).
+@@ -27,7 +25,20 @@
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mme_host_api.h"
+ 
+-int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd) {
++// GetCommandLineW includes argv[0], unlike the ANSI WinMain argument.
++static const wchar_t* StartupArguments(const wchar_t* line)
++{
++    bool inQuotes = false;
++    while (*line) {
++        if (*line == L'"') inQuotes = !inQuotes;
++        else if (!inQuotes && (*line == L' ' || *line == L'\t')) break;
++        ++line;
++    }
++    while (*line == L' ' || *line == L'\t') ++line;
++    return line;
++}
++
++int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR, int nShowCmd) {
+     using namespace mikudancestudio;
+ 
+     (void)hPrevInstance;
+@@ -46,19 +57,13 @@
+     app->state = MMDAppState{}; // original: memset(p, 0, 0xA4530)
+     app->InitDefaults();        // 0x40A730
+ 
+-    if (*lpCmdLine != '\0') {
+-        wchar_t converted[256];            // `Source` local in the original (ebp-0x204)
+-        ConvertAnsiToWide(app->Renderer(), // [Block+0xA06C4]
+-                          lpCmdLine, converted, 0x100); // 0x407A70
+-        wcscpy_s(app->EnvFileName(), 0x100, converted);
+-    } else {
+-        // Original pushes only Format/BufferCount/Buffer - no varargs
+-        // (verified in disassembly at 0x4C44CA..0x4C44DA).  VC9 read two
+-        // garbage stack "pointers" and produced a junk path that the load
+-        // step then failed to open.  Deterministic equivalent: two empty
+-        // strings, so the buffer ends up empty and the load fails the same
+-        // way without relying on undefined behaviour of the modern CRT.
+-        swprintf_s(app->EnvFileName(), 0x100, g_SourceFormat, L"", L"");
++    // The Windows launcher preserves UTF-16 paths even when the system ACP
++    // cannot represent the document name. Keep the existing startup dispatcher
++    // (and its handling of a single quoted/unquoted filename).
++    const wchar_t* startup = StartupArguments(GetCommandLineW());
++    app->EnvFileName()[0] = L'\0';
++    if (std::wcslen(startup) < 0x100) {
++        wcscpy_s(app->EnvFileName(), 0x100, startup);
+     }
+ 
+     if (!InitMainWindowAndD3D(g_Block, hInstance, nShowCmd)) // 0x47A5B0

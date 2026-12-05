@@ -1,0 +1,174 @@
+diff --git a/third_party/mmeffect/src/mmeffect/mme_dlg.cpp b/third_party/mmeffect/src/mmeffect/mme_dlg.cpp
+--- a/third_party/mmeffect/src/mmeffect/mme_dlg.cpp
++++ b/third_party/mmeffect/src/mmeffect/mme_dlg.cpp
+@@ -96,6 +96,7 @@
+ #include <map>
+ #include <set>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ #include "effect_engine.h"
+@@ -1207,6 +1208,44 @@
+ 
+ // --- the Set Effect flow [FUN_180041d10] ------------------------------------
+ 
++enum class MmeDropKind { invalid, effect, mapping };
++
++static MmeDropKind ClassifyMmeDrop(std::wstring_view path)
++{
++    const auto dot = path.find_last_of(L'.');
++    const auto slash = path.find_last_of(L"\\/");
++    if (dot == std::wstring_view::npos || (slash != std::wstring_view::npos && dot <= slash)) {
++        return MmeDropKind::invalid;
++    }
++    const std::wstring_view ext = path.substr(dot);
++    const auto equal = [ext](std::wstring_view value) {
++        if (ext.size() != value.size()) return false;
++        for (size_t i = 0; i < ext.size(); ++i) {
++            const wchar_t c = ext[i];
++            if ((c >= L'A' && c <= L'Z' ? c + (L'a' - L'A') : c) != value[i]) return false;
++        }
++        return true;
++    };
++    if (equal(L".emm")) return MmeDropKind::mapping;
++    if (equal(L".fx") || equal(L".fxm") || equal(L".fxsub")) return MmeDropKind::effect;
++    return MmeDropKind::invalid;
++}
++
++static bool DlgEncodeEffectPath(const wchar_t* chosen, std::string& path)
++{
++    path = MmeWideToAnsi(chosen);
++    if (path.empty() || MmeAnsiToWide(path.c_str()) != chosen) {
++        const wchar_t* message = MmeIsEnglishUiMode()
++            ? L"The selected effect path cannot be represented in the current Windows code page."
++              L"\nThe effect was not changed. Choose a file and folder name supported on this PC."
++            : L"\u30a8\u30d5\u30a7\u30af\u30c8\u306e\u30d1\u30b9\u306b\u3001\u3053\u306ePC\u3067\u6271\u3048\u306a\u3044\u6587\u5b57\u304c\u3042\u308a\u307e\u3059\u3002"
++              L"\n\u5272\u308a\u5f53\u3066\u306f\u5909\u66f4\u3057\u3066\u3044\u307e\u305b\u3093\u3002";
++        MessageBoxW(g_dlgWindow, message, L"MMEffect", MB_OK | MB_ICONWARNING);
++        return false;
++    }
++    return true;
++}
++
+ void DlgSetEffectFlow()
+ {
+     std::vector<SelectedRef> refs;
+@@ -1239,16 +1278,8 @@
+ 
+     // The file chooser is Unicode. Do not let the legacy EMM/engine ACP
+     // layer silently substitute '?' or another spelling for a file name.
+-    const std::string path = MmeWideToAnsi(chosen);
+-    if (path.empty() || MmeAnsiToWide(path.c_str()) != chosen) {
+-        const wchar_t* message = MmeIsEnglishUiMode()
+-            ? L"The selected effect path cannot be represented in the current Windows code page."
+-              L"\nThe effect was not changed. Choose a file and folder name supported on this PC."
+-            : L"\u30a8\u30d5\u30a7\u30af\u30c8\u306e\u30d1\u30b9\u306b\u3001\u3053\u306ePC\u3067\u6271\u3048\u306a\u3044\u6587\u5b57\u304c\u3042\u308a\u307e\u3059\u3002"
+-              L"\n\u5272\u308a\u5f53\u3066\u306f\u5909\u66f4\u3057\u3066\u3044\u307e\u305b\u3093\u3002";
+-        MessageBoxW(g_dlgWindow, message, L"MMEffect", MB_OK | MB_ICONWARNING);
+-        return;
+-    }
++    std::string path;
++    if (!DlgEncodeEffectPath(chosen,path)) return;
+     {
+         char drive[3] = { 0 };
+         char dir[0x100] = { 0 };
+@@ -1998,44 +2029,42 @@
+     }
+     case WM_DROPFILES: {
+         HDROP drop = (HDROP)wParam;
+-        UINT count = DragQueryFileA(drop, 0xFFFFFFFF, nullptr, 0);
++        const UINT count = DragQueryFileW(drop, 0xffffffff, nullptr, 0);
+         if (count != 1) {
+             DragFinish(drop);
+-            MessageBoxA(dlg, "Two or more files cannot be specified.",
+-                        "MikuMikuEffect", MB_ICONERROR);
++            MessageBoxW(dlg, L"Two or more files cannot be specified.",
++                        L"MikuMikuEffect", MB_ICONERROR);
+             return TRUE;
+         }
+-        char path[MAX_PATH];
+-        path[0] = '\0';
+-        DragQueryFileA(drop, 0, path, MAX_PATH);
++        const UINT length = DragQueryFileW(drop, 0, nullptr, 0);
++        if (length == 0 || length >= 32768) {
++            DragFinish(drop);
++            return TRUE;
++        }
++        std::wstring wide(length + 1, L'\0');
++        const UINT copied = DragQueryFileW(drop, 0, wide.data(), length + 1);
+         DragFinish(drop);
+-        size_t len = strlen(path);
+-        const char* ext = (len >= 4) ? path + len - 4 : "";
+-        if (_stricmp(ext, ".emm") == 0) {
+-            MmeEmmLoad(path);
+-            DlgRebuildList();
+-            DlgAfterEdit();
+-        } else if (_stricmp(ext, ".fx") == 0 || _stricmp(ext, ".fxm") == 0 ||
+-                   _stricmp(ext, ".fxsub") == 0) {
+-            // [FUN_180041d10 with a resolved path] validate, then assign. The
+-            // dropped file's extension must survive the rebuild - stripping it
+-            // produced "dir\name" paths the loader could never open.
+-            char drive[3] = { 0 };
+-            char dir[0x100] = { 0 };
+-            char fname[0x100] = { 0 };
+-            char fext[0x40] = { 0 };
+-            char resolved[0x204];
+-            if (_splitpath_s(path, drive, sizeof(drive), dir, sizeof(dir),
+-                             fname, sizeof(fname), fext, sizeof(fext)) == 0 &&
+-                _makepath_s(resolved, sizeof(resolved), drive, dir, fname,
+-                            fext) == 0) {
+-                DlgAssignEffectFileDirect(resolved);
+-            } else {
+-                DlgAssignEffectFileDirect(path);
+-            }
+-        } else {
+-            MessageBoxA(dlg, "Please specify .fx file or .emm file.",
+-                        "MikuMikuEffect", MB_ICONERROR);
++        if (copied != length) return TRUE;
++        wide.resize(copied);
++
++        switch (ClassifyMmeDrop(wide)) {
++        case MmeDropKind::mapping:
++            if (MmeEmmLoadNative(wide.c_str())) {
++                DlgRebuildList();
++                DlgAfterEdit();
++            }
++            break;
++        case MmeDropKind::effect: {
++            std::string path;
++            if (DlgEncodeEffectPath(wide.c_str(), path)) {
++                DlgAssignEffectFileDirect(path.c_str());
++            }
++            break;
++        }
++        default:
++            MessageBoxW(dlg, L"Please specify .fx file or .emm file.",
++                        L"MikuMikuEffect", MB_ICONERROR);
++            break;
+         }
+         return TRUE;
+     }
+diff --git a/third_party/mmeffect/src/mmeffect/emm_manager.cpp b/third_party/mmeffect/src/mmeffect/emm_manager.cpp
+--- a/third_party/mmeffect/src/mmeffect/emm_manager.cpp
++++ b/third_party/mmeffect/src/mmeffect/emm_manager.cpp
+@@ -1271,7 +1271,7 @@
+     SubsetShowRegistry().erase(model->objectId());
+ }
+ 
+-static bool MmeEmmLoadNative(const wchar_t* nativePath)
++bool MmeEmmLoadNative(const wchar_t* nativePath)
+ {
+     const std::string display = EmmPathLabel(nativePath);
+     const char* path = display.c_str();
+diff --git a/third_party/mmeffect/src/mmeffect/emm_manager.h b/third_party/mmeffect/src/mmeffect/emm_manager.h
+--- a/third_party/mmeffect/src/mmeffect/emm_manager.h
++++ b/third_party/mmeffect/src/mmeffect/emm_manager.h
+@@ -355,6 +355,7 @@
+ // models (matching [Object] rows by type + path identity, two passes; the
+ // two evidenced MessageBox reports are emitted along the way).
+ bool MmeEmmLoad(const char* path);
++bool MmeEmmLoadNative(const wchar_t* path);
+ 
+ // [FUN_1800315F0] save the live assignments to an .emm file (absolute
+ // object/effect paths, "none" sentinels, "key = value" rows).

@@ -1,0 +1,26 @@
+diff --git a/src/window/ui_dropfiles.cpp b/src/window/ui_dropfiles.cpp
+--- a/src/window/ui_dropfiles.cpp
++++ b/src/window/ui_dropfiles.cpp
+@@ -25,8 +25,8 @@
+ //       model!"/"open pose data" or JP 0x52E49C/0x52E4CC; else menu ->
+ //       DirPose (0xA2CB0, 0x3E8) + LoadVpdFile (0x418A10).  No dirty set.
+ //   .vmd (.vmd/.VMD/.Vmd)  motion:
+-//       menu -> DirMotion (0xA24E0, 0x3E8); LoadVmdFile (0x434B60);
+-//       dirty = 1.
++//       menu -> DirMotion (0xA24E0, 0x3E8); LoadVmdMotion (0x434B60);
++//       set dirty on use or partial use, not on explicit unchanged rejection.
+ //   .x / .vac:
+ //       menu -> DirAccs (0xA1D10, 0x3E8); LoadAccessoryFile (0x460B30,
+ //       shared original LABEL_31).  No dirty set.
+@@ -216,8 +216,9 @@
+             if (DirMenuChecked(app)) {
+                 wcscpy_s(app->DirMotion(), 0x3E8, DirOf(app, szFile)); // 0xA24E0
+             }
+-            LoadVmdFile(szFile); // 0x434B60
+-            app->SceneModified() = 1;
++            bool mayHaveModified;
++            LoadVmdMotion(app, szFile, mayHaveModified); // 0x434B60
++            if (mayHaveModified) app->SceneModified() = 1;
+             continue;
+         }
+ 

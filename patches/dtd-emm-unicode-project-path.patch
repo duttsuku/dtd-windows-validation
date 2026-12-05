@@ -1,0 +1,249 @@
+diff --git a/third_party/mmeffect/src/mmeffect/emm_manager.cpp b/third_party/mmeffect/src/mmeffect/emm_manager.cpp
+--- a/third_party/mmeffect/src/mmeffect/emm_manager.cpp
++++ b/third_party/mmeffect/src/mmeffect/emm_manager.cpp
+@@ -781,20 +781,38 @@
+ // EmmFile
+ // ---------------------------------------------------------------------------
+ 
++namespace {
++std::string EmmPathLabel(const wchar_t* path)
++{
++    const std::string narrow = MmeWideToAnsi(path);
++    return path != nullptr && MmeAnsiToWide(narrow.c_str()) == path
++        ? narrow : std::string("(Unicode EMM path)");
++}
++}
++
+ bool EmmFile::Load(const char* path)
+ {
++    if (path == nullptr) return LoadNative(nullptr);
++    const std::wstring native = MmeAnsiToWide(path);
++    return LoadNative(native.c_str());
++}
++
++bool EmmFile::LoadNative(const wchar_t* nativePath)
++{
++    const std::string display = EmmPathLabel(nativePath);
++    const char* path = display.c_str();
+     version_ = 0;
+     path_.clear();
+     objectRecords_.clear();
+     effectSections_.clear();
+ 
+-    if (path == nullptr) {
++    if (nativePath == nullptr || nativePath[0] == L'\0') {
+         return false;
+     }
+     path_ = path;
+ 
+     FILE* file = nullptr;
+-    if (fopen_s(&file, path, "rt") != 0 || file == nullptr) {
++    if (_wfopen_s(&file, nativePath, L"rt") != 0 || file == nullptr) {
+         MmeLogWrite((std::string(kErrOpen) + path).c_str(), 1);
+         return false;
+     }
+@@ -915,11 +933,20 @@
+ 
+ bool EmmFile::Save(const char* path) const
+ {
+-    if (path == nullptr || path[0] == '\0') {
+-        return false;
+-    }
++    if (path == nullptr) return false;
++    const std::wstring native = MmeAnsiToWide(path);
++    return SaveNative(native.c_str());
++}
++
++bool EmmFile::SaveNative(const wchar_t* nativePath) const
++{
++    if (nativePath == nullptr || nativePath[0] == L'\0') {
++        return false;
++    }
++    const std::string display = EmmPathLabel(nativePath);
++    const char* path = display.c_str();
+     FILE* file = nullptr;
+-    if (fopen_s(&file, path, "wt") != 0 || file == nullptr) {
++    if (_wfopen_s(&file, nativePath, L"wt") != 0 || file == nullptr) {
+         MmeLogWrite((std::string(kErrOpen) + path).c_str(), 1);
+         return false;
+     }
+@@ -1244,10 +1271,12 @@
+     SubsetShowRegistry().erase(model->objectId());
+ }
+ 
+-bool MmeEmmLoad(const char* path)
+-{
++static bool MmeEmmLoadNative(const wchar_t* nativePath)
++{
++    const std::string display = EmmPathLabel(nativePath);
++    const char* path = display.c_str();
+     EmmFile emm;
+-    if (!emm.Load(path)) {
++    if (!emm.LoadNative(nativePath)) {
+         return false;
+     }
+ 
+@@ -1256,8 +1285,10 @@
+     {
+         char drive[3] = { 0 };
+         char dir[0x100] = { 0 };
+-        const std::string fullPath = AbsPathCopy(path);
+-        if (_splitpath_s(fullPath.c_str(), drive, sizeof(drive), dir, sizeof(dir),
++        const bool representable = nativePath != nullptr && MmeAnsiToWide(path) == nativePath;
++        const std::string fullPath = representable ? AbsPathCopy(path) : std::string();
++        if (!fullPath.empty() &&
++            _splitpath_s(fullPath.c_str(), drive, sizeof(drive), dir, sizeof(dir),
+                          nullptr, 0, nullptr, 0) == 0) {
+             char out[_MAX_PATH];
+             if (_makepath_s(out, sizeof(out), drive, dir, nullptr, nullptr) == 0) {
+@@ -1493,7 +1524,14 @@
+     return true;
+ }
+ 
+-bool MmeEmmSave(const char* path)
++bool MmeEmmLoad(const char* path)
++{
++    if (path == nullptr) return false;
++    const std::wstring native = MmeAnsiToWide(path);
++    return MmeEmmLoadNative(native.c_str());
++}
++
++static bool MmeEmmSaveNative(const wchar_t* nativePath)
+ {
+     // [FUN_1800315F0] serialize the live state: every host object in the
+     // enumeration, absolute paths, "none" sentinels. FUN_1800315F0 copies
+@@ -1577,7 +1615,14 @@
+     emm.SetDefaultEffect(def.empty() ? kNone : AbsPathCopy(def));
+     emm.SetDefaultEntries(entries);
+     emm.SetOwnerSections(CollectOwnerSections(rows));
+-    return emm.Save(path);
++    return emm.SaveNative(nativePath);
++}
++
++bool MmeEmmSave(const char* path)
++{
++    if (path == nullptr) return false;
++    const std::wstring native = MmeAnsiToWide(path);
++    return MmeEmmSaveNative(native.c_str());
+ }
+ 
+ bool MmeEmdLoad(const char* path, const std::vector<ModelData*>& targets)
+@@ -1973,48 +2018,34 @@
+     return std::string();
+ }
+ 
++static std::wstring NativeEmmPath(const wchar_t* pmmPath)
++{
++    if (pmmPath == nullptr || pmmPath[0] == L'\0' || wcscmp(pmmPath, L"(invalid)") == 0) {
++        return std::wstring();
++    }
++    std::wstring path(pmmPath);
++    const auto sep = path.find_last_of(L"\\/");
++    const auto dot = path.find_last_of(L'.');
++    if (dot != std::wstring::npos && (sep == std::wstring::npos || dot > sep)) {
++        path.erase(dot);
++    }
++    path += L".emm";
++    return path;
++}
++
+ void MmeAutoSaveEmmForPmm(const wchar_t* pmmPath)
+ {
+-    // [0x180057290] FUN_180057290: gate on g_emmAutoSave (DAT_1800d72e0),
+-    // narrow-convert the PMM path (FUN_180063340 = CP 0), skip "(invalid)",
+-    // build "<dir>\<name>.emm", then hand the path to FUN_1800431E0.
+-    if (g_emmAutoSave == 0 || pmmPath == nullptr) {
+-        return;
+-    }
+-    std::string pmmAnsi = MmeWideToAnsi(pmmPath);
+-    if (pmmAnsi == "(invalid)") {
+-        return;   // the "(invalid)" marker: nothing to save [big-C 70427-70435]
+-    }
+-    std::string emmPath;
+-    if (!MmeBuildEmmPathForPmm(pmmAnsi.c_str(), &emmPath)) {
+-        return;
+-    }
+-    // [FUN_1800431E0 at 0x180043307-0x1800433ea] Save directly and silently without a dialog (behaviorally
+-    // identical, no divergence): FUN_180057290 passes the prebuilt .emm path as the second argument
+-    // (0x1800573ed: mov r8, rbx / Buffer); when a2 != NULL, FUN_1800431E0
+-    // directly calls strcpy_s then FUN_1800315F0 to serialize. The GetSaveFileNameA branch
+-    // (a2 == NULL) belongs only to menu command 40010 (sub_180044080 at 0x1800451b9:
+-    // xor edx, edx). Canceling the dialog (return 0) skips saving on the menu path and has no bearing on automatic
+-    // saving.
+-    MmeEmmSave(emmPath.c_str());
+-}
+-
+-void MmeAutoLoadEmmForPmm(const char* pmmAnsi)
+-{
+-    // [0x1800570D0] FUN_1800570D0: splitpath/makepath "<dir>\<name>.emm";
+-    // when it exists: log "AutoLoading: <emm>\n\n" and load via FUN_180042F60.
+-    if (pmmAnsi == nullptr) {
+-        return;
+-    }
+-    std::string emmPath;
+-    if (!MmeBuildEmmPathForPmm(pmmAnsi, &emmPath)) {
+-        return;
+-    }
+-    if (_access_s(emmPath.c_str(), 4) != 0) {
+-        return;
+-    }
+-    MmeLogWrite(("AutoLoading: " + emmPath + "\n\n").c_str(), 0);
+-    MmeEmmLoad(emmPath.c_str());
++    if (g_emmAutoSave == 0) return;
++    const std::wstring path = NativeEmmPath(pmmPath);
++    if (!path.empty()) MmeEmmSaveNative(path.c_str());
++}
++
++void MmeAutoLoadEmmForPmm(const wchar_t* pmmPath)
++{
++    const std::wstring path = NativeEmmPath(pmmPath);
++    if (path.empty() || _waccess_s(path.c_str(), 4) != 0) return;
++    MmeLogWrite(("AutoLoading: " + EmmPathLabel(path.c_str()) + "\n\n").c_str(), 0);
++    MmeEmmLoadNative(path.c_str());
+ }
+ 
+ bool MmeBuildEmmPathForPmm(const char* pmmAnsi, std::string* out)
+diff --git a/third_party/mmeffect/src/mmeffect/emm_manager.h b/third_party/mmeffect/src/mmeffect/emm_manager.h
+--- a/third_party/mmeffect/src/mmeffect/emm_manager.h
++++ b/third_party/mmeffect/src/mmeffect/emm_manager.h
+@@ -295,11 +295,13 @@
+     // false when the file could not be used; the evidenced error strings
+     // are logged along the way.
+     bool Load(const char* path);
++    bool LoadNative(const wchar_t* path);
+ 
+     // Serialize (FUN_18004C160 row generation + FUN_1800490A0 "%s = %s\n"
+     // writer): [Info]/[Object]/[Effect] with a blank line after each
+     // section, "wt" text mode.
+     bool Save(const char* path) const;
++    bool SaveNative(const wchar_t* path) const;
+ 
+     int version() const { return version_; }
+     const std::vector<EmmObjectRecord>& objectRecords() const {
+@@ -470,7 +472,7 @@
+ // [FUN_1800570D0] PMM-load hook (the LoadedPMMFile seam, called from the pass
+ // planner): when "<dir>\<name>.emm" exists, log "AutoLoading: <emm>\n\n" and
+ // load it.
+-void MmeAutoLoadEmmForPmm(const char* pmmAnsi);
++void MmeAutoLoadEmmForPmm(const wchar_t* pmmPath);
+ 
+ // [FUN_180057290 helper] build "<dir>\<name>.emm" from a PMM path; returns
+ // false when the PMM path is "(invalid)" or the path cannot be split.
+diff --git a/third_party/mmeffect/src/mmeffect/pass_planner.cpp b/third_party/mmeffect/src/mmeffect/pass_planner.cpp
+--- a/third_party/mmeffect/src/mmeffect/pass_planner.cpp
++++ b/third_party/mmeffect/src/mmeffect/pass_planner.cpp
+@@ -961,13 +961,7 @@
+ 
+     // [L254-291] LoadedPMMFile -> EMM autoload (FUN_1800570D0 when the path
+     // is not the "(invalid)" marker).
+-    const wchar_t* pmm = LoadedPMMFile();                              // [L254]
+-    if (pmm != nullptr) {
+-        std::string pmmAnsi = MmeWideToAnsi(pmm);                      // [L256 FUN_180063340]
+-        if (pmmAnsi != "(invalid)") {                                  // [L258-275 memcmp]
+-            MmeAutoLoadEmmForPmm(pmmAnsi.c_str());                     // [L281 FUN_1800570D0]
+-        }
+-    }
++    MmeAutoLoadEmmForPmm(LoadedPMMFile());
+ 
+     // [L292-297] clear ctx+0x148 (the pass list).
+     ctx->renderPassList.clear();

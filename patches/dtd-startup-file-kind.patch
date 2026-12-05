@@ -1,0 +1,75 @@
+diff --git a/src/window/window_init.cpp b/src/window/window_init.cpp
+--- a/src/window/window_init.cpp
++++ b/src/window/window_init.cpp
+@@ -23,6 +23,7 @@
+ #define NOMINMAX
+ #include "mikudancestudio/menu_commands.h"
+ #include <Windows.h>
++#include <string_view>
+ #include <commctrl.h>
+ #include <stdio.h>
+ #include <wchar.h>
+@@ -37,6 +38,31 @@
+ #include "mikudancestudio/panel_controls.hpp"
+ 
+ namespace mikudancestudio {
++namespace {
++enum class StartupFileKind { none, project, model, accessory };
++
++StartupFileKind ClassifyStartupFile(std::wstring_view path) {
++    const auto slash = path.find_last_of(L"\\/");
++    const auto dot = path.find_last_of(L'.');
++    if (dot == path.npos || (slash != path.npos && dot <= slash))
++        return StartupFileKind::none;
++    const auto ext = path.substr(dot);
++    const auto is = [ext](std::wstring_view wanted) {
++        if (ext.size() != wanted.size()) return false;
++        for (size_t i = 0; i != ext.size(); ++i) {
++            const auto c = ext[i];
++            if ((c >= L'A' && c <= L'Z' ? c + (L'a' - L'A') : c) != wanted[i])
++                return false;
++        }
++        return true;
++    };
++    if (is(L".pmm")) return StartupFileKind::project;
++    if (is(L".pmx") || is(L".pmd")) return StartupFileKind::model;
++    if (is(L".x")) return StartupFileKind::accessory;
++    return StartupFileKind::none;
++}
++} // namespace
++
+ namespace {
+ 
+ // color.txt order after the leading text RGB row. The file groups colors by
+@@ -387,23 +413,25 @@
+                 *close = L'\0';
+             wcscpy_s(destination, 0x100, app->EnvFileName() + 1);
+         }
+-        // TODO(port): verify aP_7/aP_8/aP_9 (Shift-JIS) are the upper-case
+-        // extensions ".PMM"/".PMD"/".PMX"; assumed from context.
++        // Dispatch by the filename suffix, not a substring of the path.
+         // The original passes a separate 256-wchar stack local as
+         // ExtractDirFromPath's output (its +512 offset lands in an adjacent
+         // local); `destination` keeps the full path.  Port fix found by
+         // desktop runtime testing: use a dedicated dir buffer instead of
+         // truncating `destination` in place (docs/ARCHITECTURE.md §8).
+         wchar_t dirBuf[1000];
+-        if (wcsstr(destination, L".pmm") || wcsstr(destination, L".PMM")) {
++        const auto kind = ClassifyStartupFile(destination);
++        // The launch argument is temporary, not a quick-save target.
++        // Only a PMM opened through the project loader becomes the scene path.
++        app->EnvFileName()[0] = L'\0';
++        if (kind == StartupFileKind::project) {
+             wcscpy_s(app->DirUser(), 0x3E8, ExtractDirFromPath(dirBuf, destination));
+             wcscpy_s(app->EnvFileName(), 0x100, destination);
+             LoadSceneFile(); // 0x458F80
+-        } else if (wcsstr(destination, L".pmd") || wcsstr(destination, L".PMD") ||
+-                   wcsstr(destination, L".pmx") || wcsstr(destination, L".PMX")) {
++        } else if (kind == StartupFileKind::model) {
+             wcscpy_s(app->DirModel(), 0x3E8, ExtractDirFromPath(dirBuf, destination));
+             LoadModelFile(app, destination); // 0x460430
+-        } else if (wcsstr(destination, L".x") || wcsstr(destination, L".X")) {
++        } else if (kind == StartupFileKind::accessory) {
+             wcscpy_s(app->DirAccs(), 0x3E8, ExtractDirFromPath(dirBuf, destination));
+             LoadAccessoryFile(destination); // 0x460B30
+         }

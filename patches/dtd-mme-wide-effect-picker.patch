@@ -1,0 +1,102 @@
+diff --git a/third_party/mmeffect/src/mmeffect/mme_dlg.cpp b/third_party/mmeffect/src/mmeffect/mme_dlg.cpp
+--- a/third_party/mmeffect/src/mmeffect/mme_dlg.cpp
++++ b/third_party/mmeffect/src/mmeffect/mme_dlg.cpp
+@@ -1218,49 +1218,55 @@
+     // The initial path: the first selected object's current assignment (the
+     // original seeds the dialog with the row's text), else the last dir.
+     // [sub_18003FFF0 0x18004149f] Get the first selected offscreen-tab row's value.
+-    char path[MAX_PATH];
+-    path[0] = '\0';
+-    if (!refs.empty() && refs[0].model != nullptr) {
+-        const std::string current = DlgSelectedEffectPath();
+-        if (!current.empty()) {
+-            strncpy_s(path, current.c_str(), _TRUNCATE);
+-        }
+-    }
+-
+-    OPENFILENAMEA ofn;
+-    memset(&ofn, 0, sizeof(ofn));
+-    ofn.lStructSize = sizeof(ofn);
+-    ofn.hwndOwner = g_dlgWindow;
+-    ofn.lpstrFilter = "fx files(*.fx)\0*.fx\0All Files (*.*)\0*.*\0";
+-    ofn.lpstrFile = path;
+-    ofn.nMaxFile = MAX_PATH;
+-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
+-    if (!g_lastFxDir.empty()) {
+-        ofn.lpstrInitialDir = g_lastFxDir.c_str();
+-    }
+-    if (GetOpenFileNameA(&ofn) == FALSE) {
+-        return;
+-    }
+-    // remember the directory part (the original keeps DAT_1800da130)
+-    {
+-        char drive[3] = { 0 };
+-        char dir[0x100] = { 0 };
+-        if (_splitpath_s(path, drive, sizeof(drive), dir, sizeof(dir),
+-                         nullptr, 0, nullptr, 0) == 0) {
+-            char full[0x104];
+-            if (_makepath_s(full, sizeof(full), drive, dir, nullptr, nullptr) == 0) {
+-                g_lastFxDir = full;
+-            }
+-        }
+-    }
+-
+-    if (!DlgValidateEffectPath(path)) {
+-        EnableWindow(GetDlgItem(g_dlgWindow, kBtnRefresh), TRUE);  // [54542]
+-        return;
+-    }
+-
+-    // Write the assignment (objects + the default row through the gate).
+-    DlgWriteEffectForSelection(path);
++    wchar_t chosen[MAX_PATH]{};
++    if (refs[0].model != nullptr) {
++        const std::wstring current = MmeAnsiToWide(DlgSelectedEffectPath().c_str());
++        wcsncpy_s(chosen, current.c_str(), _TRUNCATE);
++    }
++
++    const std::wstring initialDir = MmeAnsiToWide(g_lastFxDir.c_str());
++    OPENFILENAMEW ofn{};
++    ofn.lStructSize = sizeof(ofn);
++    ofn.hwndOwner = g_dlgWindow;
++    ofn.lpstrFilter = L"fx files(*.fx)\0*.fx\0All Files (*.*)\0*.*\0";
++    ofn.lpstrFile = chosen;
++    ofn.nMaxFile = MAX_PATH;
++    ofn.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
++    ofn.lpstrInitialDir = initialDir.empty() ? nullptr : initialDir.c_str();
++    if (GetOpenFileNameW(&ofn) == FALSE) {
++        return;
++    }
++
++    // The file chooser is Unicode. Do not let the legacy EMM/engine ACP
++    // layer silently substitute '?' or another spelling for a file name.
++    const std::string path = MmeWideToAnsi(chosen);
++    if (path.empty() || MmeAnsiToWide(path.c_str()) != chosen) {
++        const wchar_t* message = MmeIsEnglishUiMode()
++            ? L"The selected effect path cannot be represented in the current Windows code page."
++              L"\nThe effect was not changed. Choose a file and folder name supported on this PC."
++            : L"\u30a8\u30d5\u30a7\u30af\u30c8\u306e\u30d1\u30b9\u306b\u3001\u3053\u306ePC\u3067\u6271\u3048\u306a\u3044\u6587\u5b57\u304c\u3042\u308a\u307e\u3059\u3002"
++              L"\n\u5272\u308a\u5f53\u3066\u306f\u5909\u66f4\u3057\u3066\u3044\u307e\u305b\u3093\u3002";
++        MessageBoxW(g_dlgWindow, message, L"MMEffect", MB_OK | MB_ICONWARNING);
++        return;
++    }
++    {
++        char drive[3] = { 0 };
++        char dir[0x100] = { 0 };
++        if (_splitpath_s(path.c_str(), drive, sizeof(drive), dir, sizeof(dir),
++                         nullptr, 0, nullptr, 0) == 0) {
++            char full[0x104];
++            if (_makepath_s(full, sizeof(full), drive, dir, nullptr, nullptr) == 0) {
++                g_lastFxDir = full;
++            }
++        }
++    }
++
++    if (!DlgValidateEffectPath(path.c_str())) {
++        EnableWindow(GetDlgItem(g_dlgWindow, kBtnRefresh), TRUE);
++        return;
++    }
++
++    DlgWriteEffectForSelection(path.c_str());
+     DlgAfterEdit();
+ }
+ 

@@ -1,0 +1,66 @@
+--- a/src/app/timeline_advance.cpp
++++ b/src/app/timeline_advance.cpp
+@@ -59,15 +59,18 @@
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
+ #include <Windows.h>
++#include <commctrl.h>
+ #include <d3d9.h>
+ 
+ #include <cstdint>
++#include <cstdio>
+ #include <cstring>
+ 
+ #include "mikudancestudio/accessory_layout.hpp"
+ #include "mikudancestudio/d3dx_api.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/model.hpp"
++#include "mikudancestudio/panel_controls.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ 
+ namespace mikudancestudio {
+@@ -170,9 +173,8 @@
+ // VA 0x0042E640 - seek/evaluate the global camera key list.
+ // This is the
+ // state-producing core shared by frame stepping, delete/paste refresh and the
+-// camera register button.  The original function also echoes every value to
+-// the camera controls; those controls are already refreshed by the panel/UI
+-// paths that call this function.  The camera-PARENT switch refresh
++// camera register button. The original synchronizes camera controls after
++// evaluation. The camera-PARENT switch refresh
+ // (x64 0x479B00 = RefillBoneRegisterCombo) is NOT deferred - all three of
+ // the original's branches run it before storing the new parent pair, so it
+ // is inlined at both assignment sites below.
+@@ -264,6 +266,32 @@
+         s.CameraParentBone() = previous.parentBone;
+     }
+ 
++    // Keep camera widgets synchronized with the evaluated VMD state.
++    // The FOV widget shows whole degrees without rounding to nearest.
++    if (s.CameraMode() != 0) {
++        const HWND main = static_cast<HWND>(s.Hwnd());
++        if (main != nullptr) {
++            const int fov = static_cast<int>(s.CameraFov());
++            const HWND edit = GetDlgItem(main, panel::kFovEdit);
++            char text[24]{};
++            std::snprintf(text, sizeof(text), "%3d", fov);
++            if (edit != nullptr && GetFocus() != edit) {
++                char current[24]{};
++                GetWindowTextA(edit, current, static_cast<int>(sizeof(current)));
++                if (std::strcmp(text, current) != 0)
++                    SetWindowTextA(edit, text);
++            }
++            const HWND slider = GetDlgItem(main, panel::kFovSlider);
++            if (slider != nullptr && SendMessageA(slider, TBM_GETPOS, 0, 0) != fov)
++                SendMessageA(slider, TBM_SETPOS, TRUE, fov);
++            const HWND perspective = GetDlgItem(main, panel::kPerspectiveCheckbox);
++            const WPARAM checked = s.CameraPerspective() == 0 ? BST_CHECKED : BST_UNCHECKED;
++            if (perspective != nullptr &&
++                SendMessageA(perspective, BM_GETCHECK, 0, 0) != static_cast<LRESULT>(checked))
++                SendMessageA(perspective, BM_SETCHECK, checked, 0);
++        }
++    }
++
+     D3DRenderer* wrapper = s.Renderer();
+     if (wrapper != nullptr) {
+         IDirect3DDevice9* device = wrapper->device; // +120032

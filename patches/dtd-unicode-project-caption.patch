@@ -1,0 +1,45 @@
+diff --git a/src/io/pmm_save.cpp b/src/io/pmm_save.cpp
+--- a/src/io/pmm_save.cpp
++++ b/src/io/pmm_save.cpp
+@@ -991,7 +991,10 @@
+     // ---- 12. success tail (0x41E747) --------------------------------------
+     _close(fd);
+     swprintf_s(title, 0x100, pmm_io::kAppTitleFormat, s->EnvFileName());
+-    SetWindowTextW(main, title);
++    // This window is registered as ANSI for the legacy input procedures.
++    // Give the default Unicode handler the caption directly to avoid ACP loss.
++    DefWindowProcW(main, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(title));
++    // Keep the original dialog and input dispatch unchanged.
+     MessageBeep(0x40);
+     s->state.windowLayoutReady = 1;
+ 
+diff --git a/src/io/pmm_load_v1.cpp b/src/io/pmm_load_v1.cpp
+--- a/src/io/pmm_load_v1.cpp
++++ b/src/io/pmm_load_v1.cpp
+@@ -1715,7 +1715,10 @@
+     // the same kAppTitleFormat constant serves the v2 load and pmm_save.cpp.
+     swprintf_s(wndText, 0x100, kAppTitleFormat, // 0x45E2A4
+                reinterpret_cast<const wchar_t*>(s->state.envFileName));
+-    SetWindowTextW(main, wndText);
++    // This window is registered as ANSI for the legacy input procedures.
++    // Give the default Unicode handler the caption directly to avoid ACP loss.
++    DefWindowProcW(main, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(wndText));
++    // Keep the original dialog and input dispatch unchanged.
+ 
+     // Display/IK key-chain integrity (x86 model+0x26E8, 0x1C stride)
+     // (0x45E2C2..0x45E3C0)
+diff --git a/src/io/pmm_load_v2.cpp b/src/io/pmm_load_v2.cpp
+--- a/src/io/pmm_load_v2.cpp
++++ b/src/io/pmm_load_v2.cpp
+@@ -2423,7 +2423,10 @@
+     }
+     swprintf_s(wndText, 0x100, kAppTitleFormat,
+                reinterpret_cast<const wchar_t*>(s->state.envFileName));
+-    SetWindowTextW(main, wndText);
++    // This window is registered as ANSI for the legacy input procedures.
++    // Give the default Unicode handler the caption directly to avoid ACP loss.
++    DefWindowProcW(main, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(wndText));
++    // Keep the original dialog and input dispatch unchanged.
+ 
+     // Embedded MMEffect: notify successful scene loading (automatic EMM loading).
+     mme::NotifyPmmLoaded(s);

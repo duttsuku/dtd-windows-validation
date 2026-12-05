@@ -1,0 +1,82 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -243,21 +243,48 @@
+ # (Subsystem 2, GUI).  Exports (Exp*) come from exports/MikuMikuDance.def
+ # exactly like the original export table at RVA 0x00141328.
+ # ---------------------------------------------------------------------------
+-if (CMAKE_SIZEOF_VOID_P EQUAL 8)
++option(DTD_PUBLIC_VALIDATION "Build with authored validation resources instead of original resources" OFF)
++set(DTD_PUBLIC_RESOURCE_DIR "" CACHE PATH "Authored resources prepared by stage_public_build.py")
++if (DTD_PUBLIC_VALIDATION)
++    if (NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
++        message(FATAL_ERROR "DTD public validation currently requires Windows x64")
++    endif()
++    set(DTD_RESOURCE_GUARD "${CMAKE_CURRENT_SOURCE_DIR}/cmake/DtdPublicResourceGuard.cmake")
++    include("${DTD_RESOURCE_GUARD}")
++    dtd_check_public_resource_pack("${DTD_PUBLIC_RESOURCE_DIR}")
++    set(MIKUDANCESTUDIO_HOST_RES "${DTD_PUBLIC_RESOURCE_DIR}/public-resources.rc")
++    set(MIKUDANCESTUDIO_HOST_RES_LINK "")
++    set(DTD_MME_ICON_SOURCE "${DTD_PUBLIC_RESOURCE_DIR}/public-fx.ico")
++    set(DTD_MME_DIALOG_SOURCE "")
++    add_custom_target(dtd_verify_public_resources
++        COMMAND "${CMAKE_COMMAND}" "-DDTD_PUBLIC_RESOURCE_DIR=${DTD_PUBLIC_RESOURCE_DIR}" -P "${DTD_RESOURCE_GUARD}"
++        COMMENT "Checking the DTD public validation pack before build"
++        VERBATIM)
++else()
++  if (CMAKE_SIZEOF_VOID_P EQUAL 8)
+     # x64 build embeds the original x64 manifest (amd64 dependencies +
+     # Data\MMDxShow.dll reg-free COM) - the x86 manifest's x86 assemblies
+     # make the 64-bit loader fail with STATUS_INVALID_IMAGE_FORMAT.
+     set(MIKUDANCESTUDIO_GEN_RES res/gen_resources_x64.res)
+-else()
++  else()
+     set(MIKUDANCESTUDIO_GEN_RES res/gen_resources.res)
++  endif()
++  set(MIKUDANCESTUDIO_HOST_RES ${MIKUDANCESTUDIO_GEN_RES})
++  set(MIKUDANCESTUDIO_HOST_RES_LINK "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}")
++  set(DTD_MME_ICON_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/res/res_mme.ico")
++  set(DTD_MME_DIALOG_SOURCE third_party/mmeffect/res/MMEffect.rc)
+ endif()
+ target_include_directories(mikudancestudio_core PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
+ add_executable(MikuDanceStudio WIN32
+     "${CMAKE_CURRENT_BINARY_DIR}/generated/version.rc"
+     src/main/winmain.cpp
+-    ${MIKUDANCESTUDIO_GEN_RES}
++    ${MIKUDANCESTUDIO_HOST_RES}
+     ${CMAKE_CURRENT_SOURCE_DIR}/exports/MikuMikuDance.def
+ )
++if (DTD_PUBLIC_VALIDATION)
++    add_dependencies(MikuDanceStudio dtd_verify_public_resources)
++    target_include_directories(MikuDanceStudio PRIVATE "${DTD_PUBLIC_RESOURCE_DIR}")
++endif()
+ 
+ target_link_libraries(MikuDanceStudio PRIVATE
+     mikudancestudio_core
+@@ -273,7 +300,7 @@
+ target_link_options(MikuDanceStudio PRIVATE
+     "/MAP:${CMAKE_CURRENT_BINARY_DIR}/MikuDanceStudio.map"
+     "/MANIFEST:NO"
+-    "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}"
++    ${MIKUDANCESTUDIO_HOST_RES_LINK}
+ )
+ set_target_properties(MikuDanceStudio PROPERTIES
+     OUTPUT_NAME "MikuDanceStudio"
+@@ -362,15 +389,15 @@
+ add_custom_command(
+     OUTPUT ${MME_ICON_RES}
+     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_mme_icon.py
+-            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/res/res_mme.ico
++            "${DTD_MME_ICON_SOURCE}"
+             ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include/mme_resources.h
+             ${MME_ICON_RES}
+     DEPENDS scripts/gen_mme_icon.py scripts/gen_resources.py
+-            third_party/mmeffect/res/res_mme.ico
++            "${DTD_MME_ICON_SOURCE}"
+             third_party/mmeffect/include/mme_resources.h
+     VERBATIM)
+ target_sources(MikuDanceStudio PRIVATE
+-    third_party/mmeffect/res/MMEffect.rc ${MME_ICON_RES})
++    ${DTD_MME_DIALOG_SOURCE} ${MME_ICON_RES})
+ target_link_options(MikuDanceStudio PRIVATE "${MME_ICON_RES}")
+ 
+ include(CTest)

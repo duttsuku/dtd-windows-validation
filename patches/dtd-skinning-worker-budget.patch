@@ -1,0 +1,58 @@
+diff --git a/src/model/model_skinning.cpp b/src/model/model_skinning.cpp
+--- a/src/model/model_skinning.cpp
++++ b/src/model/model_skinning.cpp
+@@ -25,6 +25,9 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
++#ifdef _OPENMP
++#include <omp.h>
++#endif
+ 
+ #include "mikudancestudio/d3dx_api.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+@@ -34,6 +37,20 @@
+ namespace mikudancestudio {
+ namespace {
+ 
++// Each vertex is independent. On small meshes, dispatching a worker team
++// every frame costs more than the serial loop. On large meshes, give each
++// participating worker a useful chunk without asking for every logical CPU.
++#ifdef _OPENMP
++int SkinningWorkerCount(std::uint32_t vertexCount) {
++    constexpr std::uint32_t verticesPerWorker = 8192;
++    constexpr int maxSkinningWorkers = 4;
++    const int usefulWorkers = static_cast<int>(vertexCount / verticesPerWorker);
++    const int available = omp_get_max_threads();
++    const int limit = available < maxSkinningWorkers ? available : maxSkinningWorkers;
++    return usefulWorkers < 2 ? 1 : (usefulWorkers < limit ? usefulWorkers : limit);
++}
++#endif
++
+ // Porting-era VB dump under MIKUDANCESTUDIO_VB_DUMP_DIR (CMake option
+ // MIKUDANCESTUDIO_DIAG, default OFF); the OFF stub below keeps the call
+ // site valid and inlines away to nothing.
+@@ -547,7 +564,10 @@
+     // each iteration owns its main/edge output pair. MSVC OpenMP requires
+     // a signed induction variable. Keep the unverified x86 schedule intact.
+ #if defined(_M_X64)
+-#pragma omp parallel for
++#ifdef _OPENMP
++    const int workers = SkinningWorkerCount(vertexCount);
++#pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
++#endif
+     for (int i = 0; i < static_cast<int>(vertexCount); ++i) {
+ #else
+     for (std::uint32_t i = 0; i < vertexCount; ++i) {
+@@ -608,7 +628,10 @@
+     // init/end): the per-vertex loop is the original's default-schedule
+     // parallel region. MSVC /openmp (OpenMP 2.0) only accepts signed loop
+     // indexes, so this is one signed index where the port kept unsigned.
+-#pragma omp parallel for
++#ifdef _OPENMP
++    const int workers = SkinningWorkerCount(vertexCount);
++#pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
++#endif
+     for (int i = 0; i < static_cast<int>(vertexCount); ++i) {
+         const mdl::PmxVertex& source = vertices[i];
+         mdl::SkinnedVertex<AdditionalUvCount>& main = mainVertices[i];

@@ -1,0 +1,131 @@
+--- a/include/mikudancestudio/ported_funcs.hpp
++++ b/include/mikudancestudio/ported_funcs.hpp
+@@ -187,7 +187,8 @@
+                                    const wchar_t* path); // VA 0x4089F0
+ bool ResolveAnsiUserFile(D3DRenderer* renderer, const char* mbName, wchar_t* wideOut,
+                          rsize_t sizeWords,
+-                         PathResolutionWorkspace& paths); // VA 0x407BA0
++                         PathResolutionWorkspace& paths,
++                         const wchar_t* pmmFile = nullptr); // VA 0x407BA0
+ errno_t ConvertMaterialName(D3DRenderer* renderer, const char* mbName, wchar_t* wideOut,
+                             rsize_t sizeWords,
+                             const wchar_t* dirW);            // VA 0x407DA0
+--- a/src/model/path_resolve.cpp
++++ b/src/model/path_resolve.cpp
+@@ -38,6 +38,7 @@
+ #include <cstdlib>
+ #include <cwchar>
+ #include <cstring>
++#include <string_view>
+ 
+ #include <fcntl.h>
+ #include <io.h>
+@@ -62,6 +63,48 @@
+         return true;
+     }
+     return false;
++}
++
++// Applied only after the original resolver fails and only for an explicitly
++// selected PMM on a local drive. Its project directory is independent of the
++// process directory changed by loading individual model and texture files.
++bool TryPmmLocalAsset(const wchar_t* pmmFile, const wchar_t* asset,
++                      wchar_t* result, rsize_t resultSize) {
++    if (pmmFile == nullptr || asset == nullptr || resultSize == 0)
++        return false;
++    const std::wstring_view pmm(pmmFile), relative(asset);
++    const auto separator = [](wchar_t c) { return c == L'\\' || c == L'/'; };
++    if (pmm.size() < 4 || pmm[1] != L':' || !separator(pmm[2]) ||
++        !((pmm[0] >= L'A' && pmm[0] <= L'Z') || (pmm[0] >= L'a' && pmm[0] <= L'z')) ||
++        relative.empty() || separator(relative.front()) ||
++        relative.find_first_of(L":*?\"<>|") != std::wstring_view::npos)
++        return false;
++    std::size_t start = 0;
++    do {
++        const auto end = relative.find_first_of(L"\\/", start);
++        const auto piece = relative.substr(start, end == std::wstring_view::npos ? end : end - start);
++        if (piece.empty() || piece == L"." || piece == L".." ||
++            piece.back() == L'.' || piece.back() == L' ')
++            return false;
++        if (end == std::wstring_view::npos)
++            break;
++        start = end + 1;
++    } while (start <= relative.size());
++    const auto slash = pmm.find_last_of(L"\\/");
++    if (slash == std::wstring_view::npos || slash + 1 >= pmm.size())
++        return false;
++    const auto dirSize = slash + 1;
++    wchar_t full[256];
++    const auto total = dirSize + relative.size();
++    if (total >= _countof(full) || total >= resultSize)
++        return false;
++    std::wmemcpy(full, pmm.data(), dirSize);
++    std::wmemcpy(full + dirSize, relative.data(), relative.size());
++    full[total] = 0;
++    if (!WsOpenOk(full))
++        return false;
++    std::wmemcpy(result, full, total + 1);
++    return true;
+ }
+ 
+ } // namespace
+@@ -125,8 +168,8 @@
+ }
+ 
+ bool ResolveAnsiUserFile(D3DRenderer* renderer, const char* mbName, wchar_t* wideOut,
+-                         rsize_t sizeWords,
+-                         PathResolutionWorkspace& paths) { // 0x407BA0
++                         rsize_t sizeWords, PathResolutionWorkspace& paths,
++                         const wchar_t* pmmFile) { // 0x407BA0
+     wcscpy_s(wideOut, sizeWords, L"");
+     if (mbName == nullptr || mbName[0] == '\0')
+         return false;
+@@ -134,7 +177,7 @@
+     auto resolve = [&]() {
+         const wchar_t* value = ResolveUserFilePath(paths, candidate);
+         if (value[0] == L'\0')
+-            return false;
++            return TryPmmLocalAsset(pmmFile, candidate, wideOut, sizeWords);
+         wcsncpy_s(wideOut, sizeWords, value, _TRUNCATE);
+         return true;
+     };
+--- a/src/io/pmm_load_v1.cpp
++++ b/src/io/pmm_load_v1.cpp
+@@ -465,7 +465,7 @@
+     Rd(fd, name20, 0x14);  // 0x4598E4
+     Rd(fd, mbPath, 0x100); // 0x4598FB
+     ResolveAnsiUserFile(wrap, mbPath, widePath, 0x100,
+-                        paths); // 0x459925
++                        paths, s->EnvFileName()); // 0x459925
+ 
+     LogV1Stage("model-resolved", _tell(fd), slotByte);
+     mdl::ModelRecord* model = slots[slotByte];
+@@ -958,7 +958,7 @@
+         Rd(fd, accName, 100);               // 0x45B8EA
+         Rd(fd, mbPath, 0x100);              // 0x45B901
+         ResolveAnsiUserFile(wrap, mbPath, wideTmp, 0x100,
+-                            paths);                            // 0x45B92B
++                            paths, s->EnvFileName());                            // 0x45B92B
+         if (!LoadAccessoryObject(s, accs[accSlot], wideTmp)) { // 0x45B961
+             sprintf_s(text, 0x100,
+                       s->EnglishUI() != 0 ? "Cannot open file:%s.\n\nPlease select "
+--- a/src/io/pmm_load_v2.cpp
++++ b/src/io/pmm_load_v2.cpp
+@@ -1027,7 +1027,7 @@
+         strcpy_s(workspace.sourceName, 0x100, text);
+     }
+     Rd(fd, text, 0x100); // 0x4505EF
+-    ResolveAnsiUserFile(wrap, text, widePath, 0x100, paths);
++    ResolveAnsiUserFile(wrap, text, widePath, 0x100, paths, s->EnvFileName());
+ 
+     mdl::ModelRecord* model = slots[slotByte];
+     LogPmmModelAttempt(text, widePath, wrap, s->Physics(), false);
+@@ -1807,7 +1807,7 @@
+         InitAccessoryRecord(accs[accSlot]); // 0x4C4760
+         Rd(fd, accName, 0x64);              // 0x455ABE
+         Rd(fd, mbPath, 0x100);              // 0x455AD1
+-        ResolveAnsiUserFile(wrap, mbPath, wideTmp, 0x100, paths);
++        ResolveAnsiUserFile(wrap, mbPath, wideTmp, 0x100, paths, s->EnvFileName());
+         if (!LoadAccessoryObject(s, accs[accSlot], wideTmp)) { // 0x4C5F40
+             if (s->EnglishUI() != 0)
+                 sprintf_s(text, 0x100,
