@@ -1,12 +1,13 @@
 --- /dev/null
 +++ b/include/mikudancestudio/owned_texture_provenance.hpp
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,260 @@
 +#pragma once
 +#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
 +#include <Windows.h>
 +#include <atomic>
 +#include <cstdint>
 +#include <cwchar>
++#include <cstdio>
 +
 +namespace mikudancestudio::owned_texture_provenance {
 +enum Writer : unsigned { Init, Append, Reload, Dispose, Reset, WriterCount };
@@ -120,6 +121,77 @@
 +        publication.published[0].load()==48 && publication.published[1].load()==48 &&
 +        publication.referenced[0].load()==192 && publication.referenced[1].load()==192 &&
 +        !publication.duplicate.load() && !publication.failed.load() && !publication.malformed.load();
++}
++struct ReloadEvidence {
++    DWORD owner{};
++    HWND window{};
++    const void* renderer{};
++    unsigned long long epoch{};
++    unsigned previousBegins{}, calls{}, released[2]{}, recreated[2]{}, duplicates{}, failed{}, other{};
++    unsigned long long seen[2]{};
++    wchar_t sidecar[1024]{};
++    bool authorized{}, open{}, done{}, emitted{};
++};
++inline thread_local ReloadEvidence reload;
++inline void AuthorizeReloadWitness(HWND window,const void* renderer) {
++    if(!Enabled() || !CompletePublication(window,renderer)) return;
++    const DWORD n=GetEnvironmentVariableW(L"DTD_OWNED_TEXTURE_RELOAD_RECEIPT",reload.sidecar,1024);
++    if(n<=3 || n>=1024 || reload.sidecar[1]!=L':' || reload.sidecar[2]!=L'\\') return;
++    if(state.owner.load()!=GetCurrentThreadId() || state.writerDepth.load()!=0 ||
++       state.begin[Reload].load()!=state.end[Reload].load()) return;
++    reload.owner=GetCurrentThreadId();reload.window=window;reload.renderer=renderer;
++    reload.epoch=state.epoch.load();reload.previousBegins=state.begin[Reload].load();
++    reload.authorized=true;
++}
++struct ReloadScope {
++    bool on{};
++    explicit ReloadScope(const void* renderer) {
++        if(!reload.authorized || reload.emitted) return;
++        if(++reload.calls!=1 || reload.renderer!=renderer || reload.owner!=GetCurrentThreadId() ||
++           state.writerDepth.load()!=1) {
++            ++reload.failed;
++            return;
++        }
++        reload.open=true; on=true;
++    }
++    ~ReloadScope() {if(on){reload.open=false;reload.done=true;}}
++    ReloadScope(const ReloadScope&)=delete;
++    ReloadScope& operator=(const ReloadScope&)=delete;
++};
++inline void NoteReloadTexture(const wchar_t* path,bool didRelease,bool nowLive) {
++    if(!reload.open) return;
++    const int s=OwnedAsset(path);
++    if(s==-1){++reload.other;return;}
++    if(s<0){++reload.failed;return;}
++    const unsigned role=static_cast<unsigned>(s)%2;
++    const auto bit=1ull<<(static_cast<unsigned>(s)/2);
++    if(reload.seen[role]&bit) ++reload.duplicates;
++    reload.seen[role]|=bit;
++    if(didRelease) ++reload.released[role];
++    if(nowLive) ++reload.recreated[role];
++    if(!didRelease || !nowLive) ++reload.failed;
++}
++inline void FinishReloadWitness(HWND window,const void* renderer,bool actualStockFixed,bool shadowClosed) {
++    if(!reload.authorized || !reload.done || reload.emitted || !actualStockFixed || !shadowClosed ||
++       reload.window!=window || reload.renderer!=renderer || reload.owner!=GetCurrentThreadId()) return;
++    const auto after=state.epoch.load();
++    const bool balanced=state.writerDepth.load()==0 && state.wrongThread.load()==0 && after==reload.epoch+2 &&
++        state.begin[Reload].load()==reload.previousBegins+1 && state.end[Reload].load()==reload.previousBegins+1;
++    constexpr auto full=(1ull<<48)-1;
++    const bool good=balanced && reload.calls==1 && !reload.failed && !reload.duplicates &&
++        reload.seen[0]==full && reload.seen[1]==full && reload.released[0]==48 &&
++        reload.released[1]==48 && reload.recreated[0]==48 && reload.recreated[1]==48;
++    reload.emitted=true;
++    FILE* file=nullptr;
++    if(_wfopen_s(&file,reload.sidecar,L"wbx")!=0 || !file) return;
++    std::fprintf(file,"{\"schema\":1,\"pid\":%lu,\"tid\":%lu,\"calls\":%u,\"released\":[%u,%u],"
++                      "\"recreated\":[%u,%u],\"duplicate\":%u,\"failed\":%u,\"other\":%u,"
++                      "\"epoch_advance\":%llu,\"balanced\":%s,\"after_stock_draw\":true,"
++                      "\"hint_consulted\":false,\"qualified\":%s,\"complete\":true}\n",
++                static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(GetCurrentThreadId()),
++                reload.calls,reload.released[0],reload.released[1],reload.recreated[0],reload.recreated[1],
++                reload.duplicates,reload.failed,reload.other,after-reload.epoch,balanced?"true":"false",good?"true":"false");
++    if(std::fclose(file)!=0) DeleteFileW(reload.sidecar);
 +}
 +inline void ObserveThread() {
 +    const DWORD want=state.owner.load();
@@ -288,16 +360,47 @@
  #include <Windows.h>
  #include <commdlg.h>
  #include <d3d9.h>
-@@ -515,6 +516,9 @@
+@@ -515,6 +516,10 @@
  // to reload keep a null texture with zeroed colour.
  // ===========================================================================
  void ReloadTextureCache(D3DRenderer* renderer) {
 +#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
 +    owned_texture_provenance::WriterScope provenance(owned_texture_provenance::Reload);
++    owned_texture_provenance::ReloadScope reloadWitness(renderer);
 +#endif
  
      IDirect3DDevice9* device = renderer->device;
      auto* d3dx = &d3dx::Get();
+@@ -525,6 +530,9 @@
+             break; // end of the used region
+         auto* name = static_cast<wchar_t*>(entry.heapBuffer);
+         auto*& texture = reinterpret_cast<IDirect3DTexture9*&>(entry.comObject);
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++        const bool releasedForWitness=texture!=nullptr;
++#endif
+         if (texture != nullptr) {
+             texture->Release();
+             texture = nullptr;
+@@ -548,6 +556,9 @@
+                                                    kD3dxDefault, 0, &info, nullptr, &texture))) {
+             texture = nullptr;
+             rgb[0] = rgb[1] = rgb[2] = 0;
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++            owned_texture_provenance::NoteReloadTexture(name,releasedForWitness,false);
++#endif
+             continue;
+         }
+         D3DLOCKED_RECT rect;
+@@ -559,6 +570,9 @@
+             rgb[0] = row[2]; // red
+             texture->UnlockRect(0);
+         }
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++        owned_texture_provenance::NoteReloadTexture(name,releasedForWitness,texture!=nullptr);
++#endif
+     }
+ }
+ 
 --- a/src/app/shutdown_cleanup.cpp
 +++ b/src/app/shutdown_cleanup.cpp
 @@ -57,6 +57,7 @@
@@ -368,7 +471,7 @@
  #include "mikudancestudio/d3dx_api.hpp"
  #include "mikudancestudio/mme_bridge.hpp"
  #include "mikudancestudio/mmd_app.hpp"
-@@ -271,6 +272,278 @@
+@@ -271,6 +272,282 @@
      return nullptr;
  }
  
@@ -605,6 +708,10 @@
 +    }
 +    if (std::fclose(f) != 0)
 +        DeleteFileW(s->out);
++    else if(ok>=0 && s->mode=='H' && s->provenanceClean==16 && !s->shadow.open &&
++            s->shadow.wouldHit>0 && s->shadow.wouldHit==s->shadow.exact &&
++            !s->shadow.mismatch && !s->shadow.callbackConflict)
++        owned_texture_provenance::AuthorizeReloadWitness(static_cast<HWND>(app->Hwnd()),app->Renderer());
 +}
 +
 +IDirect3DTexture9* ObserveTexture(TextureLookupScout* s, LookupRole role,
@@ -647,7 +754,7 @@
  void CachedTextureColor(D3DRenderer* sub, const wchar_t* path, float out[4]) {
      out[0] = out[1] = out[2] = out[3] = 1.0f;
      if (path == nullptr || path[0] == L'\0')
-@@ -321,7 +594,7 @@
+@@ -321,7 +598,7 @@
  }
  
  IDirect3DTexture9* ToonTexture(MMDApp* app, D3DRenderer* sub, const mdl::ModelRecord* model,
@@ -656,7 +763,7 @@
      // 0x491E8B..0x492163: toonReference == -1 -> shared table slot 0; a
      // model whose indexed toon file name IS "toonNN.bmp" -> slot N+1; any
      // other name resolves the texture itself (PMX: the material toon path
-@@ -338,7 +611,7 @@
+@@ -338,7 +615,7 @@
      }
      if (model->physicsMode == 2) {
          // PMX custom toon (0x4920D7): cached texture for material+0x4C0.
@@ -665,7 +772,7 @@
      }
      if (index >= 0 && index < 10) {
          // PMD custom toon (0x492111..0x492157): model directory + the
-@@ -442,7 +715,7 @@
+@@ -442,7 +719,7 @@
  
  void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* device,
                               const mdl::ModelRecord* model,
@@ -674,7 +781,7 @@
      const wchar_t* mainPath = record.texturePath;
      const wchar_t* spherePath = record.spherePath;
      DisableSphereTextureStage(device);
-@@ -461,7 +734,7 @@
+@@ -461,7 +738,7 @@
              device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
              device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
              device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
@@ -683,7 +790,7 @@
              // PMX sphere map on stage 2: 0x491530..0x4916B3
              const unsigned char sphereMode = record.sphereMode;
              if (spherePath[0] != L'\0' && sphereMode != 0) {
-@@ -487,7 +760,7 @@
+@@ -487,7 +764,7 @@
                  default:
                      break; // 0x491558 default: bind only, no stage change
                  }
@@ -692,7 +799,7 @@
              }
          } else if (spherePath[0] != L'\0' && record.sphereMode != 0) {
              // PMX sphere map promoted to stage 1: 0x4916DC..0x491835
-@@ -514,7 +787,7 @@
+@@ -514,7 +791,7 @@
              default:
                  break;
              }
@@ -701,7 +808,7 @@
          } else {
              device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
          }
-@@ -571,7 +844,7 @@
+@@ -571,7 +848,7 @@
      device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0x10000);
      device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
      device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
@@ -710,7 +817,7 @@
  }
  
  // Loop-tail stage-1 reset for ".sp*" main paths: 0x4925CE..0x4925E5.
-@@ -773,6 +1046,9 @@
+@@ -773,6 +1050,9 @@
  } // namespace
  
  void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model, bool effectPass, bool shadowOnly) {
@@ -720,7 +827,7 @@
      if (model == nullptr || model->loadComplete == 0)
          return;
      mdl::ModelRecord& state = *model;
-@@ -784,6 +1060,9 @@
+@@ -784,6 +1064,9 @@
      auto* indices = model->indexBuffer;
      if (device == nullptr || materials == nullptr || vertices == nullptr || indices == nullptr)
          return;
@@ -730,7 +837,7 @@
  
      DWORD fvf;
      UINT stride;
-@@ -842,7 +1121,7 @@
+@@ -842,7 +1125,7 @@
                  device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
                  device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
                  device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
@@ -739,12 +846,20 @@
                  device->SetFVF(fvf);
                  bool stateDumped = false;
                  const auto issueDraw = [&]() {
-@@ -949,6 +1228,9 @@
+@@ -949,6 +1232,17 @@
      // 0x4925FD..0x49261D: terminate the fixed-function texture cascade at
      // stage 1 before outlines, accessories, or the next model are submitted.
      device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
 +#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
 +    EndTextureScout(app, scout);
++    if (owned_texture_provenance::reload.done && !owned_texture_provenance::reload.emitted &&
++        !effectPass && !shadowOnly && model->physicsMode==2 && model->materialCount==240 &&
++        std::memcmp(model->name,"DTD Texture Lab",sizeof("DTD Texture Lab"))==0) {
++        const auto& s=TextureScoutState();
++        owned_texture_provenance::FinishReloadWitness(static_cast<HWND>(app->Hwnd()),app->Renderer(),
++            !app->state.selfShadowEnabled && mme::OwnedTextureScoutEffectBits()==0x13u,
++            s.done && !s.shadow.open && scout==nullptr);
++    }
 +#endif
  }
  

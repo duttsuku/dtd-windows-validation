@@ -1,8 +1,8 @@
-name: Public DTD stock texture publication and observed lifetime
+name: Public DTD stock texture restore and observed lifetime
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-texture-publication-20261206]
+    branches: [diagnostics/night-texture-restore-20261206]
 permissions:
   contents: read
 jobs:
@@ -35,7 +35,7 @@ jobs:
             if (Test-Path -LiteralPath $case) { Remove-Item -LiteralPath $case -Recurse -Force }
           }
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD-H.ps1','tools/Smoke-PublicDTD-H.ps1','tools/Run-OwnedTextureShadow.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD-H.ps1','tools/Smoke-PublicDTD-H-ReloadHeld.ps1','tools/Run-OwnedTextureReload-Held.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -59,6 +59,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Verify actual stock publications before a clean unchanged draw scope
+      - name: Verify ordinary stock texture restore after a clean unchanged draw scope
         shell: pwsh
-        run: ./tools/Run-OwnedTextureShadow.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedTextureReload-Held.ps1 -EnableHeldTextureReload -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
