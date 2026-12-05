@@ -1,8 +1,8 @@
-name: Public DTD fixed-path texture lookup scout
+name: Public DTD fixed-path texture thread-cycle attribution
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-texture-lookup-20261206]
+    branches: [diagnostics/night-texture-time-20261206]
 permissions:
   contents: read
 jobs:
@@ -35,7 +35,7 @@ jobs:
             if (Test-Path -LiteralPath $case) { Remove-Item -LiteralPath $case -Recurse -Force }
           }
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedTextureLookup.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD-T.ps1','tools/Run-OwnedTextureLookupTime.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -59,6 +59,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Measure actual owned texture lookup comparisons only
+      - name: Measure matched inclusive early late early cycles
         shell: pwsh
-        run: ./tools/Run-OwnedTextureLookup.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedTextureLookupTime.ps1 -EnableHeldStructuralTiming -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
