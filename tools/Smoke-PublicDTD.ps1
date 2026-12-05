@@ -217,16 +217,28 @@ public static class DtdPublicWindow {
  }
 [DllImport("user32.dll", EntryPoint="GetMenuStringW", CharSet=CharSet.Unicode)]
 private static extern int GetMenuString(IntPtr menu, uint id, StringBuilder fill, int capacity, uint flags);
+[DllImport("user32.dll")] private static extern IntPtr GetSubMenu(IntPtr menu,int pos);
+[DllImport("user32.dll")] private static extern uint GetMenuItemID(IntPtr menu,int pos);
 public static string TextureSelfShadowState(IntPtr editor,uint pid) {
   if (PoseMenuState(editor,pid)!="ready") return "not-normal-or-mme-off";
   IntPtr menu=GetMenu(editor);
   if (menu==IntPtr.Zero) return "missing";
+  const uint byPosition=0x400u;
+  IntPtr preview=GetSubMenu(menu,2);
+  if (preview==IntPtr.Zero || GetMenuItemID(preview,24)!=279 ||
+      GetMenuItemID(preview,22)!=298 || GetMenuItemID(preview,26)!=287 ||
+      GetMenuItemID(preview,34)!=299) return "menu-contract";
+  var group=new StringBuilder(64);
+  if(GetMenuString(menu,2,group,group.Capacity,byPosition)<=0) return "group-empty";
   var label=new StringBuilder(64);
-  int len=GetMenuString(menu,279,label,label.Capacity,0u);
-  string actual=label.ToString();
-  if (len<=0 || (actual!="self-shadow(&P)" &&
-                 actual!="\u30BB\u30EB\u30D5\u30B7\u30E3\u30C9\u30A6\u8868\u793A(&P)")) return "missing";
-  uint flags=GetMenuState(menu,279,0u);
+  int len=GetMenuString(preview,24,label,label.Capacity,byPosition);
+  string actual=label.ToString(), g=group.ToString();
+  const string publicJp="\u30BB\u30EB\u30D5\u30B7\u30E3\u30C9\u30A6\u3092\u8868\u793A";
+  const string stockJp="\u30BB\u30EB\u30D5\u30B7\u30E3\u30C9\u30A6\u8868\u793A(&P)";
+  if (len<=0 || !((g=="Preview" && actual=="Self shadow") ||
+                 (g=="\u8868\u793A" && actual==publicJp) ||
+                 actual=="self-shadow(&P)" || actual==stockJp)) return "label-contract";
+  uint flags=GetMenuState(preview,24,byPosition);
   if (flags==UInt32.MaxValue) return "missing";
   if ((flags&8u)==0) return "off";
   return (flags&3u)==0?"on-enabled":"on-disabled";
@@ -989,7 +1001,7 @@ try {
      }
      continue
     }
-    if ($shadow -cne 'off') { throw 'Stock self-shadow menu state unavailable for fixed-path scout.' }
+    if ($shadow -cne 'off') { throw ('Owned self-shadow menu state unavailable: '+$shadow) }
     if ((++$shadowChecked) -lt 2) { continue }
     Write-Host 'Owned fixed-path scout confirmed MME and self-shadow disabled.'
    }
