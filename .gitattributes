@@ -1,2 +1,6 @@
 # Patch context must use LF: the pinned MDS checkout uses LF.
 *.patch text eol=lf
+# Keep exact byte-authenticated moderate test sources stable.
+tools/UvColorNative.cs text eol=lf
+tools/make_owned_uv_colors.py text eol=lf
+tools/make_owned_uv_contrast.py text eol=lf

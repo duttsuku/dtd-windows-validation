@@ -1,8 +1,8 @@
-name: Public DTD moderate and sparse late UV loader gate
+name: Public DTD exact authored late UV native and full RGB compatibility
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-uv-late-20261205]
+    branches: [diagnostics/night-uv-moderate-native-rgb-20261206]
 permissions:
   contents: read
 jobs:
@@ -29,8 +29,9 @@ jobs:
           python ./tools/qualify_uv_load.py --self-test
           python ./tools/qualify_owned_uv_late.py --self-test
           python -m unittest discover -s tools -p 'test_pinned_uv_fixtures.py' -v
+          python -m py_compile tools/qualify_late_uv_moderate_native.py tools/qualify_late_uv_moderate_visual.py tools/qualify_owned_uv_contrast.py
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedUvLate.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD-UvModerateHeld.ps1','tools/Smoke-PublicDTD-UvModerateHeld.ps1','tools/Invoke-OwnedUvModerateProjection.ps1','tools/Run-OwnedUvModerateLateHeld.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -38,7 +39,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedUvProbe -OwnedUvLateProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD-UvModerateHeld.ps1 -ResidualProbe -OwnedUvProbe -OwnedUvLateProbe -EnableHeldModerateVisual -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -54,6 +55,19 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Compare pinned file loading and verify defined restore bytes
+      - name: Verify pinned moderate native UV route and six-arm actual full-RGB stock comparisons
         shell: pwsh
-        run: ./tools/Run-OwnedUvLate.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $contrast=Join-Path $env:RUNNER_TEMP 'moderate-authored-contrast'
+          $authored=Join-Path $env:RUNNER_TEMP 'moderate-authored-uv'
+          $workspace=Join-Path $env:RUNNER_TEMP 'dtd-public-validation'
+          try {
+            python -B ./tools/make_owned_uv_contrast.py ./tools/make_owned_uv_colors.py --output $contrast | Out-Null
+            python -B ./tools/make_late_uv_moderate.py --effect (Join-Path $contrast 'effect/UvContrastProbe.fx') --output $authored | Out-Null
+            $pe=(Get-FileHash -LiteralPath (Join-Path $workspace 'source/out/ci/build/Release/MikuDanceStudio.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+            ./tools/Run-OwnedUvModerateLateHeld.ps1 -Workspace $workspace -AuthoredAssets $authored -ExeSha256 $pe -EnableHeldModerateVisual
+          } finally {
+            Remove-Item -LiteralPath $contrast,$authored -Force -Recurse -ErrorAction SilentlyContinue
+          }
