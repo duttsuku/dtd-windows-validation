@@ -56,7 +56,23 @@ function Measure-PublicDtdCpu {
     $cpu0 = $Editor.TotalProcessorTime.TotalSeconds
     $beginRows = Read-Threads
     $innerBegin = [Diagnostics.Stopwatch]::GetTimestamp()
-    Start-Sleep -Seconds $Seconds
+    $sampler=$null
+    if ($Label -ceq 'ray-off-stopped' -and $env:DTD_PSS_ENABLED -ceq '1') {
+        if (!$env:DTD_PSS_EXE -or !$env:DTD_PSS_OUTPUT -or !$env:DTD_PSS_EDITOR) { throw 'Native context observer inputs missing.' }
+        $p=[Diagnostics.ProcessStartInfo]::new($env:DTD_PSS_EXE)
+        $p.UseShellExecute=$false
+        $p.CreateNoWindow=$true
+        foreach ($a in ([string]$Editor.Id),([string]$created),$env:DTD_PSS_EDITOR,$env:DTD_PSS_OUTPUT) { $p.ArgumentList.Add($a) }
+        $sampler=[Diagnostics.Process]::Start($p)
+        if (!$sampler) { throw 'Native context observer did not start.' }
+    }
+    try { Start-Sleep -Seconds $Seconds }
+    finally {
+        if ($sampler) {
+            try { if (!$sampler.WaitForExit(100)) { $sampler.Kill(); $null=$sampler.WaitForExit(1000) } }
+            finally { $sampler.Dispose() }
+        }
+    }
     $innerEnd = [Diagnostics.Stopwatch]::GetTimestamp()
     $endRows = Read-Threads
     $Editor.Refresh()

@@ -1,8 +1,8 @@
-name: Public DTD thread CPU and device scout
+name: Public DTD stopped thread context scout
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/thread-attribution-20261205]
+    branches: [diagnostics/stopped-pss-observer-20261205]
 permissions:
   contents: read
 jobs:
@@ -27,13 +27,23 @@ jobs:
         run: |
           python ./tools/pump_parse.py --self-test
           python ./tools/merge_direct_thread_cpu.py --self-test
-          Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-ThreadScout.ps1') {
+          Add-Type -Path (Resolve-Path -LiteralPath "tools/DtdDirectThreadCpu.cs").Path
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-PssScout.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
             if ($errors.Count) { throw ("Invalid script syntax in " + $path + ": " + ($errors -join "; ")) }
           }
+      - name: Compile diagnostic context observer and test scoped reducer
+        shell: pwsh
+        run: |
+          python ./tools/summarize_pss_dtd.py --self-test
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+          if (!$vs) { throw 'MSVC not found.' }
+          $dev=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          & cmd.exe /d /c ('call "{0}" && cl /nologo /std:c++17 /EHsc /W4 /O2 /D_WIN32_WINNT=0x0603 diagnostics/dtd_pss_owned.cpp' -f $dev)
+          if ($LASTEXITCODE -ne 0) { throw 'Native context observer compilation failed.' }
       - name: Compile standalone residual observer
         shell: pwsh
         run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
@@ -52,6 +62,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Read owned thread CPU and actual D3D9 device
+      - name: Compare stopped context observer A/B/A on owned DTD
         shell: pwsh
-        run: ./tools/Run-ThreadScout.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-PssScout.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
