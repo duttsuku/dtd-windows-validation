@@ -1,8 +1,8 @@
-name: Public DTD same-editor authorized A then same-size stock B
+name: Public DTD owned VMD whole-image route provenance only
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-vmd-same-child-failover-20261206]
+    branches: [diagnostics/night-vmd-whole-image-vgn03-20261206]
 permissions:
   contents: read
 jobs:
@@ -16,36 +16,18 @@ jobs:
       - name: Install pinned validation dependencies
         shell: pwsh
         run: python -m pip install --disable-pip-version-check -r requirements-windows.txt
-      - name: Check CPU attribution logic
-        shell: pwsh
-        run: python -m unittest discover -s tools -p 'test_*.py' -v
-      - name: Check ETW loss parser
-        shell: pwsh
-        run: ./tools/Test-EtwTraceLoss.ps1
-      - name: Verify residual parser and native PowerShell syntax
+      - name: Verify held whole-image script syntax
         shell: pwsh
         run: |
-          python ./tools/pump_parse.py --self-test
-          python ./tools/check_boundary_vmd_tape.py
-          $corpus=(Get-FileHash -LiteralPath tools/owned_generic_corpus.json -Algorithm SHA256).Hash.ToLowerInvariant()
-          if($corpus -cne '18bc6d3219d48bfb9476b43019296bee8a9f177e8c73ee166dc3b4d2c2becd03') {throw 'Pinned authored corpus checkout bytes were not preserved.'}
-          $case = Join-Path $env:RUNNER_TEMP ('dtd-vmd-preflight-'+[guid]::NewGuid().ToString('N'))
-          try {
-            $null = python ./tools/make_owned_vmd_fixtures.py $case
-            $null = python ./tools/verify_owned_vmd_fixtures.py (Join-Path $case 'vmd-ascending-12000.vmd') (Join-Path $case 'vmd-fallback-tiny.vmd')
-          } finally {
-            if (Test-Path -LiteralPath $case) { Remove-Item -LiteralPath $case -Recurse -Force }
-          }
-          Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedVmdSameChild.ps1','tools/Invoke-DtdSameChildFailover.ps1','tools/Invoke-DtdSameChildOwnedEditor.ps1','tools/dtd-core01-owned-save-route.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Run-OwnedVgn03.ps1','tools/Invoke-DtdVgn03ThreeCase.ps1','tools/Invoke-DtdVgn03OwnedEditor.ps1','tools/dtd-core01-owned-save-route.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
-            if ($errors.Count) { throw ("Invalid script syntax in " + $path + ": " + ($errors -join "; ")) }
+            if ($errors.Count) { throw ('Invalid script syntax in '+$path+': '+($errors -join '; ')) }
           }
-      - name: Compile standalone residual observer
+      - name: Compile isolated held whole-image witness
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedVmdGeneric -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedVgn03 -Workspace (Join-Path $env:RUNNER_TEMP 'dtd-public-validation')
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -61,6 +43,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Verify actual stock fallback for a different equal-size VMD after A in the same editor
+      - name: Verify fresh stock versus exact whole-image route and honest fallback
         shell: pwsh
-        run: ./tools/Run-OwnedVmdSameChild.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedVgn03.ps1 -Workspace (Join-Path $env:RUNNER_TEMP 'dtd-public-validation')

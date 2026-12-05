@@ -1,0 +1,368 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -80,6 +80,11 @@
+ #endif
+ #include "mikudancestudio/VmdLegacyGenericBoneSnapshot.hpp"
+ #include "mikudancestudio/VmdGenericPmxFamily.hpp"
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++#if !defined(DTD_VALIDATION_VMD_GENERIC_RECEIPT) || (defined(DTD_VALIDATION_VMD_GENERIC_HISTORY) && !defined(DTD_VALIDATION_VMD_VGN03_STOCK_HISTORY_ONLY))
++#error Held whole-image uses DTDVGN03; do not use the DTDVRG01 physical-cursor oracle.
++#endif
++#endif
+ #ifdef DTD_VALIDATION_VMD_GENERIC_RECEIPT
+ #include "mikudancestudio/VmdLegacyGenericSnapshotReceipt.hpp"
+ #endif
+@@ -177,6 +182,10 @@
+     const bool genericHeaderRead=_read(fileHandle, text, 30)==30;
+ #else
+     _read(fileHandle, text, 30);
++#endif
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    char wholeHeaderPrefix[30];
++    std::memcpy(wholeHeaderPrefix,text,30);
+ #endif
+     int ver = 0;
+     unsigned int flavor = 0;
+@@ -386,6 +395,9 @@
+     genericReceipt.prepared();
+     const bool genericStaged=genericBoneSnapshot.staged();
+ #endif
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    genericBoneSnapshot.verifyWholeHeader(wholeHeaderPrefix);
++#endif
+     genericBoneSnapshot.commit_for_stock_or_snapshot();
+ #ifdef DTD_VALIDATION_VMD_GENERIC_RECEIPT
+     genericReceipt.committed(genericStaged,genericBoneSnapshot.engaged(),genericBoneSnapshot.reason(),
+@@ -406,6 +418,22 @@
+     // Even if no matching keys are ultimately registered, clearing the
+     // allocation marks and updating undo state can modify the model.
+     mayHaveModified = true;
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    // No fallback after successful EOF commit / first model write.
++    auto wholeAbort=[&]() noexcept -> int {
++        genericReceipt.publish(genericBoneSnapshot.records(),true);
++        _close(fileHandle);
++        genericBoneSnapshot.releasePinAfterFileClose();
++        genericReceipt.close();
++        return 0;
++    };
++    auto wholeRead=[&](void* out,unsigned n,int& got) noexcept {
++        if(!genericBoneSnapshot.engaged()) {got=_read(fileHandle,out,n);return true;}
++        if(!genericBoneSnapshot.readAdjacent(out,n))return false;
++        got=static_cast<int>(n);return true;
++    };
++    int wholeGot=0;
++#endif
+     // clear the allocation marks of all three key arrays
+     mikudancestudio::mdl::BoneKey* const bkeys = model->boneKeys;
+     mikudancestudio::mdl::MorphKey* const mkeys = model->morphKeys;
+@@ -524,6 +552,9 @@
+ #ifdef DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT
+ #ifdef DTD_VALIDATION_VMD_GENERIC_RECEIPT
+     genericReceipt.atBoneEnd();
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    genericReceipt.logicalBoneEnd(genericBoneSnapshot.logicalOffset());
++#endif
+ #endif
+ #endif
+ #ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
+@@ -532,17 +563,36 @@
+     ResetMorphKeyCursor(model);
+ 
+     // morph keys
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    if(!wholeRead(&count, 4,wholeGot)) return wholeAbort();
++#else
+     _read(fileHandle, &count, 4);
++#endif
+     mdl::MorphClipboardRecord rec{};
+     unsigned char morphOk = 1;
+     for (unsigned int k = 0; k < count; ++k) {
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++        if(!wholeRead(text, 15,wholeGot)) return wholeAbort();
++#else
+         _read(fileHandle, text, 15);
++#endif
+         text[15] = 0;
+         if (char* nl = std::strchr(text, 10))
+             *nl = 0;
+         strcpy_s(rec.name, text);
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++        if(!wholeRead(&rec.frame, 4,wholeGot)) return wholeAbort();
++#else
+         _read(fileHandle, &rec.frame, 4); // frame
++#endif
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++        if(!wholeRead(&rec.value, 4,wholeGot)) return wholeAbort();
++#else
+         _read(fileHandle, &rec.value, 4); // value
++#endif
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++        if(genericBoneSnapshot.engaged())genericReceipt.countMorph();
++#endif
+         if (!_finite(rec.value))
+             rec.value = 0.0f;
+         if (morphOk) {
+@@ -550,6 +600,9 @@
+                 morphOk = 0;
+         }
+     }
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    genericReceipt.logicalMorphEnd(genericBoneSnapshot.logicalOffset());
++#endif
+     unsigned int modelMax = record.maxFrame;
+     if (s.LastRegisteredFrame() < modelMax)
+         s.LastRegisteredFrame() = modelMax;
+@@ -558,10 +611,28 @@
+     genericHistory.mark(2,morphOk!=0);
+ #endif
+     // camera/light/self-shadow counts are parsed and discarded
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    if(!wholeRead(&count, 4,wholeGot)) return wholeAbort();
++#else
+     _read(fileHandle, &count, 4);
++#endif
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    if(!wholeRead(&count, 4,wholeGot)) return wholeAbort();
++#else
+     _read(fileHandle, &count, 4);
++#endif
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    if(!wholeRead(&count, 4,wholeGot)) return wholeAbort();
++#else
+     _read(fileHandle, &count, 4);
++#endif
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    if(!wholeRead(&count,4,wholeGot))return wholeAbort();
++    genericReceipt.logicalDisplayStart(genericBoneSnapshot.logicalOffset());
++    if (wholeGot > 0) {
++#else
+     if (_read(fileHandle, &count, 4) > 0) {
++#endif
+ #ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
+         genericHistory.mark(3,count==4);
+ #endif
+@@ -571,10 +642,22 @@
+             std::uint32_t frame = 0;
+             std::uint32_t ikCount = 0;
+             std::uint8_t visible = 0;
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++            if(!wholeRead(&frame, 4,wholeGot)) return wholeAbort();
++#else
+             _read(fileHandle, &frame, 4);   // frame
++#endif
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++            if(!wholeRead(&visible, 1,wholeGot)) return wholeAbort();
++#else
+             _read(fileHandle, &visible, 1); // visible
++#endif
+             visible = static_cast<unsigned char>(visible != 0);
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++            if(!wholeRead(&ikCount, 4,wholeGot)) return wholeAbort();
++#else
+             _read(fileHandle, &ikCount, 4); // IK entry count
++#endif
+             int n = static_cast<int>(ikCount);
+             if (ikCount > 0x2710u)
+                 break;
+@@ -583,10 +666,21 @@
+                 entries = static_cast<mdl::IkClipboardState*>(operator new(
+                     sizeof(mdl::IkClipboardState) * n)); // x64 @0x7FF7CB48E6AD ??2
+             for (int e = 0; e < n; ++e) {
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++                if(!wholeRead(entries[e].boneName, 20,wholeGot)) { operator delete(entries); return wholeAbort(); }
++#else
+                 _read(fileHandle, entries[e].boneName, 20);
++#endif
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++                if(!wholeRead(&entries[e].enabled, 1,wholeGot)) { operator delete(entries); return wholeAbort(); }
++#else
+                 _read(fileHandle, &entries[e].enabled, 1);
++#endif
+                 entries[e].enabled = static_cast<unsigned char>(entries[e].enabled != 0);
+             }
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++            if(genericBoneSnapshot.engaged())genericReceipt.countDisplay(ikCount);
++#endif
+             if (ikOk) {
+                 if (!RegisterDisplayKeyFromRecord(model, static_cast<int>(frame), visible, n,
+                                                   entries, 0, nullptr, s.state.currentFrame))
+@@ -611,6 +705,10 @@
+ #endif
+ #ifdef DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT
+ #ifdef DTD_VALIDATION_VMD_GENERIC_RECEIPT
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    if(genericBoneSnapshot.engaged()&&!genericBoneSnapshot.wholeComplete())return wholeAbort();
++    genericReceipt.logicalFinish(genericBoneSnapshot.logicalOffset());
++#endif
+     genericReceipt.publish(genericBoneSnapshot.records());
+ #endif
+ #endif
+--- a/include/mikudancestudio/VmdLegacyGenericBoneSnapshot.hpp
++++ b/include/mikudancestudio/VmdLegacyGenericBoneSnapshot.hpp
+@@ -121,6 +121,9 @@
+     int status_=0,fd_=-1;
+     unsigned count_=0,decoded_=0;
+     std::size_t end_=0;
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    std::size_t imageSize_=0,logical_=first;
++#endif
+     bool started_=false;
+     unsigned reason_=0,ordinal_=0xffffffffu,independentBytes_=0;
+     static bool info(HANDLE h,BY_HANDLE_FILE_INFORMATION& f) noexcept {
+@@ -166,6 +169,19 @@
+         if(GetEnvironmentVariableW(L"DTD_VMD_LEGACY_GENERIC_SNAPSHOT",enabled,2)!=1||enabled[0]!=L'1')return;
+         reason_=1;if(!v2||!count||count>maximum)return;
+         reason_=7;if(!expected(hash))return;
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++        // This separately held build admits only the authored A/B corpus
++        // and its late-full15 check. This is not a user-file route.
++        static constexpr unsigned char allowed[][32]={
++          {0x4a,0x73,0x0a,0xeb,0x1f,0xbe,0x02,0xe8,0x99,0x9c,0x86,0x78,0xb2,0x32,0xa8,0xec,0x88,0x5a,0xec,0x38,0x53,0xed,0x95,0x6c,0x9a,0x37,0x92,0xb2,0x85,0x0b,0x60,0x2f},
++          {0xa8,0xab,0x1a,0x5f,0x78,0xa2,0x8e,0xbe,0xfa,0x3b,0x83,0xcb,0x5e,0x7f,0xc6,0x93,0x69,0x11,0xca,0xac,0xb5,0xb4,0x5b,0xc5,0x95,0x59,0xd5,0x5b,0xe4,0x39,0xfb,0x94},
++          {0xa9,0x51,0x72,0x74,0xe8,0xef,0x3b,0xcc,0xb8,0x13,0x3d,0x55,0xe5,0x17,0x22,0x1b,0x91,0x90,0x0c,0x36,0xa9,0x52,0x48,0xb8,0xf1,0x18,0xe9,0x30,0xf3,0x57,0x60,0xf6}
++        };
++        bool owned=false;
++        for(const auto& pin:allowed)
++            owned=owned||std::memcmp(hash,pin,sizeof hash)==0;
++        if(!owned)return;
++#endif
+         reason_=2;if(_telli64(fd)!=first)return;
+         started_=true;reason_=3;
+         const auto raw=_get_osfhandle(fd);
+@@ -195,6 +211,9 @@
+         if(!info(original,after)||!info(pin_,heldAfter)||!same(before,after)||!same(before,heldAfter))return;
+         reason_=2;if(_telli64(fd)!=first)return;
+         bytes_=std::move(buf);end_=end;reason_=0;
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++        imageSize_=got;
++#endif
+     }
+     void closePin() noexcept {
+         if(pin_!=INVALID_HANDLE_VALUE) CloseHandle(pin_);
+@@ -205,6 +224,22 @@
+         prepare(fd,v2,count,frame,text);
+         if(!bytes_)closePin();
+     }
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    void verifyWholeHeader(const char (&seen)[30]) noexcept {
++        if(bytes_&&std::memcmp(bytes_.get(),seen,30)!=0){
++            bytes_.reset();closePin();reason_=11;
++        }
++    }
++    std::int64_t logicalOffset() const noexcept {
++        return engaged()?static_cast<std::int64_t>(logical_):-1;
++    }
++    bool readAdjacent(void* out,unsigned n) noexcept {
++        if(!engaged()||decoded_!=count_||logical_<end_||logical_>imageSize_||
++           !out||!n||n>imageSize_-logical_)return false;
++        std::memcpy(out,bytes_.get()+logical_,n);logical_+=n;return true;
++    }
++    bool wholeComplete() const noexcept {return engaged()&&logical_==imageSize_&&decoded_==count_;}
++#endif
+     void commit_for_stock_or_snapshot() noexcept {
+         if(!started_)return; // default OFF and unrelated routes: not even a verify seek.
+         if(!bytes_) {
+@@ -217,7 +252,11 @@
+             std::int64_t tell() const noexcept {return _telli64(fd);}
+             std::int64_t seek(std::size_t x) const noexcept {return _lseeki64(fd,x,SEEK_SET);}
+         } pos{fd_};
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++        status_=commit(pos,imageSize_);
++#else
+         status_=commit(pos,end_);
++#endif
+         reason_=status_==1?0u:(status_==0?12u:13u);
+         if(!engaged()) {bytes_.reset();closePin();}
+     }
+@@ -238,6 +277,9 @@
+         decode(bytes_.get()+first+std::size_t(k)*stride,text,rec,scratch,word,
+                [](auto& dest,const char* src){strcpy_s(dest,src);});
+         ++decoded_;
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++        logical_+=stride;
++#endif
+         return true;
+     }
+ };
+--- a/include/mikudancestudio/VmdLegacyGenericSnapshotReceipt.hpp
++++ b/include/mikudancestudio/VmdLegacyGenericSnapshotReceipt.hpp
+@@ -10,14 +10,28 @@
+ #pragma comment(lib,"bcrypt.lib")
+ namespace mikudancestudio::vmd_generic_receipt {
+ #pragma pack(push,1)
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++struct WholeEvidence {
++    std::uint32_t morphs,displays,ik;
++    std::int64_t logicalBoneEnd,logicalMorphEnd,logicalDisplayStart,logicalEof;
++};
++static_assert(sizeof(WholeEvidence)==44);
++#endif
+ struct Wire {
+     char magic[8],nonce[32];
+     unsigned char digest[32];
+     std::uint32_t pid,tid,requested,prepared,engaged,reason,ordinal,declared,decoded,independentBytes;
+     std::int64_t hz,qStart,qEnd,preOffset,postPrepareOffset,postCommitOffset,boneEnd,closeOffset,fileSize;
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    WholeEvidence whole{0,0,0,-1,-1,-1,-1};
++#endif
+ };
+ #pragma pack(pop)
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++static_assert(sizeof(Wire)==228);
++#else
+ static_assert(sizeof(Wire)==184);
++#endif
+ class Receipt {
+     HANDLE pin_=INVALID_HANDLE_VALUE;
+     BY_HANDLE_FILE_INFORMATION initial_{};
+@@ -25,6 +39,9 @@
+     wchar_t output_[1024]{};
+     Wire w_{{'D','T','D','V','G','N','0','1'},{},{},0,0,0,0,0,0,0xffffffffu,0,0,0,0,0,0,-1,-1,-1,-1,-1,0};
+     bool armed_=false,done_=false;
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    // DTDVGN03 records physical positions; logical marks are separate.
++#endif
+     static bool stamp(std::int64_t& value) noexcept {
+         LARGE_INTEGER q{};
+         if(!QueryPerformanceCounter(&q)||q.QuadPart<=0)return false;
+@@ -104,6 +121,14 @@
+     }
+     ~Receipt(){close();}
+     void close() noexcept {if(pin_!=INVALID_HANDLE_VALUE)CloseHandle(pin_);pin_=INVALID_HANDLE_VALUE;}
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++    void logicalBoneEnd(std::int64_t p) noexcept {if(armed_)w_.whole.logicalBoneEnd=p;}
++    void logicalMorphEnd(std::int64_t p) noexcept {if(armed_)w_.whole.logicalMorphEnd=p;}
++    void logicalDisplayStart(std::int64_t p) noexcept {if(armed_)w_.whole.logicalDisplayStart=p;}
++    void logicalFinish(std::int64_t p) noexcept {if(armed_)w_.whole.logicalEof=p;}
++    void countMorph() noexcept {if(armed_)++w_.whole.morphs;}
++    void countDisplay(unsigned ik) noexcept {if(armed_){++w_.whole.displays;w_.whole.ik+=ik;}}
++#endif
+     void start() noexcept {if(armed_&&!stamp(w_.qStart))armed_=false;}
+     void prepared() noexcept {if(armed_)w_.postPrepareOffset=_telli64(fd_);}
+     void committed(bool prepared,bool engaged,unsigned why,unsigned ordinal,unsigned bytes) noexcept {
+@@ -116,6 +141,12 @@
+         if(!armed_||done_)return;
+         done_=true;
+         w_.decoded=count;w_.closeOffset=_telli64(fd_);
++#ifdef DTD_VALIDATION_VMD_WHOLE_IMAGE
++        w_.magic[7]='3';
++        if(w_.engaged && (w_.postCommitOffset!=w_.fileSize||w_.boneEnd!=w_.fileSize||
++            w_.closeOffset!=w_.fileSize||w_.whole.logicalEof!=w_.fileSize) && !w_.reason)
++            w_.reason=14;
++#endif
+         if(invariantFailure)w_.reason=14;
+         // Validate case identity only now; digest I/O is not inside any claimed stage.
+         if(!stamp(w_.qEnd)||!w_.qStart||w_.qEnd<w_.qStart||w_.tid!=GetCurrentThreadId()||
+--- a/include/mikudancestudio/VmdGenericHistoryTape.hpp
++++ b/include/mikudancestudio/VmdGenericHistoryTape.hpp
+@@ -259,6 +259,9 @@
+ public:
+     Tape(const void* app,int fd,bool v2,unsigned count,const mdl::ModelRecord* m,int frame) noexcept:fd_(fd) {
+         wchar_t flag[2]{},path[1024]{},nonce[33]{},mode[2]{},tail[2]{},profile[2]{};
++#ifdef DTD_VALIDATION_VMD_VGN03_STOCK_HISTORY_ONLY
++        if(GetEnvironmentVariableW(L"DTD_VMD_LEGACY_GENERIC_SNAPSHOT",mode,2)!=1||mode[0]!=L'0')return;
++#endif
+         if(GetEnvironmentVariableW(L"DTD_VMD_GENERIC_HISTORY_PROFILE",profile,2)!=1||
+            GetEnvironmentVariableW(L"DTD_VMD_LEGACY_GENERIC_SNAPSHOT",mode,2)!=1||
+            (mode[0]!=L'0'&&mode[0]!=L'1'))return;
