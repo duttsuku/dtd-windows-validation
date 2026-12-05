@@ -91,8 +91,9 @@ try {
     Write-Host ("DTD_ETW_OWNED_LEAF "+($scope | ConvertTo-Json -Depth 8 -Compress))
     # Qualified module stack lane requires independent clock, loss, and in-run identity.
     try {
-        if ($clock.status -ceq 'raw_qpc_anchors_verified' -and $modWitness.Pid -eq $stop.pid -and
-            $modWitness.Birth -eq $stop.process_created_100ns -and $modWitness.Modules.Count -gt 0) {
+        $strongWitness=$modWitness.Pid -eq $stop.pid -and $modWitness.Birth -eq $stop.process_created_100ns -and $modWitness.Modules.Count -gt 0
+        $stableWitness=$modWitness.Stable -and $modWitness.Stable.Pid -eq $stop.pid -and $modWitness.Stable.Birth -eq $stop.process_created_100ns -and $modWitness.Stable.Modules.Count -gt 0
+        if ($clock.status -ceq 'raw_qpc_anchors_verified' -and ($strongWitness -or $stableWitness)) {
             $beforeMerge=Get-TraceOwnedFileSnapshot -Trace $owned -Role merged
             $beforeRaw=Get-TraceOwnedFileSnapshot -Trace $owned -Role kernel
             Assert-TraceSnapshotMatch -Observed $beforeMerge.file -Pinned $sealed.merged.file
@@ -109,15 +110,34 @@ try {
                   phase=@([long]$stop.inner_begin,[long]$stop.inner_end);modules=@($modWitness.Modules);
                   raw_sha=(Get-Sha $spool).ToLowerInvariant()} | ConvertTo-Json -Depth 10 -Compress |
                     Set-Content -LiteralPath $manifest -Encoding utf8 -ErrorAction Stop
-                $b=Invoke-TraceNativeBounded -Exe ((Get-Command python -CommandType Application).Source) -Arguments @(
-                    (Join-Path $d 'bind_owned_etw_modules.py'),$manifest,$spool,$staging)
+                $b=$null; $candidate=$null
+                if ($strongWitness) {
+                    $b=Invoke-TraceNativeBounded -Exe ((Get-Command python -CommandType Application).Source) -Arguments @(
+                        (Join-Path $d 'bind_owned_etw_modules.py'),$manifest,$spool,$staging)
+                }
+                if ($stableWitness) {
+                    $privateCandidates=Join-Path $owned.Dir 'private-loaded-candidates.json'
+                    @{pid=[long]$stop.pid;birth=[long]$stop.process_created_100ns;clock=$clock.status;both_zero=$true;known_loss=$false;
+                      trace=@([long]$sealed.trace_begin_qpc,[long]$sealed.trace_stop_qpc);
+                      phase=@([long]$stop.inner_begin,[long]$stop.inner_end);candidates=@($modWitness.Stable.Modules);
+                      raw_sha=(Get-Sha $spool).ToLowerInvariant()} | ConvertTo-Json -Depth 10 -Compress |
+                        Set-Content -LiteralPath $privateCandidates -Encoding utf8 -ErrorAction Stop
+                    $candidate=Invoke-TraceNativeBounded -Exe ((Get-Command python -CommandType Application).Source) -Arguments @(
+                        (Join-Path $d 'score_candidate_stacks.py'),$privateCandidates,$spool)
+                }
                 $afterMerge=Get-TraceOwnedFileSnapshot -Trace $owned -Role merged
                 $afterRaw=Get-TraceOwnedFileSnapshot -Trace $owned -Role kernel
                 Assert-TraceSnapshotMatch -Observed $afterMerge.file -Pinned $sealed.merged.file
                 Assert-TraceSnapshotMatch -Observed $afterRaw.file -Pinned $sealed.raw.file
-                if ($b.Code -ne 0) { throw 'It did not pass the module binder.' }
-                $metric=$b.Out | ConvertFrom-Json -ErrorAction Stop
-                Write-Host ("DTD_ETW_OWNED_MODULES "+($metric | ConvertTo-Json -Depth 8 -Compress))
+                if ($candidate -and $candidate.Code -eq 0) {
+                    $v=$candidate.Out | ConvertFrom-Json -ErrorAction Stop
+                    Write-Host ("DTD_ETW_STACK_CANDIDATES "+($v | ConvertTo-Json -Depth 9 -Compress))
+                }
+                if ($b) {
+                    if ($b.Code -ne 0) { throw 'It did not pass the module binder.' }
+                    $metric=$b.Out | ConvertFrom-Json -ErrorAction Stop
+                    Write-Host ("DTD_ETW_OWNED_MODULES "+($metric | ConvertTo-Json -Depth 8 -Compress))
+                }
             } else {
                 if ($ns.reason -ceq 'missing_event_field' -and $ns.first_field -cmatch '^(?:thread|profile|image|stack)_raw_[a-z_]{1,24}$') {
                     Write-Host ("DTD_ETW_OWNED_MODULES raw_layout_unverified: "+$ns.first_field)

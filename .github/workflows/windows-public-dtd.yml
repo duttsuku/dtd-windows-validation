@@ -1,8 +1,8 @@
-name: Public DTD owned exact-clock leaf module counts
+name: Public DTD same-generation stopped stack candidate evidence
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/owned-profile-leaf-20261205]
+    branches: [diagnostics/owned-loaded-stack-fallback-20261205]
 permissions:
   contents: read
 jobs:
@@ -48,6 +48,7 @@ jobs:
           python -m unittest discover -s diagnostics -p 'test_coarse_xperf_profile.py'
           python -m unittest discover -s diagnostics -p 'test_bind*py'
           Add-Type -Path (Resolve-Path -LiteralPath 'diagnostics/Read-ImageInstance.cs').Path
+          python ./diagnostics/score_candidate_stacks.py --self-test
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
           $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs=(& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
