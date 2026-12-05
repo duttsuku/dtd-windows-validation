@@ -1,0 +1,218 @@
+--- a/src/model/model_skinning.cpp
++++ b/src/model/model_skinning.cpp
+@@ -27,6 +27,11 @@
+ #include <cstring>
+ #ifdef _OPENMP
+ #include <omp.h>
++#if defined(DTD_OWNED_SDEF_PAIR_PROBE) && defined(_M_X64)
++#include <xmmintrin.h>
++#include "dtd_sdef_pair_probe.hpp"
++#define DTD_SDEF_PAIR_CPU_ONLY 1
++#endif
+ #endif
+
+ #include "mikudancestudio/d3dx_api.hpp"
+@@ -316,7 +321,12 @@
+ // D3DXMatrixRotationQuaternion - the very entry points the x64 imports, so
+ // even degenerate zero-matrix references produce identical bits.
+ void SkinPmxSdef(d3dx::Api& d3dxApi, const mdl::PmxVertex& source, const mdl::BoneRecord* bones,
+-                 int boneCount, mdl::SkinnedVertexBase& destination) {
++                 int boneCount, mdl::SkinnedVertexBase& destination
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++                 ,sdef_pair_probe::Lane* lane=nullptr,
++                 sdef_pair_probe::Mode mode=sdef_pair_probe::Mode::stock
++#endif
++                 ) {
+     const float* matrix0 = PmxSkinMatrix(bones, boneCount, source.bone[0]);
+     const float* matrix1 = PmxSkinMatrix(bones, boneCount, source.bone[1]);
+     const float weight0 = source.weight[0];
+@@ -337,8 +347,21 @@
+     float quaternion0[4];
+     float quaternion1[4];
+     float quaternion[4];
+-    d3dxApi.quatFromMatrix(quaternion0, reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix0));
+-    d3dxApi.quatFromMatrix(quaternion1, reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix1));
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++    if(lane) {
++        const bool knownIndices=source.bone[0]>=0&&source.bone[1]>=0&&
++            source.bone[0]<boneCount&&source.bone[1]<boneCount;
++        lane->pair(mode,knownIndices,matrix0,matrix1,quaternion0,quaternion1,
++                   []{return _mm_getcsr();},[&](float* a,float* b) {
++                       d3dxApi.quatFromMatrix(a,reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix0));
++                       d3dxApi.quatFromMatrix(b,reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix1));
++                   });
++    } else
++#endif
++    {
++        d3dxApi.quatFromMatrix(quaternion0, reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix0));
++        d3dxApi.quatFromMatrix(quaternion1, reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix1));
++    }
+     BlendSdefQuaternions(quaternion, quaternion0, quaternion1, weight1);
+     d3dx::D3DXMATRIXF blended;
+     d3dxApi.matrixRotationQuaternion(&blended, quaternion);
+@@ -613,7 +636,16 @@
+ // fixed 0.005 shrink.
+ template <std::size_t AdditionalUvCount>
+ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
+-             mdl::EdgeVertex* edgeVertices, mdl::SkinnedVertex<AdditionalUvCount>* mainVertices) {
++             mdl::EdgeVertex* edgeVertices, mdl::SkinnedVertex<AdditionalUvCount>* mainVertices
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++             ,sdef_pair_probe::Request* probe=nullptr
++#endif
++             ) {
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++    // Four disjoint lane records on this call's stack, never shared across poses.
++    sdef_pair_probe::Lane probeLanes[sdef_pair_probe::MaxLanes]{};
++    const auto probeMode=probe ? probe->begin(model) : sdef_pair_probe::Mode::stock;
++#endif
+     const mdl::ModelRecord& record = *model;
+     const std::uint32_t vertexCount = record.vertexCount;
+     const mdl::PmxVertex* vertices = record.pmxVertices;
+@@ -647,6 +679,15 @@
+             SkinPmxBdef4(source, bones, boneCount, main.base);
+             break;
+         case mdl::PmxWeightType::sdef:
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++            if(probe) {
++                const int tid=omp_get_thread_num();
++                if(tid>=0 && tid<static_cast<int>(sdef_pair_probe::MaxLanes)) {
++                    SkinPmxSdef(d3dxApi,source,bones,boneCount,main.base,&probeLanes[tid],probeMode);
++                    break;
++                }
++            }
++#endif
+             SkinPmxSdef(d3dxApi, source, bones, boneCount, main.base);
+             break;
+         default:
+@@ -669,6 +710,15 @@
+             }
+         }
+     }
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++    if(probe) {
++        for(unsigned i=0;i<sdef_pair_probe::MaxLanes;++i) {
++            const auto& c=probeLanes[i].stats;
++            if(c.vertices)probe->latest.lanes|=1u<<i;
++            probe->latest.add(c);
++        }
++    }
++#endif
+ }
+
+ // x64 RVA 0xC2A5F..0xC2CEC: the PMX branch locks the main buffer with
+--- /dev/null
++++ b/src/model/dtd_sdef_pair_probe.hpp
+@@ -0,0 +1,113 @@
++#pragma once
++#include <array>
++#include <cstdint>
++#include <cstring>
++
++// Diagnostic-only; caller owns each request, workers write disjoint local
++// lanes, and no quaternion bytes live across the SkinPmx call boundary.
++namespace mikudancestudio::sdef_pair_probe {
++enum class Mode { stock, shadow, reuse };
++constexpr unsigned MaxLanes=4;
++struct Counts {
++    std::uint64_t vertices=0,nativeConversions=0,wouldHit=0,shadowChecks=0,reused=0,bypassed=0,mismatches=0;
++    unsigned lanes=0;
++    bool routeRejected=false;
++    void add(const Counts& x) noexcept {
++        vertices+=x.vertices;nativeConversions+=x.nativeConversions;wouldHit+=x.wouldHit;
++        shadowChecks+=x.shadowChecks;reused+=x.reused;bypassed+=x.bypassed;mismatches+=x.mismatches;
++        lanes|=x.lanes;routeRejected|=x.routeRejected;
++    }
++};
++class Request;
++class Permit {
++    const void* model_=nullptr;
++    explicit Permit(const void* p) noexcept:model_(p){}
++    friend class Request;
++public:
++    Permit()=default;
++};
++class Request {
++    const Mode mode_;
++    const Permit permit_;
++    const void* witnessedModel_=nullptr;
++public:
++    Counts latest{};
++    explicit Request(Mode m=Mode::stock,Permit permit={}) noexcept:mode_(m),permit_(permit){}
++    Mode begin(const void* model) noexcept {
++        latest={}; witnessedModel_=nullptr;
++        if(mode_==Mode::shadow)witnessedModel_=model;
++        if(mode_==Mode::reuse && (!model||permit_.model_!=model)) {
++            latest.routeRejected=true;
++            return Mode::stock;
++        }
++        return mode_;
++    }
++    // Outer owned harness must first compare the full emitted buffers with
++    // its same-input stock reference. The token carries no cache/results.
++    Permit authorizeAfterShadow(bool fullOutputBitParity) const noexcept {
++        if(mode_!=Mode::shadow||!witnessedModel_||!fullOutputBitParity||latest.routeRejected||
++           latest.mismatches||!latest.wouldHit||latest.shadowChecks!=latest.wouldHit||
++           latest.reused||latest.nativeConversions!=2*latest.vertices)
++            return Permit{};
++        return Permit(witnessedModel_);
++    }
++    bool permits(const void* model) const noexcept {
++        return model && permit_.model_==model;
++    }
++};
++constexpr bool Masked(std::uint32_t x) noexcept {return (x&0x1f80u)==0x1f80u;}
++constexpr bool Finite(std::uint32_t x) noexcept {return (x&0x7f800000u)!=0x7f800000u;}
++struct alignas(64) Lane {
++    Counts stats{};
++    std::array<std::uint32_t,32> bits{};
++    std::array<std::uint32_t,8> result{};
++    std::uint32_t mxcsr=0;
++    bool valid=false;
++    template<class FP,class Native>
++    void pair(Mode mode,bool validIndices,const float* first,const float* second,
++              float (&a)[4],float (&b)[4],FP&& fp,Native&& native) {
++        ++stats.vertices;
++        const auto compute=[&] {
++            stats.nativeConversions+=2;
++            native(a,b);
++        };
++        if(mode==Mode::stock) {
++            compute();return;
++        }
++        const std::uint32_t before=fp();
++        if(!validIndices||!Masked(before)) {
++            valid=false;++stats.bypassed;compute();return;
++        }
++        if(valid&&mxcsr==before&&std::memcmp(bits.data(),first,16*sizeof(float))==0&&
++           std::memcmp(bits.data()+16,second,16*sizeof(float))==0) {
++            ++stats.wouldHit;
++            if(mode==Mode::shadow) {
++                ++stats.shadowChecks;
++                compute(); // shadow always emits independently computed stock bytes
++                if(fp()!=before||std::memcmp(result.data(),a,4*sizeof(float))!=0||
++                    std::memcmp(result.data()+4,b,4*sizeof(float))!=0) {
++                    ++stats.mismatches;valid=false;
++                }
++            } else {
++                std::memcpy(a,result.data(),4*sizeof(float));
++                std::memcpy(b,result.data()+4,4*sizeof(float));
++                ++stats.reused;
++            }
++            return;
++        }
++        valid=false;
++        std::memcpy(bits.data(),first,16*sizeof(float));
++        std::memcpy(bits.data()+16,second,16*sizeof(float));
++        for(const auto bit:bits)if(!Finite(bit)) {
++            ++stats.bypassed;compute();return;
++        }
++        compute();
++        if(fp()!=before) {++stats.bypassed;return;}
++        std::memcpy(result.data(),a,4*sizeof(float));
++        std::memcpy(result.data()+4,b,4*sizeof(float));
++        for(const auto bit:result)if(!Finite(bit)) {++stats.bypassed;return;}
++        mxcsr=before;
++        valid=true;
++    }
++};
++}

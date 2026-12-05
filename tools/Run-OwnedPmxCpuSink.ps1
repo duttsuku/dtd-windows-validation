@@ -11,8 +11,8 @@ $output=Join-Path $env:RUNNER_TEMP ('dtd-sink-'+[guid]::NewGuid().ToString('N')+
 $original=[Environment]::GetEnvironmentVariable('OMP_NUM_THREADS','Process')
 try {
     [Environment]::SetEnvironmentVariable('OMP_NUM_THREADS',$null,'Process')
-    & $sink.FullName | Set-Content -LiteralPath $output -Encoding utf8
-    python (Join-Path $PSScriptRoot 'verify_owned_pmx_cpu_sink.py') $output
+    & $sink.FullName --sdef-pair | Set-Content -LiteralPath $output -Encoding utf8
+    python (Join-Path $PSScriptRoot 'qualify_owned_sdef_pair.py') $output
 } finally {
     [Environment]::SetEnvironmentVariable('OMP_NUM_THREADS',$original,'Process')
     Remove-Item -LiteralPath $output -Force -ErrorAction SilentlyContinue

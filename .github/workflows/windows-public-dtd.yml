@@ -1,8 +1,8 @@
-name: Public DTD stock PMX CPU-only RAM sink
+name: Public DTD CPU-only SDEF pair shadow and comparison
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-pmx-cpu-sink-20261205]
+    branches: [diagnostics/night-sdef-pair-20261205]
 permissions:
   contents: read
 jobs:
@@ -25,10 +25,10 @@ jobs:
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
             if ($errors.Count) { throw ('Invalid hosted CPU-only syntax: '+$path) }
           }
-          python ./tools/verify_owned_pmx_cpu_sink.py --self-test
+          python -m py_compile ./tools/qualify_owned_sdef_pair.py
       - name: Compile CPU-only observer from stock product-applied skinning
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -CpuSinkProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -CpuSinkProbe -SdefPairProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -44,6 +44,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Measure native stock CPU skinning and RAM sink, without D3D
+      - name: Audit native SDEF shadow output before any reuse timing
         shell: pwsh
         run: ./tools/Run-OwnedPmxCpuSink.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

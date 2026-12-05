@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$CpuSinkProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$CpuSinkProbe,[switch]$SdefPairProbe)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -50,6 +50,15 @@ if ($CpuSinkProbe) {
     $p=Join-Path $Root 'diagnostics/pmx-cpu-sink.patch'
     git -C $Source apply --check $p
     git -C $Source apply $p
+}
+if ($SdefPairProbe) {
+    if (!$CpuSinkProbe) { throw 'SDEF pair observation is CPU-only.' }
+    foreach ($name in 'sdef-pair-product.patch','sdef-pair-cpu-hook.patch') {
+        $p=Join-Path $Root ('diagnostics/'+$name)
+        git -C $Source apply --check $p
+        git -C $Source apply $p
+    }
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(dtd_pmx_cpu_sink PRIVATE DTD_OWNED_SDEF_PAIR_PROBE=1)"
 }
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check

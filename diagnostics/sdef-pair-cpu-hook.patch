@@ -1,0 +1,215 @@
+--- a/tests/dtd_pmx_cpu_sink.cpp
++++ b/tests/dtd_pmx_cpu_sink.cpp
+@@ -19,6 +19,9 @@
+
+ namespace {
+ using namespace mikudancestudio;
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++namespace pair=sdef_pair_probe;
++#endif
+ constexpr unsigned N=24576, WorkCalls=512, WarmCalls=12;
+ using Main=mdl::SkinnedVertex<1>;
+ using Edge=mdl::EdgeVertex;
+@@ -110,6 +113,11 @@
+         std::memcpy(dest.b.p+i,src.b.p+i,sizeof(Edge));
+     }
+ }
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++__declspec(noinline) void skinPair(Sample& s,Output& out,pair::Request& req) {
++    SkinPmx<1>(s.model.get(),.137f,true,out.b.p,out.a.p,&req);
++}
++#endif
+ std::uint64_t digest(const Output& out) {
+     std::uint64_t h=14695981039346656037ull;
+     auto add=[&](const void* p,std::size_t size){
+@@ -220,15 +228,32 @@
+     if(!QueryPerformanceCounter(&q)||q.QuadPart<=0)throw std::runtime_error("QPC");
+     return q.QuadPart;
+ }
+-void phase(const char* name,Sample& s,Output& out,const Output& expected,Team& t,bool sinkOnly) {
++void phase(const char* name,Sample& s,Output& out,const Output& expected,Team& t,bool sinkOnly
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++           ,pair::Request* req=nullptr
++#endif
++           ) {
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++    pair::Counts experiment{};
++#endif
++    const auto perform=[&] {
++        if(sinkOnly) {sink(expected,out,t.n);return;}
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++        if(req) {skinPair(s,out,*req);return;}
++#endif
++        skin(s,out);
++    };
+     for(unsigned i=0;i<WarmCalls;++i) {
+-        if(sinkOnly)sink(expected,out,t.n);else skin(s,out);
++        perform();
+     }
+     t.witness(false);
+     const auto a=capture(t,true);
+     const auto q0=counter();
+     for(unsigned i=0;i<WorkCalls;++i) {
+-        if(sinkOnly)sink(expected,out,t.n);else skin(s,out);
++        perform();
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++        if(req)experiment.add(req->latest);
++#endif
+         std::atomic_signal_fence(std::memory_order_seq_cst);
+     }
+     const auto q1=counter();
+@@ -264,10 +289,91 @@
+         else std::fputs("null",stdout);
+         std::fputs("}",stdout);
+     }
+-    std::puts("]}");
+-}
+-}
+-int main() {
++    std::fputs("]",stdout);
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++    if(req) {
++        const bool actualB=std::strcmp(name,"sdef-reuse-b")==0;
++        if((actualB?experiment.reused<(9*experiment.vertices)/10:experiment.reused!=0) ||
++           experiment.shadowChecks || experiment.routeRejected || experiment.mismatches ||
++           experiment.vertices!=std::uint64_t(N)*WorkCalls ||
++           experiment.nativeConversions!=2*(experiment.vertices-experiment.reused) ||
++           experiment.lanes!=((1u<<t.n)-1))throw std::runtime_error("SDEF_TIMED_ROUTE");
++        std::printf(",\"pair\":{\"vertices\":%llu,\"native_conversions\":%llu,\"would_hits\":%llu,"
++                    "\"shadow_checks\":%llu,\"reused\":%llu,\"bypasses\":%llu,\"lane_mask\":%u}",
++            static_cast<unsigned long long>(experiment.vertices),
++            static_cast<unsigned long long>(experiment.nativeConversions),
++            static_cast<unsigned long long>(experiment.wouldHit),
++            static_cast<unsigned long long>(experiment.shadowChecks),
++            static_cast<unsigned long long>(experiment.reused),
++            static_cast<unsigned long long>(experiment.bypassed),experiment.lanes);
++    }
++#endif
++    std::puts("}");
++}
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++void verifyShadow(const pair::Request& req,Team& t,bool expectHighHit) {
++    const auto& c=req.latest;
++    if(c.routeRejected||c.vertices!=N||c.nativeConversions!=2*N||c.mismatches||c.reused||
++       c.wouldHit!=c.shadowChecks||c.lanes!=((1u<<t.n)-1)||
++       (expectHighHit?c.shadowChecks<(9*N)/10:c.shadowChecks>N/100))
++        throw std::runtime_error("SDEF_SHADOW_ROUTE");
++}
++void sdefComparison(Team& team,Sample& dense,Sample& bdef,Output& output,Output& expected,Output& bdefRef) {
++    Output stockAlternate;
++    dense.pose(true);
++    skin(dense,stockAlternate);
++    pair::Request shadowAlternate(pair::Mode::shadow);
++    skinPair(dense,output,shadowAlternate);
++    verifyShadow(shadowAlternate,team,true);
++    if(!same(output,stockAlternate)||digest(output)==digest(expected))
++        throw std::runtime_error("SDEF_ALTERNATE_PARITY");
++    dense.pose(false);
++    pair::Request shadow(pair::Mode::shadow);
++    skinPair(dense,output,shadow);
++    verifyShadow(shadow,team,true);
++    const auto denseParity=same(output,expected)&&wellformed(output,dense);
++    const auto token=shadow.authorizeAfterShadow(denseParity);
++    pair::Request use(pair::Mode::reuse,token);
++    if(!denseParity||!use.permits(dense.model.get())||use.permits(bdef.model.get()))
++        throw std::runtime_error("SDEF_SHADOW_AUTHORIZATION");
++
++    // BDEF2 must not enter the cache even in an explicit shadow request.
++    pair::Request bShadow(pair::Mode::shadow);
++    skinPair(bdef,output,bShadow);
++    if(!same(output,bdefRef)||bShadow.latest.vertices||bShadow.latest.nativeConversions||
++       bShadow.latest.lanes||bShadow.latest.wouldHit||bShadow.latest.reused)
++        throw std::runtime_error("SDEF_BDEF_BYPASS");
++
++    // Independent negative: sorted work slices see ordered pair alternation,
++    // with distinct matrices on both indices. Compare only this same input.
++    Sample alternating(true);
++    for(unsigned i=1;i<N;i+=2)std::swap(alternating.v[i].bone[0],alternating.v[i].bone[1]);
++    skin(alternating,stockAlternate);
++    pair::Request low(pair::Mode::shadow);
++    skinPair(alternating,output,low);
++    verifyShadow(low,team,false);
++    if(!same(output,stockAlternate)||!wellformed(output,alternating))
++        throw std::runtime_error("SDEF_LOW_HIT_PARITY");
++
++    skinPair(dense,output,use);
++    if(!same(output,expected)||!wellformed(output,dense)||use.latest.routeRejected||
++       use.latest.reused<(9*N)/10||use.latest.nativeConversions!=2*(N-use.latest.reused))
++        throw std::runtime_error("SDEF_BEFORE_TIMING_PARITY");
++    std::printf("{\"parity\":\"both_poses_stock_shadow_and_frozen_reuse\","
++                "\"shadow_checks_first\":%llu,\"shadow_checks_alternate\":%llu,"
++                "\"low_hit_shadow_checks\":%llu,\"bdef_probe_vertices\":0}\n",
++       static_cast<unsigned long long>(shadow.latest.shadowChecks),
++       static_cast<unsigned long long>(shadowAlternate.latest.shadowChecks),
++       static_cast<unsigned long long>(low.latest.shadowChecks));
++    pair::Request off(pair::Mode::stock);
++    phase("sdef-off-a1",dense,output,expected,team,false,&off);
++    phase("sdef-reuse-b",dense,output,expected,team,false,&use);
++    phase("sdef-off-a2",dense,output,expected,team,false,&off);
++    std::puts("PASS CPU-only SDEF pair scout: qualified native shadow and same-IR RAM output");
++}
++#endif
++}
++int main(int argc,char** argv) {
+     try {
+         if(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)<3)throw std::runtime_error("EXPECTED_NATIVE_TEAM");
+         Team t;
+@@ -275,13 +381,57 @@
+         Output out,sRef,bRef;
+         pinExpected(sdef,out,sRef,t.n);pinExpected(bdef,out,bRef,t.n);
+         if(same(sRef,bRef))throw std::runtime_error("BRANCH_CONTRAST_UNRESOLVED");
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++        if(argc==2 && std::strcmp(argv[1],"--sdef-pair")==0) {
++            sdefComparison(t,sdef,bdef,out,sRef,bRef);
++            return 0;
++        }
++#endif
++        (void)argv;
++        if(argc!=1)throw std::runtime_error("UNEXPECTED_PMXSINK_ARGUMENTS");
+         phase("sdef-a1",sdef,out,sRef,t,false);
+         phase("bdef2",bdef,out,bRef,t,false);
+         phase("sdef-a2",sdef,out,sRef,t,false);
+         phase("ram-sink",sdef,out,sRef,t,true);
+         std::puts("PASS CPU-only PMX stock sink: equal bounded write volume, actual production body, no device");
+-    } catch(const std::runtime_error&) {
++    } catch(const std::runtime_error& e) {
++#ifdef DTD_SDEF_PAIR_CPU_ONLY
++        const char* reason="REJECT_UNCLASSIFIED";
++        const char* const known[]={
++            "PROCESS_CLOCK",
++            "THREAD_IDENTITY",
++            "TEAM_WIDTH",
++            "THREAD_HANDLE",
++            "TEAM_WIDTH_DRIFT",
++            "TEAM_TID",
++            "TEAM_TID_DUP",
++            "TEAM_TID_DRIFT",
++            "RAM_OUTPUT_COVERAGE",
++            "POSE_STATE_PROOF",
++            "SINK_BYTES",
++            "QPC",
++            "TIMED_OUTPUT_BYTES",
++            "QPC_RANGE",
++            "PROCESS_TIME_DRIFT",
++            "PROCESS_CPU_UNRESOLVED",
++            "THREAD_TIME_DRIFT",
++            "SDEF_TIMED_ROUTE",
++            "SDEF_SHADOW_ROUTE",
++            "SDEF_ALTERNATE_PARITY",
++            "SDEF_SHADOW_AUTHORIZATION",
++            "SDEF_BDEF_BYPASS",
++            "SDEF_LOW_HIT_PARITY",
++            "SDEF_BEFORE_TIMING_PARITY",
++            "EXPECTED_NATIVE_TEAM",
++            "BRANCH_CONTRAST_UNRESOLVED",
++            "UNEXPECTED_PMXSINK_ARGUMENTS"
++        };
++        for(const auto* k:known) if(std::strcmp(k,e.what())==0) {reason=k;break;}
++        std::fprintf(stderr,"CPU-only PMX scout rejected; safe gate %s.\n",reason);
++#else
++        (void)e;
+         std::fputs("CPU-only PMX scout rejected native timing/identity/output parity; no accepted results.\n",stderr);
++#endif
+         return 2;
+     } catch(const std::bad_alloc&) {
+         std::fputs("CPU-only PMX scout allocation failed; no accepted results.\n",stderr);
