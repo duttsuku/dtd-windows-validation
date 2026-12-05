@@ -79,24 +79,37 @@ public static class Core01ReadOnlyMenu {
  [DllImport("user32")] static extern IntPtr GetSubMenu(IntPtr h,int index);
  [DllImport("user32")] static extern uint GetMenuItemID(IntPtr h,int index);
  [DllImport("user32")] static extern uint GetMenuState(IntPtr h,uint index,uint flag);
- static void Scan(IntPtr m,int depth,ref int found,ref bool active) {
+ [DllImport("user32",ExactSpelling=true,CharSet=CharSet.Unicode)]
+ static extern int GetMenuStringW(IntPtr h,uint index,System.Text.StringBuilder label,int cap,uint flag);
+ static bool Scan(IntPtr m,int depth,ref int found,ref string observed) {
+   if(depth>8) return false;
    int count=GetMenuItemCount(m);
-   if(depth>8 || count<0 || count>256) throw new InvalidOperationException("core01_unbounded_menu");
-   for(int j=0;j<count;j++) {
+   if(count<0||count>256) return false;
+   for(int j=0;j<count;j++){
      IntPtr sub=GetSubMenu(m,j);
-     if(sub!=IntPtr.Zero) { Scan(sub,depth+1,ref found,ref active); continue; }
-     if(GetMenuItemID(m,j)!=40022) continue;
+     if(sub!=IntPtr.Zero){if(!Scan(sub,depth+1,ref found,ref observed))return false;continue;}
+     if(GetMenuItemID(m,j)!=40022)continue;
      found++;
      uint state=GetMenuState(m,(uint)j,0x400);
-     active=state!=uint.MaxValue && (state&11u)==8u;
+     var label=new System.Text.StringBuilder(96);
+     if(state==uint.MaxValue||GetMenuStringW(m,(uint)j,label,label.Capacity,0x400)<=0){
+       observed="autosave_unreadable"; continue;
+     }
+     string text=label.ToString();
+     string language;
+     if(text=="Save assignments automatically")language="en";
+     else if(text=="\u5272\u308A\u5F53\u3066\u3092\u81EA\u52D5\u4FDD\u5B58\u3059\u308B")language="ja";
+     else {observed="autosave_wrong_label";continue;}
+     observed=(state&3u)!=0?"autosave_disabled":(state&8u)==0?"autosave_unchecked":"checked_"+language;
    }
+   return true;
  }
- public static bool Checked(IntPtr editor) {
+ public static string Observe(IntPtr editor) {
    var menu=GetMenu(editor);
-   if(menu==IntPtr.Zero) return false;
-   int found=0;bool active=false;
-   Scan(menu,0,ref found,ref active);
-   return found==1&&active;
+   if(menu==IntPtr.Zero)return "menubar_missing";
+   int found=0;string state="autosave_missing";
+   if(!Scan(menu,0,ref found,ref state))return "menus_unreadable";
+   return found>1?"autosave_duplicate":state;
  }
 }
 '@
@@ -200,7 +213,31 @@ public static class Core01ShareModal {
         Start-Sleep -Milliseconds 30
       }while($watch.ElapsedMilliseconds -lt 12000)
       Window-Guard
-      if(!(Ready) -or ![Core01ReadOnlyMenu]::Checked($h)){throw 'core01_share_initial_mode'}
+      # MME registration may insert and sync its menu after the first ready main window.
+      $modeClock=[Diagnostics.Stopwatch]::StartNew()
+      $previousMode='';$initialMode=''
+      do{
+        Window-Guard
+        if(![DtdMultiVmdUiFrame41]::NoOwnedModal($h,$id)){$mode='editor_owned_modal'}
+        elseif(![DtdPublicWindow]::IsWindowEnabled($h)){$mode='editor_disabled'}
+        elseif(![DtdMultiVmdUiFrame41]::EditorForeground($h)){$mode='editor_not_foreground'}
+        else{$mode=[Core01ReadOnlyMenu]::Observe($h)}
+        if($mode -cin @('autosave_duplicate','autosave_wrong_label')){
+           throw "core01_share_initial_mode/$Arm/$mode"
+        }
+        if($mode -cin @('checked_en','checked_ja') -and $mode -ceq $previousMode){
+           $initialMode=$mode
+           break
+        }
+        $previousMode=$mode
+        Start-Sleep -Milliseconds 35
+      }while($modeClock.ElapsedMilliseconds -lt 1800)
+      if(!$initialMode){
+         $reason=if($mode -cin @('checked_en','checked_ja')){'checked_but_unstable'}else{$mode}
+         throw "core01_share_initial_mode/$Arm/$reason"
+      }
+      Window-Guard
+      if(!(Ready)){throw "core01_share_initial_mode/$Arm/editor_changed_after_read"}
       $ui=[UvColorNative]::new($h,$id)
       if(![DtdPublicWindow]::OpenModelPicker($h,$id)){throw 'core01_share_model_command'}
       $pick=[IntPtr]::Zero;$watch.Restart()
@@ -225,7 +262,8 @@ public static class Core01ShareModal {
       $ui.Model()
       if($lane -ne 1){$ui.Map($fx,$false)}
       $ui.FrameZero()
-      if(![Core01ReadOnlyMenu]::Checked($h)){throw 'core01_share_autosave_not_checked'}
+      $saveMode=[Core01ReadOnlyMenu]::Observe($h)
+      if($saveMode -cne $initialMode){throw "core01_share_before_save_mode/$Arm/$saveMode"}
       $submitted=Submit-OwnedCore01ShareSaveAs -App $app -Editor $h -Thread $thread -OwnedRoot $root -Project $project
       $wanted='MikuDanceStudio ['+$project+']'
       $watch.Restart()
