@@ -1,8 +1,8 @@
-name: Public DTD native PMM EMM autoload and real draw controls
+name: Public DTD owned stock pacing QPC wall phases
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-core01-native-draw-20261206]
+    branches: [diagnostics/night-stock-pacing-qpc-20261206]
 permissions:
   contents: read
 jobs:
@@ -25,13 +25,13 @@ jobs:
       - name: Verify residual parser and native PowerShell syntax
         shell: pwsh
         run: |
-          python -m py_compile ./tools/core01-native-draw/core01-native-reducer.py
+          python -m unittest discover -s tools/stock-pace-owned -p 'test_*.py' -v
           python ./tools/pump_parse.py --self-test
           python ./tools/make_owned_uv_colors.py
           python -m py_compile ./tools/qualify_owned_uv_colors.py ./tools/freeze_owned_uv_regions.py
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/UvColorNative.cs').Path
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in @('tools/Build-PublicDTD.ps1','tools/Run-OwnedCore01NativeDrawReopen.ps1') + @(Get-ChildItem -LiteralPath 'tools/core01-native-draw' -Filter '*.ps1' | ForEach-Object FullName)) {
+          foreach ($path in @('tools/Build-PublicDTD.ps1','tools/Run-IsolatedStockPaceCampaign.ps1','tools/stock-pace-owned/Run-OwnedPacingSupervisor.ps1') + @(Get-ChildItem -LiteralPath 'tools/core01-native-draw' -Filter '*.ps1' | ForEach-Object FullName)) {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -39,7 +39,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -Core01DrawReopen -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -StockPace -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -55,6 +55,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Verify actual ordinary Save As pair and fresh positive / no-sidecar reopen
+      - name: Measure stock playback wall phases on fixed matched scenes
         shell: pwsh
-        run: ./tools/Run-OwnedCore01NativeDrawReopen.ps1 -EnableHeldNativeDrawReopen -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-IsolatedStockPaceCampaign.ps1 -EnableHostedPacingDiagnostic -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

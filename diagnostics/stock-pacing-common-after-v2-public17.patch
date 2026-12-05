@@ -1,0 +1,424 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -373,6 +373,12 @@
+     ${CMAKE_CURRENT_SOURCE_DIR}/include          # d3dx_api.hpp (typed forwarding to PE imports)
+ )
+ target_compile_definitions(MMEffect PUBLIC MIKUDANCESTUDIO_MME_EMBEDDED=1)
++option(DTD_VALIDATION_PACING_COMMON "Enable the common owned playback witness" OFF)
++if (DTD_VALIDATION_PACING_COMMON)
++    target_compile_definitions(mikudancestudio_core PUBLIC DTD_VALIDATION_PACING_COMMON=1)
++    target_compile_definitions(MMEffect PRIVATE DTD_VALIDATION_PACING_COMMON=1)
++    target_include_directories(MMEffect PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app)
++endif()
+ target_link_libraries(MMEffect PUBLIC D3DXRuntime)
+ target_link_libraries(MMEffect PRIVATE
+     user32       # Windows, menus and messages
+--- a/src/main/winmain.cpp
++++ b/src/main/winmain.cpp
+@@ -23,6 +23,9 @@
+ #include "mikudancestudio/globals.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
++#ifdef DTD_VALIDATION_PACING_COMMON
++#include "../app/pacing_common.hpp"
++#endif
+ #include "mme_host_api.h"
+ #ifdef DTD_VALIDATION_PACING_TAPE
+ #include "../app/pacing_tape.hpp"
+@@ -72,6 +75,9 @@
+     if (!InitMainWindowAndD3D(g_Block, hInstance, nShowCmd)) // 0x47A5B0
+         return 0;
+ 
++#ifdef DTD_VALIDATION_PACING_COMMON
++    dtd_pace_common::Arm();
++#endif
+     MSG msg;
+     std::uint32_t timeHigh = 0;    // v7/ebp - high 32 bits of last tick
+     DWORD timeLow = timeGetTime(); // Time/ebx
+@@ -213,6 +219,9 @@
+     dtd_pacing_tape::Finish();
+ #endif
+ 
++#ifdef DTD_VALIDATION_PACING_COMMON
++    dtd_pace_common::Finish();
++#endif
+     if (g_Block != nullptr) {
+         MMDApp* victim = g_Block;
+         ShutdownCleanup(g_Block); // 0x462C40
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -53,6 +53,9 @@
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+ #include "frame_state_dump.hpp"
++#ifdef DTD_VALIDATION_PACING_COMMON
++#include "pacing_common.hpp"
++#endif
+ #ifdef DTD_VALIDATION_PACING_TAPE
+ #include "pacing_tape.hpp"
+ #endif
+@@ -330,6 +333,9 @@
+ }
+ 
+ void FrameDriver(MMDApp* app) {
++#ifdef DTD_VALIDATION_PACING_COMMON
++    dtd_pace_common::Frame dtdCommonFrame(*app);
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+     // DIAGNOSTIC ONLY: append a tick per pass to prove liveness of the
+     // frame driver in real-time runs (stderr is unavailable in the GUI
+--- a/src/render/model_renderers.cpp
++++ b/src/render/model_renderers.cpp
+@@ -17,6 +17,9 @@
+ 
+ #include "fx_slots.hpp"
+ #include "model_materials.hpp"
++#ifdef DTD_VALIDATION_PACING_COMMON
++#include "../app/pacing_common.hpp"
++#endif
+ #include "mikudancestudio/d3dx_api.hpp"
+ #include "mikudancestudio/mme_bridge.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+@@ -852,6 +855,9 @@
+                         DumpMaterialState(app, device, model, record, i, firstIndex);
+                         stateDumped = true;
+                     }
++#ifdef DTD_VALIDATION_PACING_COMMON
++                    dtd_pace_common::Primary dtdCommonPrimary(*app, state, device, i, firstIndex, indexCount);
++#endif
+                     mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
+                                               firstIndex, indexCount / 3);
+                 };
+--- a/src/render/mme/mme_bridge.cpp
++++ b/src/render/mme/mme_bridge.cpp
+@@ -28,6 +28,9 @@
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mme_host_api.h"
+ #include "mesh_subset.hpp"
++#ifdef DTD_VALIDATION_PACING_COMMON
++#include "../../app/pacing_common.hpp"
++#endif
+ 
+ // Internal direct access from src/exports/effect_api.cpp (extern "C", not exported): original model/accessory
+ // wide-character paths. Injected into MMEffect.dll through MmeHostSetPathProviders (equivalent to
+@@ -226,7 +229,21 @@
+         MmeHostSetDrawnWindow(destinationWindow != nullptr ? destinationWindow
+                                                            : static_cast<HWND>(app->Hwnd()));
+     }
++#ifdef DTD_VALIDATION_PACING_COMMON
++    const HRESULT hr = device->Present(source, destination, destinationWindow, dirtyRegion);
++    if (dtd_pace_common::current != nullptr) {
++        const auto dimension = [](LONG a, LONG b) -> std::int32_t {
++            const auto d = static_cast<std::int64_t>(a) - b;
++            return d > 0 && d <= 65535 ? static_cast<std::int32_t>(d) : 0;
++        };
++        dtd_pace_common::Present(device, reinterpret_cast<std::uintptr_t>(destinationWindow),
++            static_cast<std::int32_t>(hr), destination ? dimension(destination->right,destination->left) : 0,
++            destination ? dimension(destination->bottom,destination->top) : 0);
++    }
++    return hr;
++#else
+     return device->Present(source, destination, destinationWindow, dirtyRegion);
++#endif
+ }
+ 
+ void PreRenderTargetCopy(MMDApp* app, IDirect3DDevice9* device, IDirect3DSurface9* source) {
+@@ -248,9 +265,19 @@
+ HRESULT DrawIndexedPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, int base_vertex_index,
+                              unsigned int min_vertex_index, unsigned int vertex_count,
+                              unsigned int start_index, unsigned int primitive_count) {
++#ifdef DTD_VALIDATION_PACING_COMMON
++    if (!g_deviceRegistered) {
++        const HRESULT hr = device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index, vertex_count,
++                                                       start_index, primitive_count);
++        dtd_pace_common::Draw(device, static_cast<unsigned>(type), base_vertex_index, min_vertex_index,
++            vertex_count, start_index, primitive_count, static_cast<std::int32_t>(hr), 2);
++        return hr;
++    }
++#else
+     if (!g_deviceRegistered)
+         return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index, vertex_count,
+                                             start_index, primitive_count);
++#endif
+     return MmeHostDrawIndexedPrimitive(device, type, base_vertex_index, min_vertex_index,
+                                        vertex_count, start_index, primitive_count);
+ }
+--- a/src/window/wm_paint.cpp
++++ b/src/window/wm_paint.cpp
+@@ -30,6 +30,9 @@
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
++#ifdef DTD_VALIDATION_PACING_COMMON
++#include "../app/pacing_common.hpp"
++#endif
+ #ifdef DTD_VALIDATION_PACING_TAPE
+ #include "../app/pacing_tape.hpp"
+ #endif
+@@ -414,7 +417,14 @@
+     {
+         dtd_pacing_tape::PaintDriver pacingPaintDriver;
+ #endif
++#ifdef DTD_VALIDATION_PACING_COMMON
++    {
++        dtd_pace_common::Paint dtdCommonPaint;
++#endif
+         FrameDriver(app); // 0x46B090
++#ifdef DTD_VALIDATION_PACING_COMMON
++    }
++#endif
+ #ifdef DTD_VALIDATION_PACING_TAPE
+     }
+ #endif
+--- a/third_party/mmeffect/src/mmeffect/callbacks.cpp
++++ b/third_party/mmeffect/src/mmeffect/callbacks.cpp
+@@ -39,6 +39,9 @@
+ #include "model_data.h"
+ #include "pass_planner.h"
+ #include "render_snapshot.h"
++#ifdef DTD_VALIDATION_PACING_COMMON
++#include "pacing_common.hpp"
++#endif
+ #include "sas_exec.h"     // SasExecuteTechnique + the host geometry-draw record
+ 
+ namespace {
+@@ -73,9 +76,16 @@
+         }
+         if (device != nullptr) {
+             // device slot 0x290 = DrawIndexedPrimitive pass-through [L49].
++#ifdef DTD_VALIDATION_PACING_COMMON
++            const HRESULT hr = device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(type),
++                 baseVertexIndex, minVertexIndex, vertexCount, startIndex, primitiveCount);
++            dtd_pace_common::Draw(device, type, baseVertexIndex, minVertexIndex, vertexCount,
++                 startIndex, primitiveCount, static_cast<std::int32_t>(hr), 1);
++#else
+             device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(type),
+                                          baseVertexIndex, minVertexIndex,
+                                          vertexCount, startIndex, primitiveCount);
++#endif
+         }
+         return;
+     }
+--- /dev/null
++++ b/src/app/pacing_common.hpp
+@@ -0,0 +1,220 @@
++#pragma once
++
++#include <Windows.h>
++#include <cstdint>
++#include <cstdio>
++#include <cwchar>
++#include <cstring>
++
++namespace dtd_pace_common {
++constexpr unsigned kCapacity = 8192;
++struct Record {
++    std::int64_t begin=0, end=0, present_qpc=0;
++    std::uintptr_t hwnd=0, device=0, model=0;
++    unsigned flags=0, attempts=0, draws=0, branch_mask=0, presents=0;
++    unsigned cap_bits=0, cursor_bits=0, root_x_bits=0, vertices=0, triangles=0, index_width=0;
++    std::int32_t present_hr=0, width=0, height=0;
++};
++struct State {
++    wchar_t tape[MAX_PATH]{}, path[256]{};
++    DWORD pid=0, tid=0, path_len=0;
++    std::uint64_t birth=0;
++    std::uintptr_t owner_hwnd=0;
++    std::int64_t frequency=0;
++    unsigned vertices=0, triangles=0, n=0;
++    bool armed=false, started=false, stopped=false, overflow=false, bad_clock=false;
++    Record records[kCapacity]{};
++};
++inline State state;
++inline thread_local Record* current=nullptr;
++inline thread_local unsigned paint_depth=0;
++inline thread_local bool scoped_primary=false;
++
++inline unsigned Bits(float x) noexcept {
++    unsigned bits{};
++    static_assert(sizeof(bits)==sizeof(x));
++    std::memcpy(&bits,&x,sizeof(bits));
++    return bits;
++}
++inline std::int64_t Tick() noexcept {
++    LARGE_INTEGER q{};
++    if (!QueryPerformanceCounter(&q) || q.QuadPart<=0) {
++        state.bad_clock=true;
++        return 0;
++    }
++    return q.QuadPart;
++}
++inline void Arm() noexcept {
++    wchar_t role[12]{};
++    const DWORD p=GetEnvironmentVariableW(L"DTD_PACING_COMMON_TAPE",state.tape,MAX_PATH);
++    if (p==0 || p>=MAX_PATH) return;
++    const DWORD n=GetEnvironmentVariableW(L"DTD_PACING_COMMON_MODEL",state.path,256);
++    const DWORD r=GetEnvironmentVariableW(L"DTD_PACING_COMMON_ROLE",role,12);
++    if (n==0 || n>=256 || r==0 || r>=12) return;
++    if (std::wcscmp(role,L"small")==0) {
++        state.vertices=64; state.triangles=98;
++    } else if (std::wcscmp(role,L"deep")==0) {
++        state.vertices=16384; state.triangles=32258;
++    } else return;
++    LARGE_INTEGER f{};
++    FILETIME birth{}, exit{}, kernel{}, user{};
++    if (!QueryPerformanceFrequency(&f) || f.QuadPart<=0 ||
++        !GetProcessTimes(GetCurrentProcess(),&birth,&exit,&kernel,&user)) return;
++    state.birth=(static_cast<std::uint64_t>(birth.dwHighDateTime)<<32) | birth.dwLowDateTime;
++    if (state.birth==0) return;
++    state.pid=GetCurrentProcessId(); state.tid=GetCurrentThreadId();
++    state.frequency=f.QuadPart; state.path_len=n; state.armed=true;
++}
++class Paint {
++    const bool active_;
++public:
++    Paint() noexcept : active_(state.armed) { if (active_) ++paint_depth; }
++    ~Paint() noexcept { if (active_) --paint_depth; }
++    Paint(Paint const&)=delete;
++    Paint& operator=(Paint const&)=delete;
++};
++
++class Frame {
++    Record sample_{};
++    Record* prior_=nullptr;
++    bool old_primary_=false, enabled_=false, stop_=false;
++public:
++    template<class App> explicit Frame(App& app) noexcept {
++        if (!state.armed || state.stopped || GetCurrentThreadId()!=state.tid) return;
++        const bool playback=app.PlaybackActive()!=0;
++        if (!state.started && !playback) return;
++        const auto hwnd=reinterpret_cast<HWND>(app.Hwnd());
++        bool hwnd_valid=hwnd!=nullptr;
++        if (hwnd_valid && state.owner_hwnd==0) {
++            DWORD pid=0;
++            hwnd_valid=(GetWindowThreadProcessId(hwnd,&pid)==state.tid && pid==state.pid);
++            if (hwnd_valid) state.owner_hwnd=reinterpret_cast<std::uintptr_t>(hwnd);
++        }
++        hwnd_valid = hwnd_valid && state.owner_hwnd==reinterpret_cast<std::uintptr_t>(hwnd);
++        state.started=true;
++        enabled_=true;
++        stop_=!playback && current==nullptr;
++        prior_=current; old_primary_=scoped_primary; scoped_primary=false;
++        current=&sample_;
++        sample_.begin=Tick();
++        sample_.hwnd=reinterpret_cast<std::uintptr_t>(hwnd);
++        sample_.flags=(playback?1u:0u) | (paint_depth?2u:0u) | (prior_?4u:0u)
++            | ((app.RecordingWindow()!=nullptr || app.FrameStepPlayback()!=0)?8u:0u)
++            | ((app.FullscreenMode()!=0 || app.FloatingWindow()!=nullptr)?16u:0u) | (hwnd_valid?0u:32u);
++        sample_.cap_bits=Bits(app.FpsLimit());
++    }
++    Frame(Frame const&)=delete;
++    Frame& operator=(Frame const&)=delete;
++    ~Frame() noexcept {
++        if (!enabled_) return;
++        sample_.end=Tick();
++        current=prior_; scoped_primary=old_primary_;
++        if (sample_.begin<=0 || sample_.end<sample_.begin) state.bad_clock=true;
++        if (state.n==kCapacity) {
++            state.overflow=true; state.stopped=true;
++            return;
++        }
++        state.records[state.n++]=sample_;
++        if (stop_) state.stopped=true;
++    }
++};
++
++class Primary {
++    const bool old_;
++public:
++    template<class App, class Model, class Device>
++    Primary(App& app, Model const& m, Device* device, unsigned subset,
++            unsigned start, unsigned indices) noexcept : old_(scoped_primary) {
++        scoped_primary=false;
++        auto* c=current;
++        if (c==nullptr || c->flags!=1 || subset!=0 || start!=0 || indices!=3*state.triangles ||
++            !device || c->hwnd!=reinterpret_cast<std::uintptr_t>(app.Hwnd()) ||
++            m.loadComplete==0 || m.physicsMode!=2 || m.rawVertices!=nullptr || !m.pmxVertices ||
++            m.vertexCount!=state.vertices || m.indexCount!=indices || m.pmxVertexIndexSize!=4 || m.materialCount!=1 ||
++            m.boneCount!=1 || !m.boneTable || m.boneTable[0].parent!=-1 ||
++            std::memcmp(m.name,"DTD Pace Grid",sizeof("DTD Pace Grid"))!=0 ||
++            std::memcmp(m.boneTable[0].name,"Root",sizeof("Root"))!=0 ||
++            m.path[state.path_len]!=L'\0' || std::wmemcmp(m.path,state.path,state.path_len)!=0) return;
++        const auto model=reinterpret_cast<std::uintptr_t>(&m);
++        const auto dev=reinterpret_cast<std::uintptr_t>(device);
++        if (c->model!=0 && (c->model!=model || c->device!=dev)) {
++            c->flags|=32u; return;
++        }
++        c->model=model; c->device=dev;
++        c->vertices=m.vertexCount; c->triangles=indices/3; c->index_width=m.pmxVertexIndexSize;
++        c->cursor_bits=Bits(app.PlaybackCursorSeconds());
++        c->root_x_bits=Bits(m.boneTable[0].matWorld[12]);
++        scoped_primary=true;
++    }
++    Primary(Primary const&)=delete;
++    Primary& operator=(Primary const&)=delete;
++    ~Primary() noexcept { scoped_primary=old_; }
++};
++
++inline void Draw(void const* device, unsigned type, int base, unsigned min_vertex,
++                 unsigned vertices, unsigned start_index, unsigned primitives,
++                 std::int32_t raw_hr, unsigned branch) noexcept {
++    auto* c=current;
++    if (!c || !scoped_primary) return;
++    constexpr unsigned triangle_list=4; // D3DPT_TRIANGLELIST
++    if (c->device!=reinterpret_cast<std::uintptr_t>(device) ||
++        type!=triangle_list || base!=0 || min_vertex!=0 || vertices!=state.vertices ||
++        start_index!=0 || primitives!=state.triangles || (branch!=1 && branch!=2)) {
++        c->flags|=32u; return;
++    }
++    ++c->attempts; c->branch_mask|=branch;
++    if (raw_hr==0) ++c->draws; // exact D3D_OK, not SUCCEEDED
++}
++
++inline void Present(void const* device, std::uintptr_t hwnd, std::int32_t raw_hr,
++                    std::int32_t width, std::int32_t height) noexcept {
++    auto* c=current;
++    if (!c) return;
++    if (hwnd!=c->hwnd || (c->device!=0 &&
++        c->device!=reinterpret_cast<std::uintptr_t>(device)))
++        c->flags|=32u;
++    ++c->presents;
++    c->present_qpc=Tick();
++    c->present_hr=raw_hr;
++    c->width=width; c->height=height;
++}
++
++inline bool Write(HANDLE output,const char* b,int n,unsigned max) noexcept {
++    if (n<0 || static_cast<unsigned>(n)>=max) return false;
++    DWORD wrote=0;
++    return WriteFile(output,b,static_cast<DWORD>(n),&wrote,nullptr) && wrote==static_cast<DWORD>(n);
++}
++inline void Finish() noexcept {
++    if (!state.armed) return;
++    HANDLE output=CreateFileW(state.tape,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++    if (output==INVALID_HANDLE_VALUE) return;
++    char line[640]{};
++    int n=std::snprintf(line,sizeof line,
++        "DTD_PACING_COMMON_V1,%lu,%lu,%llu,%lld,%u,%u,%u,%u\n"
++        "begin_qpc,end_qpc,present_qpc,hwnd,device_token,model_token,flags,cap_bits,cursor_bits,root_x_bits,vertices,triangles,index_width,dip_attempts,dip_ok,branch_mask,present_attempts,present_hr,width,height\n",
++        static_cast<unsigned long>(state.pid),static_cast<unsigned long>(state.tid),
++        static_cast<unsigned long long>(state.birth),static_cast<long long>(state.frequency),
++        state.n,kCapacity,state.overflow?1u:0u,state.bad_clock?1u:0u);
++    bool ok=Write(output,line,n,sizeof line);
++    for (unsigned i=0;ok && i<state.n;++i) {
++        const Record& c=state.records[i];
++        // Ordinal local tokens: raw pointers never leave the process.
++        auto token=[i](std::uintptr_t value,bool model) noexcept {
++            if (!value) return 0u;
++            for (unsigned j=0;j<=i;++j)
++                if ((model?state.records[j].model:state.records[j].device)==value) return j+1;
++            return 0u;
++        };
++        n=std::snprintf(line,sizeof line,
++             "%lld,%lld,%lld,%llu,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%d\n",
++             static_cast<long long>(c.begin),static_cast<long long>(c.end),
++             static_cast<long long>(c.present_qpc),static_cast<unsigned long long>(c.hwnd),
++             token(c.device,false),token(c.model,true),c.flags,c.cap_bits,c.cursor_bits,c.root_x_bits,
++             c.vertices,c.triangles,c.index_width,c.attempts,c.draws,c.branch_mask,c.presents,
++             c.present_hr,c.width,c.height);
++        ok=Write(output,line,n,sizeof line);
++    }
++    const bool closed=CloseHandle(output)!=FALSE;
++    if (!ok || !closed) DeleteFileW(state.tape);
++}
++} // namespace dtd_pace_common

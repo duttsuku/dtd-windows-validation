@@ -1,0 +1,475 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -232,6 +232,11 @@
+ # contains none of that code.  Turn ON only while running A/B sessions:
+ #   cmake -B build-x64/diag -DMIKUDANCESTUDIO_DIAG=ON ..
+ # ---------------------------------------------------------------------------
++option(DTD_VALIDATION_PACING_TAPE "Enable opt-in stock pacing observation" OFF)
++if (DTD_VALIDATION_PACING_TAPE)
++    target_compile_definitions(mikudancestudio_core PUBLIC DTD_VALIDATION_PACING_TAPE=1)
++endif()
++
+ option(MIKUDANCESTUDIO_DIAG
+        "Compile the porting-era diagnostics probes (MIKUDANCESTUDIO_* env dumps/traces)" OFF)
+ if (MIKUDANCESTUDIO_DIAG)
+--- a/src/main/winmain.cpp
++++ b/src/main/winmain.cpp
+@@ -24,6 +24,9 @@
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mme_host_api.h"
++#ifdef DTD_VALIDATION_PACING_TAPE
++#include "../app/pacing_tape.hpp"
++#endif
+ 
+ // GetCommandLineW includes argv[0], unlike the ANSI WinMain argument.
+ static const wchar_t* StartupArguments(const wchar_t* line)
+@@ -88,16 +91,32 @@
+     std::uint64_t statsLoops = 0, statsMsgs = 0, statsPumps = 0;
+     double statsSleepMs = 0.0, statsPumpMs = 0.0;
+ #endif
++#ifdef DTD_VALIDATION_PACING_TAPE
++    dtd_pacing_tape::Arm();
++#endif
+     while (msg.message != WM_QUIT) { // 18
+         if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
++#ifdef DTD_VALIDATION_PACING_TAPE
++            {
++            dtd_pacing_tape::Row pacingDispatch(dtd_pacing_tape::Kind::Dispatch, msg.message);
++#endif
+             TranslateMessage(&msg);
+             DispatchMessageA(&msg);
++#ifdef DTD_VALIDATION_PACING_TAPE
++            }
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+             if (pumpStats != nullptr)
+                 ++statsMsgs;
+ #endif
+         } else {
++#ifdef DTD_VALIDATION_PACING_TAPE
++            dtd_pacing_tape::Frame pacingFrame(dtd_pacing_tape::FrameFlags(*app));
++#endif
+             std::uint32_t nowLow = timeGetTime(); // v9
++#ifdef DTD_VALIDATION_PACING_TAPE
++            pacingFrame.row.B(nowLow);
++#endif
+             std::uint32_t nowHigh = 0;            // v10
+             // v13 = (now - last) * 0.001.  x64 0x7FF7CB4FB4B0..0x7FF7CB4FB4B8:
+             // the subtraction runs against the FULL 64-bit last tick
+@@ -115,12 +134,25 @@
+ #ifdef MIKUDANCESTUDIO_DIAG
+                 DWORD pre = timeGetTime();
+ #endif
++#ifdef DTD_VALIDATION_PACING_TAPE
++                dtd_pacing_tape::Row pacingSleep(dtd_pacing_tape::Kind::Sleep);
++#endif
+                 Sleep(static_cast<DWORD>(sleepSec * 1000.0f));
++#ifdef DTD_VALIDATION_PACING_TAPE
++                pacingSleep.Close();
++#endif
+                 // x64 0x7FF7CB4FB4FD: divss by the same 0.001f slot, then
+                 // cvttss2si r64.  Float division, not double: the last-ulp
+                 // difference is magnified by the truncation below.
+                 std::uint64_t addMs =
+                     static_cast<std::uint64_t>(static_cast<std::int64_t>(sleepSec / 0.001f));
++#ifdef DTD_VALIDATION_PACING_TAPE
++                if (pacingSleep) {
++                    pacingSleep.A(static_cast<DWORD>(sleepSec * 1000.0f));
++                    pacingSleep.B(dtd_pacing_tape::FloatBits(sleepSec));
++                    pacingSleep.C(static_cast<std::int64_t>(addMs));
++                }
++#endif
+                 nowHigh = static_cast<std::uint32_t>(addMs >> 32);
+                 nowLow += static_cast<std::uint32_t>(addMs);
+                 app->DeltaTime() = sleepSec + app->DeltaTime();
+@@ -133,11 +165,23 @@
+             app->TimeNowHigh() = nowHigh; // [Block+0xA0B6C]
+             timeLow = nowLow;
+             timeHigh = nowHigh;
++#ifdef DTD_VALIDATION_PACING_TAPE
++            pacingFrame.row.C(nowLow);
++            pacingFrame.row.D(nowHigh);
++#endif
+ 
+ #ifdef MIKUDANCESTUDIO_DIAG
+             DWORD pumpT0 = pumpStats != nullptr ? timeGetTime() : 0;
+ #endif
++#ifdef DTD_VALIDATION_PACING_TAPE
++            {
++            dtd_pacing_tape::Row pacingDriver(dtd_pacing_tape::Kind::Driver);
++#endif
+             FrameDriver(g_Block); // 0x46B090
++#ifdef DTD_VALIDATION_PACING_TAPE
++            }
++            pacingFrame.ObservePostDriver(*app);
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+             if (pumpStats != nullptr) {
+                 statsPumpMs += timeGetTime() - pumpT0;
+@@ -165,6 +209,10 @@
+         std::fclose(pumpStats);
+ #endif
+ 
++#ifdef DTD_VALIDATION_PACING_TAPE
++    dtd_pacing_tape::Finish();
++#endif
++
+     if (g_Block != nullptr) {
+         MMDApp* victim = g_Block;
+         ShutdownCleanup(g_Block); // 0x462C40
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -53,6 +53,9 @@
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+ #include "frame_state_dump.hpp"
++#ifdef DTD_VALIDATION_PACING_TAPE
++#include "pacing_tape.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ 
+@@ -460,7 +463,14 @@
+     }
+ 
+     // ---- 5. dynamic overlay producer + D3D scene envelope ---------------
++#ifdef DTD_VALIDATION_PACING_TAPE
++    {
++    dtd_pacing_tape::Row pacingPhase(dtd_pacing_tape::Kind::Scene);
++#endif
+     RenderFrameScene(app);
++#ifdef DTD_VALIDATION_PACING_TAPE
++    }
++#endif
+ 
+     // ida_capture_original_vb.py samples operation state at 0x46FF07: the
+     // current overlay has been produced, while 0x4757C3 has not yet reset
+@@ -508,7 +518,23 @@
+     }
+ 
+     // ---- 6. playback catch-up + physics (0x46EEE0..0x46FEB8) ------------
++#ifdef DTD_VALIDATION_PACING_TAPE
++    {
++    dtd_pacing_tape::Row pacingCatchup(dtd_pacing_tape::Kind::Catchup);
++    if (pacingCatchup) {
++        pacingCatchup.A(dtd_pacing_tape::FloatBits(s.PlaybackCursorSeconds()));
++        pacingCatchup.C(s.CurrentFrame());
++    }
++#endif
+     PlaybackCatchup(app, selActive);
++#ifdef DTD_VALIDATION_PACING_TAPE
++    pacingCatchup.Close();
++    if (pacingCatchup) {
++        pacingCatchup.B(dtd_pacing_tape::FloatBits(s.PlaybackCursorSeconds()));
++        pacingCatchup.D(s.CurrentFrame());
++    }
++    }
++#endif
+     // ---- 6.5 Kinect skeleton driver pump block (x64 0x7FF7CB44C12E..0x7FF7CB44C656) ----
+     // Originally inside the physics frame, after the settle rising-edge request (0x7FF7CB44C12E) and before gate B
+     // (0x7FF7CB44C65B). The settle request is already ported in physics_frame.cpp, which was
+@@ -516,7 +542,14 @@
+     // DisableKinect request settling again, so their order has no observable difference).
+     // oni_skeleton_pump.cpp contains the complete address anchors.
+     PumpKinectSkeleton(app, selActive);
++#ifdef DTD_VALIDATION_PACING_TAPE
++    {
++    dtd_pacing_tape::Row pacingPhase(dtd_pacing_tape::Kind::Physics);
++#endif
+     PhysicsFrame(app, selActive);
++#ifdef DTD_VALIDATION_PACING_TAPE
++    }
++#endif
+     // x64 0x7FF7CB456F21 (pump tail, immediately after previousMouse stores at 0x7FF7CB456F08..F17):
+     // latch this iteration's selActive into app+0xA137C; the next physics frame's settle request
+     // (0x7FF7CB44C12E) reads it to detect a rising edge. This frame has already consumed the previous value,
+@@ -580,7 +613,15 @@
+         if (s.state.messageSeen != 0 && s.AviStereoOutput() == 0) {
+             presented = true;
+             if (s.FullscreenMode() != 0) {
++#ifdef DTD_VALIDATION_PACING_TAPE
++                dtd_pacing_tape::Row pacingPresent(dtd_pacing_tape::Kind::Present);
++#endif
+                 hr = mme::Present(app, device, nullptr, nullptr, nullptr, nullptr);
++#ifdef DTD_VALIDATION_PACING_TAPE
++                pacingPresent.Close();
++                pacingPresent.A(static_cast<std::int32_t>(hr));
++                pacingPresent.B(1);
++#endif
+             } else if (s.RecordingWindow() != nullptr) { // 0xA0D24
+                 RECT r;
+                 r.left = 0;
+@@ -589,13 +630,37 @@
+                 // slips landing inside the dirModel path buffer)
+                 r.right = static_cast<LONG>(s.RenderWidth());
+                 r.bottom = static_cast<LONG>(s.RenderHeight());
++#ifdef DTD_VALIDATION_PACING_TAPE
++                dtd_pacing_tape::Row pacingPresent(dtd_pacing_tape::Kind::Present);
++#endif
+                 hr = mme::Present(app, device, &r, &r, s.RecordingWindow(), nullptr);
++#ifdef DTD_VALIDATION_PACING_TAPE
++                pacingPresent.Close();
++                pacingPresent.A(static_cast<std::int32_t>(hr));
++                pacingPresent.B(2);
++#endif
+             } else if (s.FloatingWindow() != nullptr) {
+                 RECT r = s.ViewportRect(); // 0xA0D40
++#ifdef DTD_VALIDATION_PACING_TAPE
++                dtd_pacing_tape::Row pacingPresent(dtd_pacing_tape::Kind::Present);
++#endif
+                 hr = mme::Present(app, device, &r, &r, s.state.floatingWindow, nullptr);
++#ifdef DTD_VALIDATION_PACING_TAPE
++                pacingPresent.Close();
++                pacingPresent.A(static_cast<std::int32_t>(hr));
++                pacingPresent.B(3);
++#endif
+             } else {
+                 RECT r = s.ViewportRect(); // 0xA0D40
++#ifdef DTD_VALIDATION_PACING_TAPE
++                dtd_pacing_tape::Row pacingPresent(dtd_pacing_tape::Kind::Present);
++#endif
+                 hr = mme::Present(app, device, &r, &r, static_cast<HWND>(s.Hwnd()), nullptr);
++#ifdef DTD_VALIDATION_PACING_TAPE
++                pacingPresent.Close();
++                pacingPresent.A(static_cast<std::int32_t>(hr));
++                pacingPresent.B(0);
++#endif
+             }
+             if (hr == D3DERR_DEVICELOST) {
+                 // x64 0x4570B3..0x457139: only NOTRESET ends the wait;
+--- a/src/window/wm_paint.cpp
++++ b/src/window/wm_paint.cpp
+@@ -30,6 +30,9 @@
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
++#ifdef DTD_VALIDATION_PACING_TAPE
++#include "../app/pacing_tape.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ namespace {
+@@ -407,7 +410,14 @@
+ 
+     app->state.messageSeen = 1;
+     if (app->WindowLayoutReady() != 0)
++#ifdef DTD_VALIDATION_PACING_TAPE
++    {
++        dtd_pacing_tape::PaintDriver pacingPaintDriver;
++#endif
+         FrameDriver(app); // 0x46B090
++#ifdef DTD_VALIDATION_PACING_TAPE
++    }
++#endif
+ 
+     RefreshTimelineScrollbar(app, rc.bottom);
+ }
+--- /dev/null
++++ b/src/app/pacing_tape.hpp
+@@ -0,0 +1,205 @@
++#pragma once
++
++// Opt-in bounded capture for one normal UI playback window; no changes to pacing.
++#include <Windows.h>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++
++namespace dtd_pacing_tape {
++enum class Kind : unsigned { Frame, Dispatch, Driver, Sleep, Scene, Catchup, Physics, Present, PaintDriver };
++inline constexpr const char* kNames[] = {
++    "frame", "dispatch", "driver", "sleep", "scene", "catchup", "physics", "present", "paint_driver"};
++inline constexpr unsigned kCapacity = 16384;
++inline constexpr unsigned kFrameLimit = 1200;
++struct Record {
++    Kind kind;
++    unsigned seq;
++    std::int64_t begin, end, a, b, c, d;
++};
++struct Storage {
++    wchar_t path[MAX_PATH]{};
++    DWORD pid = 0, tid = 0;
++    std::int64_t frequency = 0, arm_qpc = 0;
++    std::uint64_t process_birth_filetime = 0;
++    unsigned size = 0, current = 0, frames = 0, paint_depth = 0;
++    bool configured = false, started = false, stopped = false;
++    bool overflow = false, clock_error = false;
++    Record records[kCapacity]{};
++};
++inline Storage state;
++
++inline std::int64_t Tick() noexcept {
++    LARGE_INTEGER x{};
++    if (!QueryPerformanceCounter(&x) || x.QuadPart <= 0) {
++        state.clock_error = true;
++        return 0;
++    }
++    return x.QuadPart;
++}
++inline void Arm() noexcept {
++    const DWORD n = GetEnvironmentVariableW(L"DTD_PACING_TAPE", state.path, MAX_PATH);
++    if (n == 0 || n >= MAX_PATH) return;
++    LARGE_INTEGER f{};
++    if (!QueryPerformanceFrequency(&f) || f.QuadPart <= 0) return;
++    FILETIME birth{}, exit{}, kernel{}, user{};
++    if (!GetProcessTimes(GetCurrentProcess(), &birth, &exit, &kernel, &user)) return;
++    state.process_birth_filetime = (static_cast<std::uint64_t>(birth.dwHighDateTime) << 32)
++                                 | static_cast<std::uint64_t>(birth.dwLowDateTime);
++    if (state.process_birth_filetime == 0) return;
++    state.arm_qpc = Tick();
++    if (state.arm_qpc == 0) return;
++    state.frequency = f.QuadPart;
++    state.pid = GetCurrentProcessId();
++    state.tid = GetCurrentThreadId();
++    state.configured = true;
++}
++inline bool ShouldInspect() noexcept { return state.configured && !state.stopped; }
++template<class App> inline unsigned FrameFlags(App& app) noexcept {
++    if (!ShouldInspect()) return 0;
++    return (app.PlaybackActive() != 0 ? 1u : 0u)
++        | (app.RecordingWindow() != nullptr ? 2u : 0u)
++        | (app.FrameStepPlayback() != 0 ? 4u : 0u)
++        | (app.FullscreenMode() != 0 ? 8u : 0u)
++        | (app.FloatingWindow() != nullptr ? 16u : 0u);
++}
++inline unsigned BeginFrame(unsigned flags) noexcept {
++    if (!ShouldInspect()) return 0;
++    if ((flags & 1u) == 0) {
++        if (state.started) state.stopped = true;
++        return 0;
++    }
++    if ((flags & 6u) != 0) {
++        if (state.started) state.stopped = true;
++        return 0;
++    }
++    state.started = true;
++    state.current = ++state.frames;
++    return state.current;
++}
++inline void EndFrame(unsigned seq) noexcept {
++    if (seq == 0) return;
++    state.current = 0;
++    if (seq == kFrameLimit) state.stopped = true;
++}
++inline void Append(Record const& r) noexcept {
++    if (r.begin <= 0 || r.end < r.begin) {
++        state.clock_error = true;
++        return;
++    }
++    if (state.size == kCapacity) {
++        state.overflow = true;
++        state.stopped = true;
++        return;
++    }
++    state.records[state.size++] = r;
++}
++inline std::uint32_t FloatBits(float value) noexcept {
++    std::uint32_t bits{};
++    static_assert(sizeof(bits) == sizeof(value));
++    std::memcpy(&bits, &value, sizeof(bits));
++    return bits;
++}
++
++class Row {
++    Record r_;
++    bool active_;
++    bool closed_ = false;
++public:
++    explicit Row(Kind kind, std::int64_t a = 0) noexcept
++        : Row(kind,
++              kind == Kind::Dispatch ? 0u : state.current,
++              kind == Kind::Dispatch
++                  ? state.started && !state.stopped
++                  : state.current != 0 && state.paint_depth == 0,
++              a) {}
++    Row(Kind kind, unsigned seq, bool active, std::int64_t a) noexcept
++        : r_{kind, seq, active ? Tick() : 0, 0, a, 0, 0, 0}, active_(active) {}
++    Row(Row const&) = delete;
++    Row& operator=(Row const&) = delete;
++    ~Row() noexcept {
++        if (!active_) return;
++        Close();
++        Append(r_);
++    }
++    explicit operator bool() const noexcept { return active_; }
++    void Close() noexcept {
++        if (active_ && !closed_) {
++            r_.end = Tick();
++            closed_ = true;
++        }
++    }
++    void A(std::int64_t v) noexcept { if (active_) r_.a = v; }
++    void B(std::int64_t v) noexcept { if (active_) r_.b = v; }
++    void C(std::int64_t v) noexcept { if (active_) r_.c = v; }
++    void D(std::int64_t v) noexcept { if (active_) r_.d = v; }
++};
++
++class PaintDriver {
++    Row row_;
++    bool depth_entered_;
++public:
++    PaintDriver() noexcept
++        : row_(Kind::PaintDriver, 0, state.started && !state.stopped,
++               static_cast<std::int64_t>(state.current)),
++          depth_entered_(static_cast<bool>(row_)) {
++        if (depth_entered_) {
++            row_.B(state.paint_depth);
++            ++state.paint_depth;
++        }
++    }
++    ~PaintDriver() noexcept {
++        if (!depth_entered_) return;
++        row_.Close();
++        --state.paint_depth;
++    }
++};
++
++class Frame {
++    unsigned seq_, flags_;
++public:
++    Row row;
++    explicit Frame(unsigned flags) noexcept
++        : seq_(BeginFrame(flags)), flags_(flags), row(Kind::Frame, seq_, seq_ != 0, flags) {}
++    template<class App> void ObservePostDriver(App& app) noexcept {
++        if (row && (app.PlaybackActive() == 0 ||
++                    app.RecordingWindow() != nullptr || app.FrameStepPlayback() != 0))
++            row.A(flags_ | 32u);
++    }
++    ~Frame() noexcept { row.Close(); EndFrame(seq_); }
++};
++
++inline bool Write(HANDLE output, const char* buffer, int chars, unsigned capacity) noexcept {
++    if (chars < 0 || static_cast<unsigned>(chars) >= capacity) return false;
++    DWORD wrote = 0;
++    return WriteFile(output, buffer, static_cast<DWORD>(chars), &wrote, nullptr)
++        && wrote == static_cast<DWORD>(chars);
++}
++inline void Finish() noexcept {
++    if (!state.configured) return;
++    // Exclusive new file. A truncated stream fails its declared row-count check.
++    const HANDLE output = CreateFileW(state.path, GENERIC_WRITE, 0, nullptr,
++                                      CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
++    if (output == INVALID_HANDLE_VALUE) return;
++    char line[256]{};
++    int n = std::snprintf(line, sizeof line,
++       "DTD_PACING_V2,%lu,%lu,%lld,%u,%u,%u,%u,%llu,%lld\nseq,kind,begin_qpc,end_qpc,a,b,c,d\n",
++       static_cast<unsigned long>(state.pid), static_cast<unsigned long>(state.tid),
++       static_cast<long long>(state.frequency), state.size, kCapacity,
++       state.overflow ? 1u : 0u, state.clock_error ? 1u : 0u,
++       static_cast<unsigned long long>(state.process_birth_filetime),
++       static_cast<long long>(state.arm_qpc));
++    bool ok = Write(output, line, n, sizeof line);
++    for (unsigned i = 0; ok && i < state.size; ++i) {
++        Record const& r = state.records[i];
++        n = std::snprintf(line, sizeof line, "%u,%s,%lld,%lld,%lld,%lld,%lld,%lld\n",
++                         r.seq, kNames[static_cast<unsigned>(r.kind)],
++                         static_cast<long long>(r.begin), static_cast<long long>(r.end),
++                         static_cast<long long>(r.a), static_cast<long long>(r.b),
++                         static_cast<long long>(r.c), static_cast<long long>(r.d));
++        ok = Write(output, line, n, sizeof line);
++    }
++    const bool close_ok = CloseHandle(output) != FALSE;
++    if (!ok || !close_ok) DeleteFileW(state.path);
++}
++} // namespace dtd_pacing_tape

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$Core01DrawReopen)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$Core01DrawReopen,[switch]$StockPace)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -55,6 +55,23 @@ if ($Core01DrawReopen) {
     git -C $Source apply --check --whitespace=error-all $ownedCore
     git -C $Source apply $ownedCore
 }
+if ($StockPace) {
+    if ($Core01DrawReopen -or $ResidualProbe -or $PoseProbe -or $PmxObservedTeam -or
+        $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:GITHUB_REF_NAME -cne 'diagnostics/night-stock-pacing-qpc-20261206') { throw 'Isolated pacing recipe required.' }
+    $diagnosticPins=[ordered]@{
+        'stock-pacing-tape-v2-public17.patch'='01a5665a2794d6c2c81efc6f92657cbdfb281049b11e2518b75d490930a1c208'
+        'stock-pacing-common-after-v2-public17.patch'='36d20892657c40aee314a405fa62e499a67d4ef53d407f0efec317edca03c4b7'
+    }
+    foreach($name in $diagnosticPins.Keys) {
+        $diagnostic=Join-Path $Root ('diagnostics/'+$name)
+        if((Get-FileHash -LiteralPath $diagnostic).Hash.ToLowerInvariant() -cne $diagnosticPins[$name]){
+            throw 'Pacing isolated diagnostic byte mismatch.'
+        }
+        git -C $Source apply --check --whitespace=error-all $diagnostic
+        git -C $Source apply $diagnostic
+    }
+}
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
 # This is a new temporary tree. Clear known stock resource payloads before configure;
@@ -79,6 +96,7 @@ try {
     if ($PoseProbe) { $pmxOpts+='-DDTD_VALIDATION_POSE_PROBE=ON' }
     if ($ResidualProbe) { $pmxOpts+='-DDTD_VALIDATION_PUMP_PROBE=ON' }
     if ($Core01DrawReopen) { $pmxOpts+='-DDTD_OWNED_CORE01_REOPEN=ON' }
+    if ($StockPace) { $pmxOpts+=@('-DDTD_VALIDATION_PACING_TAPE=ON','-DDTD_VALIDATION_PACING_COMMON=ON') }
     cmake -S . -B out/ci/build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" -DBUILD_TESTING=OFF -DMIKUDANCESTUDIO_DIAG=OFF -DDTD_PUBLIC_VALIDATION=ON "-DDTD_PUBLIC_RESOURCE_DIR=$Pack" @pmxOpts
     cmake --build out/ci/build --config Release --target MikuDanceStudio MMDxShow --parallel 4
     $release=Join-Path $Source 'out/ci/build/Release'
