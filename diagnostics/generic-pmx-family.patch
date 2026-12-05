@@ -1,0 +1,35 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -79,6 +79,7 @@
+ #error Generic held route cannot be combined with owned packed/snapshot EOF observers.
+ #endif
+ #include "mikudancestudio/VmdLegacyGenericBoneSnapshot.hpp"
++#include "mikudancestudio/VmdGenericPmxFamily.hpp"
+ #ifdef DTD_VALIDATION_VMD_GENERIC_RECEIPT
+ #include "mikudancestudio/VmdLegacyGenericSnapshotReceipt.hpp"
+ #endif
+@@ -379,7 +380,8 @@
+     genericReceipt.start();
+ #endif
+     vmd_legacy_generic_snapshot::Reader genericBoneSnapshot(fileHandle,ver==2&&genericSameModel&&
+-        genericHeaderRead&&genericModelRead&&genericCountRead,boneKeyCount,s.state.currentFrame,text);
++        genericHeaderRead&&genericModelRead&&genericCountRead&&vmd_generic_pmx_family::accepts(model),
++        boneKeyCount,s.state.currentFrame,text);
+ #ifdef DTD_VALIDATION_VMD_GENERIC_RECEIPT
+     genericReceipt.prepared();
+     const bool genericStaged=genericBoneSnapshot.staged();
+--- /dev/null
++++ b/include/mikudancestudio/VmdGenericPmxFamily.hpp
+@@ -0,0 +1,12 @@
++#pragma once
++#include "mikudancestudio/model.hpp"
++namespace mikudancestudio::vmd_generic_pmx_family {
++// Positive evidence for the held nonempty owned PMX lane only, not a
++// recovery-time provenance API. Do not inspect/dereference geometry.
++inline bool accepts(const mdl::ModelRecord* model) noexcept {
++    return model && model->physicsMode==2 && model->vertexCount>0 &&
++           model->pmxVertices!=nullptr && model->rawVertices==nullptr &&
++           model->boneCount>0 && model->boneTable && model->boneKeys &&
++           model->morphKeys && model->displayKeys;
++}
++}

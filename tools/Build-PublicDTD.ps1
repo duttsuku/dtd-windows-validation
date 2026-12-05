@@ -104,7 +104,7 @@ if ($OwnedVmdGeneric) {
     if (!$ResidualProbe -or $OwnedVmdProbe -or $VmdPackedProbe -or $VmdMultisectionProbe -or $VmdBoundaryProbe -or $OwnedVmdReimport) {
         throw 'Select only the generic owned motion lane.'
     }
-    foreach ($name in 'generic-integrated-receipt.patch','generic-history.patch') {
+    foreach ($name in 'generic-integrated-receipt.patch','generic-history.patch','generic-pmx-family.patch') {
         $p=Join-Path $Root ("diagnostics/"+$name)
         git -C $Source apply --check --whitespace=error-all $p
         git -C $Source apply --whitespace=error-all $p
