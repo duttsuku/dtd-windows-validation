@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe,[switch]$VmdMultisectionProbe,[switch]$OwnedVmdReimport,[switch]$OwnedVmdGeneric)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe,[switch]$VmdMultisectionProbe,[switch]$OwnedVmdReimport,[switch]$OwnedVmdGeneric,[switch]$OwnedVmdV1)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -110,6 +110,18 @@ if ($OwnedVmdGeneric) {
         git -C $Source apply --whitespace=error-all $p
     }
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT=1 DTD_VALIDATION_VMD_GENERIC_RECEIPT=1 DTD_VALIDATION_VMD_GENERIC_HISTORY=1)"
+}
+if ($OwnedVmdV1) {
+    if (!$ResidualProbe -or $PmxObservedTeam -or $PoseProbe -or $OwnedVmdProbe -or
+        $VmdPackedProbe -or $VmdBoundaryProbe -or $VmdMultisectionProbe -or $OwnedVmdReimport -or $OwnedVmdGeneric) {
+        throw 'Select only the exact owned VMD1 lane.'
+    }
+    foreach ($name in 'generic-integrated-receipt.patch','generic-history.patch','generic-pmx-family.patch','owned-vmd1-witness.patch') {
+        $p=Join-Path $Root ("diagnostics/"+$name)
+        git -C $Source apply --check --whitespace=error-all $p
+        git -C $Source apply --whitespace=error-all $p
+    }
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value ([Environment]::NewLine + 'target_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT=1 DTD_VALIDATION_VMD1_STOCK_WITNESS=1)')
 }
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
