@@ -1,0 +1,2 @@
+# Patch context must use LF: the pinned MDS checkout uses LF.
+*.patch text eol=lf
