@@ -106,8 +106,8 @@ try {
     if ($PmxObservedTeam) { $pmxOpts+='-DDTD_VALIDATION_PMX_SKINNING_DIAG=ON' }
     if ($PoseProbe) { $pmxOpts+='-DDTD_VALIDATION_POSE_PROBE=ON' }
     if ($ResidualProbe) { $pmxOpts+='-DDTD_VALIDATION_PUMP_PROBE=ON' }
-    $textureOpts=if($OwnedTextureScout){@("-DDTD_OWNED_TEXTURE_MME_READBACK=ON")}else{@()}
-    cmake -S . -B out/ci/build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" -DBUILD_TESTING=OFF -DMIKUDANCESTUDIO_DIAG=OFF -DDTD_PUBLIC_VALIDATION=ON "-DDTD_PUBLIC_RESOURCE_DIR=$Pack" @pmxOpts @textureOpts
+    if ($OwnedTextureScout) { $pmxOpts += "-DDTD_OWNED_TEXTURE_MME_READBACK=ON" }
+    cmake -S . -B out/ci/build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" -DBUILD_TESTING=OFF -DMIKUDANCESTUDIO_DIAG=OFF -DDTD_PUBLIC_VALIDATION=ON "-DDTD_PUBLIC_RESOURCE_DIR=$Pack" @pmxOpts
     cmake --build out/ci/build --config Release --target MikuDanceStudio MMDxShow --parallel 4
     $release=Join-Path $Source 'out/ci/build/Release'
     $data=Join-Path $release 'Data'
