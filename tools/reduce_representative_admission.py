@@ -2,10 +2,10 @@
 """Private sealed Windows 24k representative admission/GUI reducer; no timing."""
 from pathlib import Path
 import hashlib,json,os,re,struct,sys
-PIN="dac9059affd2eea8f47a1fa3308adf015aec568193d798c0299a76e0b0a5abae"
+PIN="734e5c865f782b29fd0c0ec09136cfbd64fcd95223d7d910c714a7317457af61"
 WIRE=struct.Struct("<8s32s32s10I9q")
-BE=2664054
-FINAL=2726474
+BE=1998054
+FINAL=2060474
 BODY={"scope","exe_sha","fixture_sha","seed_sha","clock_frequency","arms","seed_probe"}
 ARM={"pid","tid","birth","frequency","reopened_frame","initial_undo","initial_redo",
      "undo_redo_followup","action","exit_end","visible","mode","nonce"}
@@ -55,9 +55,9 @@ def observe(raw,c,mode,hz):
     need((pid,tid,hz2,req)==(c["pid"],c["tid"],hz,mode),"native_route_process_or_mode")
     a=c["action"]
     need(a["begin"]<=start<=end<=a["ready"],"native_route_outside_gui_action")
-    need((pre,prep,bone,close,size,declared)==(54,54,BE,FINAL,FINAL,24000),"native_route_wrong_file_or_cursor")
+    need((pre,prep,bone,close,size,declared)==(54,54,BE,FINAL,FINAL,18000),"native_route_wrong_file_or_cursor")
     if mode:
-        need((prepared,engaged,reason,ordinal,decoded,independent,commit)==(1,1,0,0xffffffff,24000,FINAL,BE),"representative_snapshot_not_admitted")
+        need((prepared,engaged,reason,ordinal,decoded,independent,commit)==(1,1,0,0xffffffff,18000,FINAL,BE),"representative_snapshot_not_admitted")
     else:
         need((prepared,engaged,reason,ordinal,decoded,independent,commit)==(0,0,0,0xffffffff,0,0,54),"representative_stock_control_not_off")
 def reduce(m,fetch):
@@ -92,7 +92,7 @@ def reduce(m,fetch):
              good_lift(v["late_lift"],.875) and good_goal(v["late_goal"],False),"admission_visible_controls")
         observe(fetch(arm),c,mode,hz)
     return {"status":"representative_admission_qualified","stock_rows":0,
-            "snapshot_rows":24000,"visible_early_and_late_match":True,"elapsed_comparison":False}
+            "snapshot_rows":18000,"visible_early_and_late_match":True,"elapsed_comparison":False}
 def run(case,exe,fixture):
     need(case.is_dir() and not case.is_symlink(),"private_case_root")
     manifest=json.loads(path_read(case/"representative-admission.private.json",32768).decode("utf-8-sig"),object_pairs_hook=no_duplicates)

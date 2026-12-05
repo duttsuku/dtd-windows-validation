@@ -22,8 +22,8 @@ def roundtrip(off=(1000,1030),on=(650,660)):
         c.update(mode=mode,nonce=('%032x'%(mode+1)),action=dict(begin=lo,ready=hi,actual_frame=41),exit_end=hi+1)
         arms[n]=c;prior=hi+1
         w[n]=WIRE.pack(b'DTDVGN01',c['nonce'].encode(),bytes.fromhex(VMD),c['pid'],c['tid'],
-                       mode,mode,mode,0,UINT,24000,mode*24000,mode*2726474,HZ,lo+50,hi-50,
-                       54,54,2664054 if mode else 54,2664054,2726474,2726474)+b'DTDVGEND'
+                       mode,mode,mode,0,UINT,18000,mode*18000,mode*2060474,HZ,lo+50,hi-50,
+                       54,54,1998054 if mode else 54,1998054,2060474,2060474)+b'DTDVGEND'
     a=dict(base,scope='representative_admission_only',arms=arms,seed_probe=seed_probe)
     t=dict(base,order=list(ORDER),admission_prequalified=True,arms=[])
     for i,(mode,d) in enumerate(zip(MODES,(off[0],on[0],on[1],off[1])),1):
@@ -34,7 +34,7 @@ def roundtrip(off=(1000,1030),on=(650,660)):
     hs=lambda z:hashlib.sha256(json.dumps(z,sort_keys=True).encode()).hexdigest()
     am_hash=hs(a)
     proof=dict(status='representative_admission_qualified',exe_sha=t['exe_sha'],seed_sha=t['seed_sha'],
-               fixture_sha=t['fixture_sha'],admission_manifest_sha=am_hash,stock_rows=0,snapshot_rows=24000,
+               fixture_sha=t['fixture_sha'],admission_manifest_sha=am_hash,stock_rows=0,snapshot_rows=18000,
                visible_early_and_late_match=True,elapsed_comparison=False)
     proof_hash=hs(proof)
     t.update(admission_manifest_sha=am_hash,admission_validated_sha=proof_hash,
@@ -93,7 +93,7 @@ class Test(unittest.TestCase):
           ('sibling different motion',lambda t,a,w:a.update(fixture_sha='9'*64)),
           ('strategy fallback under ON',lambda t,a,w:with_wire(w,'on',8,4)),
           ('memory records missing',lambda t,a,w:with_wire(w,'on',11,23999)),
-          ('legacy control incorrect count',lambda t,a,w:with_wire(w,'off',11,24000)),
+          ('legacy control incorrect count',lambda t,a,w:with_wire(w,'off',11,18000)),
           ('ready on wrong cursor',lambda t,a,w:with_wire(w,'on',20,2664053)),
           ('wire nonce not sibling',lambda t,a,w:with_wire(w,'on',1,b'1'*32)),
           ('wire actual QPC outside',lambda t,a,w:with_wire(w,'on',14,1)),

@@ -13,12 +13,12 @@ function Invoke-DtdRepresentativeAdmissionEditor {
    if(![IO.Path]::GetFullPath($Context[$k]).StartsWith($root,[StringComparison]::OrdinalIgnoreCase)){throw 'Path escaped owned runner temp.'}
  }
  if([IO.Path]::GetFileName($Context.seed) -cne 'owned-ui-representative-seed.pmm' -or $Context.seed.Length -ge 240){throw 'Wrong owned seed name/path.'}
- if(!$CreateSeed -and !$ProbeSeed -and ([IO.Path]::GetFileName($Context.vmd) -cne 'owned-representative-ui-motion.vmd' -or
+ if(!$CreateSeed -and !$ProbeSeed -and ([IO.Path]::GetFileName($Context.vmd) -cne 'owned-diverse-18k-motion.vmd' -or
     $env:DTD_VMD_LEGACY_GENERIC_SNAPSHOT -cne [string]$Context.mode -or
     $env:DTD_VMD_GENERIC_RECEIPT_OUTPUT -cne (Join-Path $Context.directory 'vmd-representative-route.bin') -or
     $env:DTD_VMD_GENERIC_RECEIPT_VMD -cne $Context.vmd -or
     $env:DTD_VMD_GENERIC_RECEIPT_NONCE -cne $Context.nonce -or
-    $env:DTD_VMD_GENERIC_RECEIPT_CASE_SHA256 -cne 'dac9059affd2eea8f47a1fa3308adf015aec568193d798c0299a76e0b0a5abae' -or
+    $env:DTD_VMD_GENERIC_RECEIPT_CASE_SHA256 -cne '734e5c865f782b29fd0c0ec09136cfbd64fcd95223d7d910c714a7317457af61' -or
     $env:DTD_VMD_GENERIC_HISTORY_TAPE -or $env:DTD_VMD_GENERIC_HISTORY_OUTPUT)){
      throw 'unexpected_unowned_admission_case'
  }

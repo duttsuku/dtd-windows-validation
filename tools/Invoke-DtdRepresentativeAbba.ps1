@@ -23,14 +23,14 @@ function Invoke-DtdRepresentativeAbba {
  $admission=[IO.Path]::GetFullPath($AdmissionCase).TrimEnd('\')
  $f=[IO.Path]::GetFullPath($FixtureDirectory)
  $pmx=Join-Path $f 'owned-sections.pmx'
- $timedVmd=Join-Path $f 'owned-representative-ui-motion.vmd'
+ $timedVmd=Join-Path $f 'owned-diverse-18k-motion.vmd'
  $exe=[IO.Path]::GetFullPath($Executable)
  $pins=@{
   'pmx'='a0986a1ad0666d5fcaf8aba3cf2cc7d59b83fca72b03ae25b0bc3a1cbff03411';
-  'timedVmd'='dac9059affd2eea8f47a1fa3308adf015aec568193d798c0299a76e0b0a5abae';
+  'timedVmd'='734e5c865f782b29fd0c0ec09136cfbd64fcd95223d7d910c714a7317457af61';
   'exe'=$PinnedPeSha256
  }
- $size=@{pmx=1235;timedVmd=2726474}
+ $size=@{pmx=1235;timedVmd=2060474}
  $files=@{pmx=$pmx;timedVmd=$timedVmd;exe=$exe}
  $holds=@{};$envSaved=@{};$generation=[Collections.Generic.HashSet[string]]::new()
  $neutral=@(
@@ -116,7 +116,7 @@ function Invoke-DtdRepresentativeAbba {
       $qualified.exe_sha -cne $pins.exe -or $qualified.fixture_sha -cne $pins.timedVmd -or
       $qualified.seed_sha -cne $seedSha -or $qualified.admission_manifest_sha -cne $rawSha -or
       ($qualified.stock_rows -isnot [long] -and $qualified.stock_rows -isnot [int]) -or $qualified.stock_rows -ne 0 -or
-      ($qualified.snapshot_rows -isnot [long] -and $qualified.snapshot_rows -isnot [int]) -or $qualified.snapshot_rows -ne 24000 -or
+      ($qualified.snapshot_rows -isnot [long] -and $qualified.snapshot_rows -isnot [int]) -or $qualified.snapshot_rows -ne 18000 -or
       $qualified.visible_early_and_late_match -isnot [bool] -or !$qualified.visible_early_and_late_match -or
       $qualified.elapsed_comparison -isnot [bool] -or $qualified.elapsed_comparison){
        throw 'representative_admission_receipt_not_bound'

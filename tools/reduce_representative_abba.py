@@ -7,7 +7,7 @@ import hashlib, json, os, re, struct, sys
 
 ORDER=('A','B','B','A')
 MODES=(0,1,1,0)
-VMD='dac9059affd2eea8f47a1fa3308adf015aec568193d798c0299a76e0b0a5abae'
+VMD='734e5c865f782b29fd0c0ec09136cfbd64fcd95223d7d910c714a7317457af61'
 PMX='a0986a1ad0666d5fcaf8aba3cf2cc7d59b83fca72b03ae25b0bc3a1cbff03411'
 WIRE=struct.Struct('<8s32s32s10I9q')
 I63=(1<<63)-1
@@ -61,9 +61,9 @@ def route(c,raw,mode,hz):
     need((magic,nonce,digest,pid,tid,whz)==(b'DTDVGN01',c['nonce'].encode('ascii'),bytes.fromhex(VMD),
          c['pid'],c['tid'],hz),'admission_wire')
     need((requested,prepared,engaged,reason,ordinal,declared,decoded,nbytes)==
-         (mode,mode,mode,0,UINT,24000,24000*mode,2726474*mode),'wrong_strategy')
+         (mode,mode,mode,0,UINT,18000,18000*mode,2060474*mode),'wrong_strategy')
     need((pre,prepare,commit,bone_end,closing,length)==
-         (54,54,2664054 if mode else 54,2664054,2726474,2726474),'cursor_scope')
+         (54,54,1998054 if mode else 54,1998054,2060474,2060474),'cursor_scope')
     need(c['action']['begin']<=q0<q1<=c['action']['ready'],'admission_wire')
 
 def normalized_ticks(off,on,hz):
@@ -100,7 +100,7 @@ def reduce(timing,admission,fetch,proof,admission_hash,proof_hash):
          hexstr(admission_hash,64) and hexstr(proof_hash,64) and
          proof['admission_manifest_sha']==timing['admission_manifest_sha']==admission_hash and
          timing['admission_validated_sha']==proof_hash and integer(proof['stock_rows'],0,0) and
-         integer(proof['snapshot_rows'],24000,24000) and proof['visible_early_and_late_match'] is True and
+         integer(proof['snapshot_rows'],18000,18000) and proof['visible_early_and_late_match'] is True and
          proof['elapsed_comparison'] is False,'proof_binding')
     used=set();nonces=set()
     birth,prior=isolated_seed(admission['seed_probe'],hz,used)
@@ -181,7 +181,7 @@ def run(root,exe,fixture,pmx):
     t,_=j(root/'representative-timing.private.json')
     sd=a/'seed'
     need(sd.is_dir() and not sd.is_symlink() and sd.resolve().parent==a.resolve(),'raw_scope')
-    need(hfile(exe,512*1024*1024)==t['exe_sha'] and hfile(fixture,2726474)==VMD and
+    need(hfile(exe,512*1024*1024)==t['exe_sha'] and hfile(fixture,2060474)==VMD and
          hfile(pmx,1235)==PMX and hfile(sd/'owned-ui-representative-seed.pmm',8000000)==t['seed_sha'],'timing_assets')
     return reduce(t,am,routefile,proof,am_hash,proof_hash)
 if __name__=='__main__':

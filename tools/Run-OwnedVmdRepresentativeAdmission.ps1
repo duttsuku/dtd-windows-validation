@@ -19,10 +19,10 @@ $exe=Join-Path $w 'source/out/ci/build/Release/MikuDanceStudio.exe'
 . (Join-Path $PSScriptRoot 'Invoke-DtdRepresentativeEditor.ps1')
 . (Join-Path $PSScriptRoot 'Invoke-DtdRepresentativeAbba.ps1')
 try {
-    $null=& python (Join-Path $PSScriptRoot 'make_representative_ui.py') --out $fixture
+    $null=& python (Join-Path $PSScriptRoot 'make_owned_vmd_diversity_18k.py') --out $fixture
     $pe=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
     Invoke-DtdRepresentativeAdmission -FixtureDirectory $fixture -Executable $exe -PinnedPeSha256 $pe -PrivateOutput $out -RunNativeAdmission
-    $vmd=Join-Path $fixture 'owned-representative-ui-motion.vmd'
+    $vmd=Join-Path $fixture 'owned-diverse-18k-motion.vmd'
     $pmx=Join-Path $fixture 'owned-sections.pmx'
     & python (Join-Path $PSScriptRoot 'seal_representative_admission.py') $out $exe $vmd
     if ($LASTEXITCODE -ne 0) { throw 'Representative route did not qualify: no timed arms launched.' }

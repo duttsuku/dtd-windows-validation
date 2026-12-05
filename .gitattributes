@@ -2,3 +2,4 @@
 *.patch text eol=lf
 # Exact authored manifest is authenticated as bytes, including line endings.
 tools/owned_generic_corpus.json text eol=lf
+tools/make_owned_vmd_diversity_18k.py text eol=lf

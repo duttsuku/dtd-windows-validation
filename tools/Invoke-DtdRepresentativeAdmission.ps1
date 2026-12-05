@@ -21,15 +21,15 @@ function Invoke-DtdRepresentativeAdmission {
  $f=[IO.Path]::GetFullPath($FixtureDirectory)
  $pmx=Join-Path $f 'owned-sections.pmx'
  $seedVmd=Join-Path $f 'owned-sections.vmd'
- $timedVmd=Join-Path $f 'owned-representative-ui-motion.vmd'
+ $timedVmd=Join-Path $f 'owned-diverse-18k-motion.vmd'
  $exe=[IO.Path]::GetFullPath($Executable)
  $pins=@{
   'pmx'='a0986a1ad0666d5fcaf8aba3cf2cc7d59b83fca72b03ae25b0bc3a1cbff03411';
   'seedVmd'='d549052e45cb35ad0ef4003b946625c8494de7953a7178fc203fd98a051ea358';
-  'timedVmd'='dac9059affd2eea8f47a1fa3308adf015aec568193d798c0299a76e0b0a5abae';
+  'timedVmd'='734e5c865f782b29fd0c0ec09136cfbd64fcd95223d7d910c714a7317457af61';
   'exe'=$PinnedPeSha256
  }
- $size=@{pmx=1235;seedVmd=1285;timedVmd=2726474}
+ $size=@{pmx=1235;seedVmd=1285;timedVmd=2060474}
  $files=@{pmx=$pmx;seedVmd=$seedVmd;timedVmd=$timedVmd;exe=$exe}
  $holds=@{};$envSaved=@{};$generation=[Collections.Generic.HashSet[string]]::new()
  $neutral=@(

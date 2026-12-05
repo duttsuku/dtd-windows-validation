@@ -12,7 +12,7 @@ function Invoke-DtdRepresentativeEditor {
    if(![IO.Path]::GetFullPath($Context[$k]).StartsWith($root,[StringComparison]::OrdinalIgnoreCase)){throw 'Path escaped owned runner temp.'}
  }
  if([IO.Path]::GetFileName($Context.seed) -cne 'owned-ui-representative-seed.pmm' -or $Context.seed.Length -ge 240){throw 'Wrong owned seed name/path.'}
- if(!$CreateSeed -and ([IO.Path]::GetFileName($Context.vmd) -cne 'owned-representative-ui-motion.vmd' -or
+ if(!$CreateSeed -and ([IO.Path]::GetFileName($Context.vmd) -cne 'owned-diverse-18k-motion.vmd' -or
     $env:DTD_VMD_LEGACY_GENERIC_SNAPSHOT -cne [string]$Context.mode -or
     $env:DTD_VMD_GENERIC_RECEIPT_OUTPUT -or $env:DTD_VMD_GENERIC_HISTORY_OUTPUT)){
      throw 'unexpected_instrumented_or_unowned_timing_case'

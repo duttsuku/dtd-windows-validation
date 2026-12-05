@@ -2,7 +2,7 @@ name: Public DTD representative model motion route and editor readiness
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-vmd-representative-admission-20261206]
+    branches: [diagnostics/night-vmd-diversity-18k-20261206]
 permissions:
   contents: read
 jobs:
@@ -61,6 +61,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Qualify actual 24,000-record route then measure visible editor readiness
+      - name: Qualify actual 18,000-record route then measure visible editor readiness
         shell: pwsh
         run: ./tools/Run-OwnedVmdRepresentativeAdmission.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
