@@ -1,0 +1,269 @@
+--- a/src/window/command_view_menu.cpp
++++ b/src/window/command_view_menu.cpp
+@@ -223,6 +223,7 @@
+ #include "mikudancestudio/dialog_resources.h"
+ #include "mikudancestudio/menu_commands.h"
+ #include <Windows.h>
++#include "mikudancestudio/owned_fullscreen_reset_observer.hpp"
+ #include <commctrl.h>
+ #include <commdlg.h>
+ 
+@@ -1464,6 +1465,9 @@
+     // sub_4629D0 (0x4629D0), PostDeviceReset (0x440DB0).
+     // ------------------------------------------------------------------
+     case MDS_CMD_TOGGLE_FULL_SCREEN:
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++    owned_reset::Start(hwnd);
++#endif
+         app->FullscreenMode() = 1;
+         ApplyFullscreenWindowState(app); // 0x4629D0
+         PostDeviceReset(app);            // 0x440DB0
+--- a/src/app/pump_edit_keys.cpp
++++ b/src/app/pump_edit_keys.cpp
+@@ -2,6 +2,7 @@
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
+ #include <Windows.h>
++#include "mikudancestudio/owned_fullscreen_reset_observer.hpp"
+ 
+ #include <cstdint>
+ 
+@@ -308,6 +309,9 @@
+     }
+     if (app->FullscreenMode() != 0 && app->ViewportInputActive() != 0 && state.escKeyState == 1 &&
+         focusNotInPanelEdit) {
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++    owned_reset::Exit();
++#endif
+         app->FullscreenMode() = 0;       // 0xA0274
+         ApplyFullscreenWindowState(app); // 0x4629D0
+         PostDeviceReset(app);            // 0x440DB0
+--- a/src/render/device_reset.cpp
++++ b/src/render/device_reset.cpp
+@@ -21,6 +21,7 @@
+ #define NOMINMAX
+ #include "mikudancestudio/menu_commands.h"
+ #include <Windows.h>
++#include "mikudancestudio/owned_fullscreen_reset_observer.hpp"
+ #include <d3d9.h>
+ 
+ #include <cstdint>
+@@ -44,6 +45,9 @@
+ } // namespace
+ 
+ void PostDeviceReset(MMDApp* app) {
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++    owned_reset::Event("reset_enter");
++#endif
+     ReleaseSubSlot(app->CaptureTexture());       // 0x440DC8
+     ReleaseSubSlot(app->AviBackgroundTexture()); // 0x440DE0
+     ReleaseSubSlot(app->AviBackgroundSurface()); // 0x440DF8
+@@ -63,6 +67,9 @@
+     if (r->effect != nullptr) {
+         // ID3DXEffect::OnLostDevice (vtable slot 69 / +0x228, corresponding to the original
+         // PostDeviceReset x64 call [vtbl+0x228] at 0x7FF7CB4C6308).
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++    owned_reset::Event("d3dx_lost");
++#endif
+         fx::OnLostDevice(r->effect);
+     }
+ 
+@@ -72,12 +79,46 @@
+     // OnLostDevice (0x180058970, printing "Resetting MME..."), provided
+     // MMHack DllMain resolved both OnLostDevice and OnResetDevice exports
+     // (0x18000b3f3/0x18000b418 assign 0x18006e828/0x18006e830; notify neither if either is missing).
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++    owned_reset::Event("mme_lost");
++#endif
+     mme::OnLostDevice(app);
+ 
+     IDirect3DDevice9* device = r->device;
+     if (device == nullptr)
+         return;
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++    const HWND mainObserved=static_cast<HWND>(app->state.hwnd);
++    const DWORD requestedW=r->presentParameters.BackBufferWidth;
++    const DWORD requestedH=r->presentParameters.BackBufferHeight;
++    owned_reset::ResetMode(r->presentParameters.Windowed ? 1u : 0u,mainObserved,device);
++    owned_reset::Event("reset_call",0,requestedW,requestedH);
++    const HRESULT observedReset=device->Reset(&r->presentParameters);
++    owned_reset::Event("reset_result",observedReset,requestedW,requestedH);
++    if (owned_reset::IsOwned() && observedReset==D3D_OK) {
++        IDirect3DSwapChain9* chain=nullptr;
++        D3DPRESENT_PARAMETERS actual{};
++        const HRESULT opened=device->GetSwapChain(0,&chain);
++        if (opened==D3D_OK && chain) {
++            const HRESULT query=chain->GetPresentParameters(&actual);
++            chain->Release();
++            HWND destination=actual.hDeviceWindow;
++            if (!destination && query==D3D_OK) {
++                D3DDEVICE_CREATION_PARAMETERS original{};
++                if (device->GetCreationParameters(&original)==D3D_OK)
++                    destination=original.hFocusWindow;
++            }
++            owned_reset::Event("swapchain_mode",query,actual.Windowed ? 1u : 0u,
++                destination==mainObserved ? 1u : 0u);
++            owned_reset::Event("swapchain_dimensions",query,actual.BackBufferWidth,actual.BackBufferHeight);
++        } else {
++            if (chain) chain->Release();
++            owned_reset::Event("swapchain_mode",opened,2u,0u);
++        }
++    }
++#else
+     device->Reset(&r->presentParameters); // 0x440F57
++#endif
+ 
+     // Embedded MMEffect: second half of interceptor [0x180003d30]; OnResetDevice (0x180058A20)
+     // is called immediately after real Reset returns, before InitRenderStates. Original combined order:
+@@ -87,8 +128,14 @@
+     // to d3dpp.hDeviceWindow(+0x20), or, if null, hFocusWindow from GetCreationParameters
+     // [real+0x48]. The mme_bridge per-frame SetDrawnWindow setup already covers this cached state,
+     // so it need not be duplicated here.
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++    owned_reset::Event("mme_reset");
++#endif
+     mme::OnResetDevice(app);
+ 
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++    owned_reset::Event("init_render_states");
++#endif
+     InitRenderStates(app); // 0x406E90
+ 
+     const HWND hwnd = static_cast<HWND>(app->state.hwnd);
+@@ -99,9 +146,15 @@
+     if (r->effect != nullptr) {
+         // ID3DXEffect::OnResetDevice (vtable slot 70 / +0x230, corresponding to the original
+         // PostDeviceReset x64 call [vtbl+0x230] at 0x7FF7CB4C6398).
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++    owned_reset::Event("d3dx_reset");
++#endif
+         fx::OnResetDevice(r->effect);
+     }
+ 
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++    owned_reset::Event("refresh_viewport");
++#endif
+     if (app->FullscreenMode() != 0) {
+         RefreshSeparateWindowViewport(app); // 0x4290F0
+     } else {
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -37,6 +37,7 @@
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
+ #include <Windows.h>
++#include "mikudancestudio/owned_fullscreen_reset_observer.hpp"
+ #include <d3d9.h>
+ 
+ #include <cstdint>
+@@ -597,10 +598,20 @@
+                 RECT r = s.ViewportRect(); // 0xA0D40
+                 hr = mme::Present(app, device, &r, &r, static_cast<HWND>(s.Hwnd()), nullptr);
+             }
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++    owned_reset::Present(hr);
++#endif
+             if (hr == D3DERR_DEVICELOST) {
+                 // x64 0x4570B3..0x457139: only NOTRESET ends the wait;
+                 // messages are dispatched during fullscreen recovery only.
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++                for (;;) {
++                    const HRESULT cooperative=s.Renderer()->device->TestCooperativeLevel();
++                    owned_reset::Cooperative(cooperative);
++                    if (cooperative==D3DERR_DEVICENOTRESET) break;
++#else
+                 while (s.Renderer()->device->TestCooperativeLevel() != D3DERR_DEVICENOTRESET) {
++#endif
+                     Sleep(1);
+                     if (s.FullscreenMode() != 0) {
+                         MSG recovery;
+--- /dev/null
++++ b/include/mikudancestudio/owned_fullscreen_reset_observer.hpp
+@@ -0,0 +1,87 @@
++#pragma once
++#ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
++#include <Windows.h>
++#include <cstdio>
++namespace mikudancestudio::owned_reset {
++struct Tape {
++    HANDLE out=INVALID_HANDLE_VALUE;
++    DWORD tid=0;
++    HWND editor=nullptr;
++    const void* device=nullptr;
++    unsigned serial=0,phase=0;
++    bool attempt=false,presentBoundary=false;
++    ~Tape() { if (out!=INVALID_HANDLE_VALUE) CloseHandle(out); }
++};
++inline Tape& State() { static Tape t; return t; }
++inline bool IsOwned() {
++    const auto& t=State();
++    return t.out!=INVALID_HANDLE_VALUE && t.tid==GetCurrentThreadId();
++}
++inline void Event(const char* name, HRESULT hr=0, DWORD w=0, DWORD h=0) {
++    auto& t=State();
++    if (!IsOwned() || t.phase>2 || t.serial>=128) return;
++    LARGE_INTEGER q{};
++    if (!QueryPerformanceCounter(&q)) return;
++    char buf[192]{};
++    const int n=sprintf_s(buf,sizeof(buf),"%u %u %lld %lu %lu %s %08lx %lu %lu\n",
++        ++t.serial,t.phase,q.QuadPart,static_cast<unsigned long>(GetCurrentProcessId()),
++        static_cast<unsigned long>(t.tid),name,
++        static_cast<unsigned long>(static_cast<DWORD>(hr)),
++        static_cast<unsigned long>(w),static_cast<unsigned long>(h));
++    DWORD wrote=0;
++    if (n<=0 || !WriteFile(t.out,buf,static_cast<DWORD>(n),&wrote,nullptr) ||
++        wrote!=static_cast<DWORD>(n)) {
++        CloseHandle(t.out);t.out=INVALID_HANDLE_VALUE;
++    }
++}
++inline void Start(HWND editor) {
++    auto& t=State();
++    if (t.attempt) return;
++    t.attempt=true;
++    wchar_t p[MAX_PATH]{};
++    const DWORD n=GetEnvironmentVariableW(L"DTD_OWNED_FULLSCREEN_RESET_TAPE",p,MAX_PATH);
++    if (n<25 || n>=MAX_PATH || p[1]!=L':' || p[2]!=L'\\') return;
++    const wchar_t suffix[]=L"\\reset-observer.private";
++    if (n<=_countof(suffix)-1 || lstrcmpW(p+n-(_countof(suffix)-1),suffix)!=0) return;
++    t.out=CreateFileW(p,GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++    if(t.out==INVALID_HANDLE_VALUE) return;
++    t.tid=GetCurrentThreadId();
++    t.editor=editor;
++    t.phase=1;
++    Event("enter_menu_290");
++}
++inline void Exit() {
++    auto& t=State();
++    if (!IsOwned() || t.phase!=1) return;
++    t.phase=2;Event("exit_viewport_escape");
++}
++inline void ResetMode(DWORD windowed, HWND editor, const void* device) {
++    if (!IsOwned()) return;
++    auto& t=State();
++    t.presentBoundary=true;
++    if (!t.device) t.device=device;
++    Event("route_identity",0,t.editor==editor && GetForegroundWindow()==editor ? 1u : 0u,t.device==device ? 1u : 0u);
++    Event("reset_mode",0,windowed,0);
++}
++inline void Cooperative(HRESULT hr) {
++    if (!IsOwned()) return;
++    const auto phase=State().phase;
++    static unsigned prevPhase=0;
++    static HRESULT prev=0;
++    if (prevPhase!=phase || hr!=prev) {
++        Event("cooperative_result",hr);prevPhase=phase;prev=hr;
++    }
++}
++inline void Present(HRESULT hr) {
++    auto& t=State();
++    if (!IsOwned() || (t.phase!=1 && t.phase!=2)) return;
++    // Only first success and changes of failure result per phase, not full frame stream.
++    static unsigned prevPhase=0;
++    static HRESULT prev=0;
++    if (prevPhase!=t.phase || hr!=prev || t.presentBoundary) {
++        t.presentBoundary=false;
++        Event("present_result",hr);prevPhase=t.phase;prev=hr;
++    }
++}
++} // namespace mikudancestudio::owned_reset
++#endif

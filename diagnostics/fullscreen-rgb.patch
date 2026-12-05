@@ -1,0 +1,167 @@
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -38,6 +38,7 @@
+ #define NOMINMAX
+ #include <Windows.h>
+ #include "mikudancestudio/owned_fullscreen_reset_observer.hpp"
++#include "mikudancestudio/owned_fullscreen_rgb_fence.hpp"
+ #include <d3d9.h>
+ 
+ #include <cstdint>
+@@ -596,7 +597,15 @@
+                 hr = mme::Present(app, device, &r, &r, s.state.floatingWindow, nullptr);
+             } else {
+                 RECT r = s.ViewportRect(); // 0xA0D40
++#if defined(DTD_OWNED_FULLSCREEN_RESET_OBSERVER) && defined(DTD_OWNED_FULLSCREEN_RGB_FENCE)
++                auto ownedRaster=owned_fullscreen_rgb::BeforePresent(device,static_cast<HWND>(s.Hwnd()),r,
++                    s.CurrentFrame(),s.PlaybackActive()==0 && s.FrameStepPlayback()==0);
++#endif
+                 hr = mme::Present(app, device, &r, &r, static_cast<HWND>(s.Hwnd()), nullptr);
++#if defined(DTD_OWNED_FULLSCREEN_RESET_OBSERVER) && defined(DTD_OWNED_FULLSCREEN_RGB_FENCE)
++                owned_reset::Present(hr); // first exact native result precedes committed raster stamp
++                owned_fullscreen_rgb::AfterPresent(ownedRaster,hr);
++#endif
+             }
+ #ifdef DTD_OWNED_FULLSCREEN_RESET_OBSERVER
+     owned_reset::Present(hr);
+--- /dev/null
++++ b/include/mikudancestudio/owned_fullscreen_rgb_fence.hpp
+@@ -0,0 +1,138 @@
++#pragma once
++#if defined(DTD_OWNED_FULLSCREEN_RESET_OBSERVER) && defined(DTD_OWNED_FULLSCREEN_RGB_FENCE)
++#include "mikudancestudio/owned_fullscreen_reset_observer.hpp"
++#include <d3d9.h>
++#include <cstdint>
++#include <vector>
++namespace mikudancestudio::owned_fullscreen_rgb {
++template<class T> struct Ref {
++    T* p=nullptr;
++    ~Ref(){if(p)p->Release();}
++    Ref()=default; Ref(const Ref&)=delete;
++};
++struct Guard {
++    wchar_t root[MAX_PATH]{};
++    bool tried=false,enabled=false,disabled=false;
++    DWORD tid=0;
++    HWND editor=nullptr;
++    const void* device=nullptr;
++    unsigned tries[2]{},committed[2]{};
++};
++inline Guard& State(){static Guard g;return g;}
++inline bool Path(wchar_t (&out)[MAX_PATH],const wchar_t* leaf) {
++    return swprintf_s(out,_countof(out),L"%s\\%s",State().root,leaf)>0;
++}
++inline bool Ready() {
++    auto& g=State();
++    if (!g.tried) {
++        g.tried=true;
++        const DWORD n=GetEnvironmentVariableW(L"DTD_OWNED_FULLSCREEN_RGB_DIR",g.root,MAX_PATH);
++        if (n<10 || n>MAX_PATH-48 || g.root[1]!=L':' || g.root[2]!=L'\\' || g.root[n-1]==L'\\') return false;
++        const DWORD a=GetFileAttributesW(g.root);
++        if (a==INVALID_FILE_ATTRIBUTES || !(a&FILE_ATTRIBUTE_DIRECTORY) || (a&FILE_ATTRIBUTE_REPARSE_POINT)) return false;
++        g.tid=GetCurrentThreadId();g.enabled=true;
++    }
++    return g.enabled && !g.disabled && g.tid==GetCurrentThreadId();
++}
++struct Stamp {
++    RECT crop{};
++    unsigned index=0,phase=0;
++    DWORD backWidth=0,backHeight=0;
++    LONGLONG before=0;
++    std::vector<std::uint8_t> rgb;
++};
++inline Stamp BeforePresent(IDirect3DDevice9* dev,HWND editor,const RECT& crop,
++                           std::uint32_t frame,bool paused) noexcept {
++    Stamp p{};
++    if (!Ready() || !paused || frame!=0 || !editor || editor!=GetForegroundWindow() || !dev) return p;
++    auto& g=State();
++    const auto& observation=owned_reset::State();
++    unsigned phase=0;
++    if (observation.phase==2 && observation.editor==editor && observation.device==dev) phase=1;
++    else if (observation.phase!=0) return p;
++    if (g.committed[phase]>=2 || g.tries[phase]>=8 || (phase && g.committed[0]!=2)) return p;
++    wchar_t arm[MAX_PATH]{};
++    if (!Path(arm,phase?L"after.arm":L"before.arm")) return p;
++    const DWORD armed=GetFileAttributesW(arm);
++    if(armed==INVALID_FILE_ATTRIBUTES || (armed&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return p;
++    ++g.tries[phase];
++    if (g.editor && (g.editor!=editor || g.device!=dev)) return p;
++    Ref<IDirect3DSwapChain9> chain;
++    D3DPRESENT_PARAMETERS pp{};
++    if (dev->GetSwapChain(0,&chain.p)!=D3D_OK || !chain.p ||
++        chain.p->GetPresentParameters(&pp)!=D3D_OK || !pp.Windowed) return p;
++    HWND dst=pp.hDeviceWindow;
++    if (!dst) {
++        D3DDEVICE_CREATION_PARAMETERS creation{};
++        if (dev->GetCreationParameters(&creation)!=D3D_OK) return p;
++        dst=creation.hFocusWindow;
++    }
++    DWORD hwndPid=0;
++    const DWORD hwndTid=GetWindowThreadProcessId(editor,&hwndPid);
++    if (dst!=editor || hwndTid!=g.tid || hwndPid!=GetCurrentProcessId()) return p;
++    Ref<IDirect3DSurface9> surface, system;
++    D3DSURFACE_DESC d{};
++    if (chain.p->GetBackBuffer(0,D3DBACKBUFFER_TYPE_MONO,&surface.p)!=D3D_OK || !surface.p ||
++        surface.p->GetDesc(&d)!=D3D_OK || d.MultiSampleType!=D3DMULTISAMPLE_NONE ||
++        (d.Format!=D3DFMT_X8R8G8B8 && d.Format!=D3DFMT_A8R8G8B8) ||
++        !d.Width || !d.Height || d.Width>4096 || d.Height>4096 ||
++        crop.left<0 || crop.top<0 || crop.right<=crop.left || crop.bottom<=crop.top ||
++        static_cast<DWORD>(crop.right)>d.Width || static_cast<DWORD>(crop.bottom)>d.Height) return p;
++    if (dev->CreateOffscreenPlainSurface(d.Width,d.Height,d.Format,D3DPOOL_SYSTEMMEM,&system.p,nullptr)!=D3D_OK ||
++        !system.p || dev->GetRenderTargetData(surface.p,system.p)!=D3D_OK) return p;
++    const auto width=static_cast<size_t>(crop.right-crop.left);
++    const auto height=static_cast<size_t>(crop.bottom-crop.top);
++    try {p.rgb.resize(width*height*3);} catch(...) {return Stamp{};}
++    D3DLOCKED_RECT locked{};
++    if(system.p->LockRect(&locked,&crop,D3DLOCK_READONLY)!=D3D_OK)return Stamp{};
++    const bool valid=locked.pBits && locked.Pitch>=0 && static_cast<size_t>(locked.Pitch)>=width*4;
++    if (valid) {
++        const auto* src=static_cast<const std::uint8_t*>(locked.pBits);
++        auto* out=p.rgb.data();
++        for(size_t y=0;y<height;++y) {
++            const auto* row=src+y*static_cast<size_t>(locked.Pitch);
++            for(size_t x=0;x<width;++x) {
++                *out++=row[4*x+2]; *out++=row[4*x+1]; *out++=row[4*x];
++            }
++        }
++    }
++    const HRESULT unlocked=system.p->UnlockRect();
++    LARGE_INTEGER q{};
++    if(!valid || unlocked!=D3D_OK || !QueryPerformanceCounter(&q))return Stamp{};
++    // All scoped COM references (including swapchain) are gone before Present.
++    g.editor=editor;g.device=dev;
++    p.crop=crop;p.index=g.committed[phase]+1;p.phase=phase;p.backWidth=d.Width;p.backHeight=d.Height;p.before=q.QuadPart;
++    return p;
++}
++inline bool WriteNew(const wchar_t* leaf,const void* data,DWORD bytes) {
++    wchar_t path[MAX_PATH]{};
++    if (!Path(path,leaf)) return false;
++    HANDLE h=CreateFileW(path,GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++    if(h==INVALID_HANDLE_VALUE)return false;
++    DWORD written=0;
++    const BOOL ok=WriteFile(h,data,bytes,&written,nullptr);
++    const BOOL closed=CloseHandle(h);
++    return ok && closed && written==bytes;
++}
++inline void AfterPresent(const Stamp& p,HRESULT hr) {
++    if(!p.index || hr!=D3D_OK || !Ready())return;
++    auto& g=State();
++    if (GetForegroundWindow()!=g.editor) return;
++    LARGE_INTEGER q{};
++    if(!QueryPerformanceCounter(&q) || q.QuadPart<=p.before)return;
++    wchar_t file[48]{},meta[48]{};
++    const wchar_t* phase=p.phase?L"after":L"before";
++    if(swprintf_s(file,_countof(file),L"backbuffer-%s%u.rgb.private",phase,p.index)<=0 ||
++       swprintf_s(meta,_countof(meta),L"backbuffer-%s%u.meta.private",phase,p.index)<=0) return;
++    char info[256]{};
++    const int n=sprintf_s(info,sizeof(info),"%u %u %lu %lu %lld %lld %ld %ld %ld %ld %lu %lu %llu\n",
++       p.phase,p.index,static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(g.tid),
++       p.before,q.QuadPart,p.crop.left,p.crop.top,p.crop.right-p.crop.left,p.crop.bottom-p.crop.top,
++       static_cast<unsigned long>(p.backWidth),static_cast<unsigned long>(p.backHeight),
++       static_cast<unsigned long long>(p.rgb.size()));
++    if (n<=0 || !WriteNew(file,p.rgb.data(),static_cast<DWORD>(p.rgb.size())) ||
++        !WriteNew(meta,info,static_cast<DWORD>(n))) {g.disabled=true;return;}
++    ++g.committed[p.phase];
++}
++} // namespace mikudancestudio::owned_fullscreen_rgb
++#endif

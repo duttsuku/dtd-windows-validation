@@ -1,0 +1,215 @@
+--- /dev/null
++++ b/include/mikudancestudio/owned_fullscreen_scene_stem.hpp
+@@ -0,0 +1,105 @@
++#pragma once
++#if defined(DTD_OWNED_FULLSCREEN_RESET_OBSERVER) && defined(DTD_OWNED_FULLSCREEN_RGB_FENCE)
++#include <Windows.h>
++#include <bcrypt.h>
++#include <d3d9.h>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <cwchar>
++#include "mikudancestudio/mmd_app.hpp"
++#include "mikudancestudio/model.hpp"
++#pragma comment(lib,"bcrypt.lib")
++namespace mikudancestudio::owned_fullscreen_scene {
++struct Hash {
++    unsigned char bytes[32]{};
++};
++inline bool Equal(const Hash& a,const Hash& b){return std::memcmp(a.bytes,b.bytes,32)==0;}
++inline bool Sha(const void* p,ULONG len,Hash& h) {
++    BCRYPT_ALG_HANDLE a=nullptr;
++    if(BCryptOpenAlgorithmProvider(&a,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0)return false;
++    const NTSTATUS rc=BCryptHash(a,nullptr,0,
++        static_cast<PUCHAR>(const_cast<void*>(p)),len,h.bytes,static_cast<ULONG>(sizeof(h.bytes)));
++    const NTSTATUS closed=BCryptCloseAlgorithmProvider(a,0);
++    return rc>=0 && closed>=0;
++}
++inline void Hex(const Hash& h,char (&o)[65]) {
++    constexpr char digits[]="0123456789abcdef";
++    for(unsigned i=0;i<32;++i){o[2*i]=digits[h.bytes[i]>>4];o[2*i+1]=digits[h.bytes[i]&15];}
++    o[64]=0;
++}
++// Stable explicit uint32 words: no object pointers, padding, or text paths.
++struct Words {
++    std::uint32_t words[96]{};
++    unsigned count=0;
++    bool valid=true;
++    void U(std::uint32_t value){if(count>=_countof(words)){valid=false;return;}words[count++]=value;}
++    void F(float value){
++        if(!std::isfinite(value)){valid=false;return;}
++        if(value==0.0f)value=0.0f; // only signed zero canonicalized
++        static_assert(sizeof(value)==sizeof(std::uint32_t));
++        std::uint32_t word=0;std::memcpy(&word,&value,sizeof(word));U(word);
++    }
++    void Floats(const float* a,unsigned n){while(n--) F(*a++);}
++    bool Seal(Hash& h) const {return valid && count!=0 && Sha(words,static_cast<ULONG>(count*sizeof(words[0])),h);}
++};
++struct Witness { Hash nominal,world,view,projection,eye; };
++inline bool PinnedModelPath(const wchar_t (&path)[256]) {
++    static const struct Pin {
++        wchar_t path[MAX_PATH]{};
++        bool valid=false;
++        Pin(){
++            const DWORD n=GetEnvironmentVariableW(L"DTD_OWNED_FULLSCREEN_GREEN_PMX",path,MAX_PATH);
++            const wchar_t leaf[]=L"\\dtd-fullscreen-green.pmx";
++            valid=n>_countof(leaf) && n<256 && path[1]==L':' && path[2]==L'\\' &&
++                CompareStringOrdinal(path+n-(_countof(leaf)-1),-1,leaf,-1,FALSE)==CSTR_EQUAL;
++        }
++    } pin;
++    if(!pin.valid || !std::wmemchr(path,L'\0',256))return false;
++    return CompareStringOrdinal(path,-1,pin.path,-1,TRUE)==CSTR_EQUAL;
++}
++inline bool Scene(MMDApp* app,IDirect3DDevice9* dev,Witness& out) {
++    if(!app || !dev || app->CurrentFrame()!=0 || app->PlaybackActive()!=0 ||
++       app->FrameStepPlayback()!=0 || app->FloatingWindow()!=nullptr ||
++       app->RecordingWindow()!=nullptr || app->AviStereoOutput()!=0 ||
++       app->FullscreenMode()!=0 || app->CameraParentModel()!=-1 ||
++       app->CameraParentBone()!=0) return false;
++    const mdl::ModelRecord* m=nullptr;
++    unsigned modelCount=0,slot=0,accessories=0;
++    for(int i=0;i<kModelSlotCount;++i)if(const auto* v=app->ModelSlot(i)){++modelCount;m=v;slot=static_cast<unsigned>(i);}
++    for(int i=0;i<mdl::kAccessorySlotCount;++i)if(app->AccessorySlot(i))++accessories;
++    if(modelCount!=1 || accessories!=0 || !m || !m->loadComplete ||
++       !m->pmxVertices || !m->boneTable || !m->materials ||
++       m->vertexCount!=4 || m->indexCount!=6 || m->materialCount!=1 ||
++       m->boneCount!=1 || m->morphCount!=0 || m->ikChainCount!=0 ||
++       !PinnedModelPath(m->path))return false;
++    constexpr char id[]="DTD Fullscreen Green";
++    if(std::memcmp(m->name,id,sizeof(id))!=0 || std::memcmp(m->nameEn,id,sizeof(id))!=0)return false;
++    const auto* diffuse=m->materials[0].diffuse;
++    if(diffuse[0]!=0.04f || diffuse[1]!=0.94f || diffuse[2]!=0.14f || diffuse[3]!=1.f)return false;
++    Words n;
++    n.U(0x44544653u);n.U(1);n.U(0);n.U(modelCount);n.U(accessories);n.U(slot);
++    n.U(m->vertexCount);n.U(m->indexCount);n.U(m->materialCount);n.U(m->boneCount);
++    n.U(m->morphCount);n.U(m->ikChainCount);n.U(m->displayState);
++    n.Floats(diffuse,4);
++    n.Floats(app->CameraPosition(),3);n.F(app->CameraPitch());n.F(app->CameraYaw());n.F(app->CameraRoll());
++    n.F(app->CameraFov());n.F(app->CameraDistance());n.F(app->ViewOffsetX());n.F(app->ViewOffsetY());
++    n.U(app->CameraPerspective());n.U(static_cast<std::uint32_t>(app->CameraParentModel()));
++    n.U(static_cast<std::uint32_t>(app->CameraParentBone()));
++    n.Floats(app->LightDirection(),3);n.Floats(app->LightColor(),3);
++    n.Floats(m->boneTable[0].trans,3);n.Floats(m->boneTable[0].rotQuat,4);
++    if(!n.Seal(out.nominal))return false;
++    D3DMATRIX world{},view{},projection{};
++    if(dev->GetTransform(D3DTS_WORLD,&world)!=D3D_OK || dev->GetTransform(D3DTS_VIEW,&view)!=D3D_OK ||
++       dev->GetTransform(D3DTS_PROJECTION,&projection)!=D3D_OK)return false;
++    Words wo,vi,pr,eye;
++    for(unsigned row=0;row<4;++row) {
++        wo.Floats(world.m[row],4);vi.Floats(view.m[row],4);pr.Floats(projection.m[row],4);
++    }
++    // debug_geometry::UpdateCameraMatrices fixed-look-at setup: eye literals,
++    // kept distinct from actual IDirect3DDevice9 view/world/proj readback.
++    eye.F(app->ViewOffsetX());eye.F(app->ViewOffsetY());eye.F(app->CameraDistance());
++    return wo.Seal(out.world) && vi.Seal(out.view) && pr.Seal(out.projection) && eye.Seal(out.eye);
++}
++} // namespace mikudancestudio::owned_fullscreen_scene
++#endif
+--- a/include/mikudancestudio/owned_fullscreen_rgb_fence.hpp
++++ b/include/mikudancestudio/owned_fullscreen_rgb_fence.hpp
+@@ -2,6 +2,7 @@
+ #if defined(DTD_OWNED_FULLSCREEN_RESET_OBSERVER) && defined(DTD_OWNED_FULLSCREEN_RGB_FENCE)
+ #include "mikudancestudio/owned_fullscreen_reset_observer.hpp"
+ #include <d3d9.h>
++#include "mikudancestudio/owned_fullscreen_scene_stem.hpp"
+ #include <cstdint>
+ #include <vector>
+ namespace mikudancestudio::owned_fullscreen_rgb {
+@@ -40,11 +41,14 @@
+     DWORD backWidth=0,backHeight=0;
+     LONGLONG before=0;
+     std::vector<std::uint8_t> rgb;
++    MMDApp* app=nullptr;
++    IDirect3DDevice9* dev=nullptr;
++    owned_fullscreen_scene::Witness scene{};
+ };
+-inline Stamp BeforePresent(IDirect3DDevice9* dev,HWND editor,const RECT& crop,
++inline Stamp BeforePresent(MMDApp* app,IDirect3DDevice9* dev,HWND editor,const RECT& crop,
+                            std::uint32_t frame,bool paused) noexcept {
+     Stamp p{};
+-    if (!Ready() || !paused || frame!=0 || !editor || editor!=GetForegroundWindow() || !dev) return p;
++    if (!Ready() || !app || !paused || frame!=0 || !editor || editor!=GetForegroundWindow() || !dev) return p;
+     auto& g=State();
+     const auto& observation=owned_reset::State();
+     unsigned phase=0;
+@@ -70,6 +74,8 @@
+     DWORD hwndPid=0;
+     const DWORD hwndTid=GetWindowThreadProcessId(editor,&hwndPid);
+     if (dst!=editor || hwndTid!=g.tid || hwndPid!=GetCurrentProcessId()) return p;
++    if(!owned_fullscreen_scene::Scene(app,dev,p.scene))return p;
++    p.app=app;p.dev=dev;
+     Ref<IDirect3DSurface9> surface, system;
+     D3DSURFACE_DESC d{};
+     if (chain.p->GetBackBuffer(0,D3DBACKBUFFER_TYPE_MONO,&surface.p)!=D3D_OK || !surface.p ||
+@@ -120,17 +126,28 @@
+     if (GetForegroundWindow()!=g.editor) return;
+     LARGE_INTEGER q{};
+     if(!QueryPerformanceCounter(&q) || q.QuadPart<=p.before)return;
+-    wchar_t file[48]{},meta[48]{};
++    owned_fullscreen_scene::Witness after{};
++    using namespace owned_fullscreen_scene;
++    if(!Scene(p.app,p.dev,after) || !Equal(p.scene.nominal,after.nominal) ||
++       !Equal(p.scene.world,after.world) || !Equal(p.scene.view,after.view) ||
++       !Equal(p.scene.projection,after.projection) || !Equal(p.scene.eye,after.eye))return;
++    wchar_t file[48]{},meta[48]{},stem[48]{};
+     const wchar_t* phase=p.phase?L"after":L"before";
+     if(swprintf_s(file,_countof(file),L"backbuffer-%s%u.rgb.private",phase,p.index)<=0 ||
+-       swprintf_s(meta,_countof(meta),L"backbuffer-%s%u.meta.private",phase,p.index)<=0) return;
++       swprintf_s(meta,_countof(meta),L"backbuffer-%s%u.meta.private",phase,p.index)<=0 ||
++       swprintf_s(stem,_countof(stem),L"backbuffer-%s%u.scene.private",phase,p.index)<=0) return;
++    char nh[65]{},wh[65]{},vh[65]{},ph[65]{},eh[65]{},record[512]{};
++    Hex(p.scene.nominal,nh);Hex(p.scene.world,wh);Hex(p.scene.view,vh);
++    Hex(p.scene.projection,ph);Hex(p.scene.eye,eh);
++    const int sceneLen=sprintf_s(record,sizeof(record),"%lld %s %s %s %s %s\n",q.QuadPart,nh,wh,vh,ph,eh);
+     char info[256]{};
+     const int n=sprintf_s(info,sizeof(info),"%u %u %lu %lu %lld %lld %ld %ld %ld %ld %lu %lu %llu\n",
+        p.phase,p.index,static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(g.tid),
+        p.before,q.QuadPart,p.crop.left,p.crop.top,p.crop.right-p.crop.left,p.crop.bottom-p.crop.top,
+        static_cast<unsigned long>(p.backWidth),static_cast<unsigned long>(p.backHeight),
+        static_cast<unsigned long long>(p.rgb.size()));
+-    if (n<=0 || !WriteNew(file,p.rgb.data(),static_cast<DWORD>(p.rgb.size())) ||
++    if (n<=0 || sceneLen<=0 || !WriteNew(file,p.rgb.data(),static_cast<DWORD>(p.rgb.size())) ||
++        !WriteNew(stem,record,static_cast<DWORD>(sceneLen)) ||
+         !WriteNew(meta,info,static_cast<DWORD>(n))) {g.disabled=true;return;}
+     ++g.committed[p.phase];
+ }
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -598,7 +598,7 @@
+             } else {
+                 RECT r = s.ViewportRect(); // 0xA0D40
+ #if defined(DTD_OWNED_FULLSCREEN_RESET_OBSERVER) && defined(DTD_OWNED_FULLSCREEN_RGB_FENCE)
+-                auto ownedRaster=owned_fullscreen_rgb::BeforePresent(device,static_cast<HWND>(s.Hwnd()),r,
++                auto ownedRaster=owned_fullscreen_rgb::BeforePresent(app,device,static_cast<HWND>(s.Hwnd()),r,
+                     s.CurrentFrame(),s.PlaybackActive()==0 && s.FrameStepPlayback()==0);
+ #endif
+                 hr = mme::Present(app, device, &r, &r, static_cast<HWND>(s.Hwnd()), nullptr);
+--- /dev/null
++++ b/tools/make_owned_fullscreen_green.py
+@@ -0,0 +1,25 @@
++#!/usr/bin/env python3
++"""One owned opaque green quad, no external assets. Generate exactly once."""
++import argparse,pathlib,struct
++def pack(f,*v):return struct.pack("<"+f,*v)
++def text(s):
++    b=s.encode("utf-16-le")
++    return pack("i",len(b))+b
++def generate():
++    a=bytearray(b"PMX "+pack("fB",2.0,8)+bytes((0,0,4,4,4,4,4,4)))
++    a+=b"".join(text(s) for s in ("DTD Fullscreen Green","DTD Fullscreen Green","Owned reset witness","Owned reset witness"))
++    a+=pack("i",4)
++    for x,y,u,v in ((-3,7,0,0),(3,7,1,0),(-3,13,0,1),(3,13,1,1)):
++        a+=pack("8fBif",x,y,0,0,0,-1,u,v,0,0,1)
++    a+=pack("i6iii",6,0,3,1,0,2,3,0,1)
++    a+=text("Green")+text("Green")
++    a+=pack("11fB",.04,.94,.14,1,0,0,0,1,.02,.20,.04,1)
++    a+=pack("5fiiBBB",0,0,0,1,0,-1,-1,0,1,0)
++    a+=text("")+pack("ii",6,1)+text("Root")+text("Root")
++    a+=pack("3fiiH3f",0,0,0,-1,0,30,0,1,0)+pack("4i",0,0,0,0)
++    return bytes(a)
++if __name__=="__main__":
++    p=argparse.ArgumentParser()
++    p.add_argument("fresh_dir",type=pathlib.Path)
++    a=p.parse_args()
++    with (a.fresh_dir/"dtd-fullscreen-green.pmx").open("xb") as f:f.write(generate())
