@@ -163,13 +163,21 @@ function Invoke-DtdRepresentativeAdmissionEditor {
           } while($clock.ElapsedMilliseconds -lt 12000)
           throw 'Normal PMM picker did not complete with exact caption.'
         }
-        function Check-History([bool]$undo,[bool]$redo){
-           Assert-Model
-           if([DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,400) -ne $undo -or [DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,401) -ne $redo){throw 'Wrong actual history availability.'}
+        function Check-History([bool]$undo,[bool]$redo,[string]$gate,[bool]$warmWait=$true){
+           $proof=[Diagnostics.Stopwatch]::StartNew()
+           do {
+              Assert-Model
+              $actualUndo=[DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,400)
+              $actualRedo=[DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,401)
+              if($actualUndo -eq $undo -and $actualRedo -eq $redo){return}
+              if(!$warmWait){break}
+              Start-Sleep -Milliseconds 12
+           } while($proof.ElapsedMilliseconds -lt 700)
+           throw ('representative_history_'+$gate+'_undo_'+([int]$actualUndo)+'_redo_'+([int]$actualRedo))
         }
         function Read-Outcome([int]$tag,[long]$begin,[int]$before,[int]$want,[bool]$undo,[bool]$redo){
            $actual=Read-Frame
-           Check-History $undo $redo
+           Check-History $undo $redo 'outcome' $false
            if($actual -ne $want){throw 'Wrong actual post-action frame.'}
            $end=[Diagnostics.Stopwatch]::GetTimestamp()
            return @{tag=$tag;begin=$begin;end=$end;before_frame=$before;after_frame=$actual;
@@ -194,7 +202,7 @@ function Invoke-DtdRepresentativeAdmissionEditor {
                        Assert-Model
                        if((Read-Frame) -ne 41){throw 'timed_engine_frame_changed'}
                        if([DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,400)){
-                           Check-History $true $false
+                           Check-History $true $false 'ready' $false
                            return @{begin=$begin;ready=[Diagnostics.Stopwatch]::GetTimestamp();actual_frame=41}
                        }
                    }
@@ -250,11 +258,11 @@ function Invoke-DtdRepresentativeAdmissionEditor {
            Wait-PickerClose $true $p
            [DtdMultiVmdUiFrame41]::SelectOwnedGrid($hwnd,$id,$tid)
            if((Read-Frame) -ne 0){throw 'Seed editor not at frame zero.'}
-           Check-History $false $false
+           Check-History $false $false 'seed_model'
            Seek 37
            $null=Import-OwnedMotion
            if((Read-Frame) -ne 37){throw 'Seed import changed frame.'}
-           Check-History $true $false
+           Check-History $true $false 'seed_import'
            Invoke-OwnedScenePicker $true
            if((Read-Frame) -ne 37){throw 'Save As changed seed frame.'}
         } else {
@@ -263,23 +271,23 @@ function Invoke-DtdRepresentativeAdmissionEditor {
            [DtdMultiVmdUiFrame41]::SelectOwnedGrid($hwnd,$id,$tid)
            $reopened=Read-Frame
            if($reopened -ne 37){throw 'Native reopened PMM did not remember frame 37.'}
-           Check-History $false $false
+           Check-History $false $false 'after_reopen'
            $u0=[DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,400)
            $r0=[DtdMultiVmdUiFrame41]::ButtonEnabled($hwnd,401)
            # Seed positive/negative markers outside the clock; any missing control is HOLD.
            $beforeLift=Read-Lift 45 .875
            $beforeGoal=Read-Goal 42 $true $false
-           Check-History $false $false
+           Check-History $false $false 'before_import_after_controls'
            Seek 41
            $action=Import-OwnedMotion
            # Action QPC binds the native route to this ordinary GUI action only.
            Seek 46
            [DtdMultiVmdUiFrame41]::InvokeFrame41History($hwnd,$id,$tid,400)
            if((Read-Frame) -ne 41){throw 'representative_undo_frame'}
-           Check-History $false $true
+           Check-History $false $true 'after_undo'
            [DtdMultiVmdUiFrame41]::InvokeFrame41History($hwnd,$id,$tid,401)
            if((Read-Frame) -ne 41){throw 'representative_redo_frame'}
-           Check-History $true $false
+           Check-History $true $false 'after_redo'
            $earlyLift=Read-Lift 45 .625
            $earlyGoal=Read-Goal 42 $true $true
            $lateLift=Read-Lift 6881 .875
