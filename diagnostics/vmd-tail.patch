@@ -136,8 +136,8 @@
  
  namespace mikudancestudio {
  // loader-tail helpers defined in src/app/late_ports.cpp (window-session
-@@ -128,6 +131,9 @@
- int LoadVmdMotion(MMDApp* app, const wchar_t* fileName) { // VA 0x00434B60
+@@ -134,6 +137,9 @@
+     mayHaveModified = false;
      auto& s = *app;
      mdl::ModelRecord* const model = app->SelectedModel();
 +#ifdef DTD_VALIDATION_VMD_TAIL_HINT
@@ -146,7 +146,7 @@
  
      int fileHandle;
      unsigned int count = 0; // DstBuf - reused for every section count
-@@ -387,6 +393,9 @@
+@@ -399,6 +405,9 @@
                  mdl::kUndoKeysPerInsertion * boneKeyCount * sizeof(mdl::BoneKeyUndoEntry));
      std::memset(model->keyVisitMap, 0, sizeof(model->keyVisitMap));
      ResetBoneKeyCursor(model);
@@ -156,7 +156,7 @@
      (void)rawKeys; // consumed by the registrar family (0x49D880 et al.)
  
      // bone keys
-@@ -423,8 +432,13 @@
+@@ -435,8 +444,13 @@
              boneRecord.interpolation[ch + 12] = static_cast<unsigned char>(scratch);
          }
          if (boneOk) {
