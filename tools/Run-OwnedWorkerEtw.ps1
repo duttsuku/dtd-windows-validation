@@ -28,7 +28,8 @@ try {
     $owned=Start-TraceOwnedWorkerSession -Xperf $xperf -XperfSha (Get-Sha $xperf) -OwnerHelper $owner -OwnerSha (Get-Sha $owner) -SnapshotHelper $snap -SnapshotSha (Get-Sha $snap) -ProfileStackOnly
     $preAnchor=New-DtdPrivateRawQpcAnchor $cal
     $markWitness=@{}
-    $staging=Join-Path $case 'module-private'
+    # PoseDirectory is intentionally empty at entry; keep diagnostics outside it.
+    $staging=Join-Path $owned.Dir 'module-private'
     $null=New-Item -ItemType Directory -Path $staging
     $knownEditor=Join-Path $work 'source/out/ci/build/Release/MikuDanceStudio.exe'
     $modWitness=@{Stage=$staging;ImageSha=(Get-Sha $knownEditor);Codeview=(Join-Path $d 'read_pe_codeview.py')
