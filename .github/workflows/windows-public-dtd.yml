@@ -27,6 +27,8 @@ jobs:
         run: |
           python ./tools/pump_parse.py --self-test
           python ./tools/check_boundary_vmd_tape.py
+          $corpus=(Get-FileHash -LiteralPath tools/owned_generic_corpus.json -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($corpus -cne '18bc6d3219d48bfb9476b43019296bee8a9f177e8c73ee166dc3b4d2c2becd03') {throw 'Pinned authored corpus checkout bytes were not preserved.'}
           $case = Join-Path $env:RUNNER_TEMP ('dtd-vmd-preflight-'+[guid]::NewGuid().ToString('N'))
           try {
             $null = python ./tools/make_owned_vmd_fixtures.py $case

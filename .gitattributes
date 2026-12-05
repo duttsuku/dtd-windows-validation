@@ -1,2 +1,4 @@
 # Patch context must use LF: the pinned MDS checkout uses LF.
 *.patch text eol=lf
+# Exact authored manifest is authenticated as bytes, including line endings.
+tools/owned_generic_corpus.json text eol=lf
