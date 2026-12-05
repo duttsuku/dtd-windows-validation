@@ -77,6 +77,21 @@ def main():
         require(re.fullmatch(r'[0-9a-f]{32}',nonce))
         receipt(read(root/'proof'/f'{op}-{nonce}.json',4096),nonce,lane,int(pid),int(tid),int(birth),int(op=='return'))
         return
+    if op=='boundary':
+        require(lane==3 and len(sys.argv)==13)
+        nonce,pid,tid,birth,pmm_sha,attempt_sha,held_sha,seed_sha,probe=sys.argv[4:]
+        require(re.fullmatch(r'[0-9a-f]{32}',nonce))
+        require(all(re.fullmatch(r'[0-9a-f]{64}',h) for h in (pmm_sha,attempt_sha,held_sha,seed_sha)))
+        pmm=read(root/(location+'.pmm'),16777216)
+        require(len(pmm)>=128 and pmm.startswith(b'Polygon Movie maker 0002') and hashlib.sha256(pmm).hexdigest()==pmm_sha)
+        raw=read(root/'proof'/f'attempt-{nonce}.json',4096)
+        require(hashlib.sha256(raw).hexdigest()==attempt_sha)
+        receipt(raw,nonce,3,int(pid),int(tid),int(birth),0)
+        seed=read(root/'seed/unmapped.emm',32768)
+        emm(seed,str(root/'model/UvColorProbe.pmx'),None)
+        require(hashlib.sha256(seed).hexdigest()==seed_sha==held_sha and probe=='32')
+        print('core01_boundary_bytes_and_native_attempt_verified')
+        return
     require(op=='bytes')
     require(read(root/(location+'.pmm'),16777216).startswith(b'Polygon Movie maker 0002'))
     data=read(root/(location+'.emm'),32768)

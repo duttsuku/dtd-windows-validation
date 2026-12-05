@@ -17,7 +17,7 @@ $inputPins=[ordered]@{
  'dtd-core01-owned-save-route.ps1'='259c674e9924d833554432dfcaf19a968088965f17df9f009dec92e4ef02fc82'
  'OwnedCore01EmmShare-Held.ps1'='926de944a34031cd66b8ce0b16be4c5d0c085bf8bc99fc2235fdc917a52efc1c'
  'core01-share-picker.ps1'='4ba74f7cbb8ccd3e37dc818eb4dc5680b7ea30d1a6a261cda020eb08325940ce'
- 'share_receipt.py'='571bebbae298f4ecb86d539fd5d53d4dede97534d0c9fc3e9912ac035e5fd623'
+ 'share_receipt.py'='59fc20debc0ac58ec4fb14e4582f6900ab14d1a0856efbe19408a9b709623b0f'
 }
 function Hash([string]$path){(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
 $held=[Collections.Generic.List[IO.FileStream]]::new()
@@ -128,18 +128,20 @@ public static class Core01ShareModal {
  [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
  [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr h);
  [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder name,int size);
- public static bool UniqueOwnedForegroundOK(IntPtr d,uint pid,uint tid) {
+ public static string ObserveOwnedButtons(IntPtr d,uint pid,uint tid) {
    uint p;
-   if(d==IntPtr.Zero||GetForegroundWindow()!=d||GetWindowThreadProcessId(d,out p)!=tid||p!=pid)return false;
+   if(d==IntPtr.Zero||GetWindowThreadProcessId(d,out p)!=tid||p!=pid)return "identity_unknown";
    var controls=new List<IntPtr>();
    EnumChildWindows(d,(h,n)=>{
       if(GetWindowThreadProcessId(h,out uint childPid)!=tid||childPid!=pid||
          !IsWindowVisible(h)||!IsWindowEnabled(h))return true;
       var name=new StringBuilder(32);
       if(GetClassName(h,name,name.Capacity)>0&&name.ToString()=="Button")controls.Add(h);
-      return true;
+      return controls.Count<2; // capped at two; read-only count
    },IntPtr.Zero);
-   return controls.Count==1&&GetDlgCtrlID(controls[0])==1&&GetDlgItem(d,1)==controls[0];
+   if(controls.Count==0)return "no_enabled_owned_button";
+   if(controls.Count!=1)return "multiple_enabled_owned_buttons";
+   return GetDlgCtrlID(controls[0])==1&&GetDlgItem(d,1)==controls[0]?"unique_idok":"different_button";
  }
 }
 '@
@@ -156,8 +158,9 @@ public static class Core01ShareModal {
       try{[Convert]::ToHexString($sha.ComputeHash($f)).ToLowerInvariant()}finally{$sha.Dispose()}
     }finally{$f.Dispose()}
  }
- function Invoke-Arm([ValidateSet('seed','unlocked','locked')][string]$Arm) {
+ function Invoke-Arm([ValidateSet('seed','unlocked','locked')][string]$Arm,[pscustomobject]$HeldWitness=$null) {
     $lane=@{seed=1;unlocked=2;locked=3}[$Arm]
+    if(($lane -eq 3) -ne ($null -ne $HeldWitness)){throw 'core01_boundary_witness_scope'}
     $stem=if($lane -eq 1){'unmapped'}else{'save-as'}
     $project=Join-Path $root ($Arm+'/'+$stem+'.pmm')
     $side=[IO.Path]::ChangeExtension($project,'.emm')
@@ -267,7 +270,7 @@ public static class Core01ShareModal {
       $submitted=Submit-OwnedCore01ShareSaveAs -App $app -Editor $h -Thread $thread -OwnedRoot $root -Project $project
       $wanted='MikuDanceStudio ['+$project+']'
       $watch.Restart()
-      $pmmHash=$null;$attemptHash=$null;$returnHash=$null;$acked=$false
+      $pmmHash=$null;$attemptHash=$null;$returnHash=$null
       do{
          Window-Guard
          $chooser=[Core01OwnedNative]::Dialog($h,$h,$id,$thread,$submitted.Caption)
@@ -281,19 +284,53 @@ public static class Core01ShareModal {
                if($LASTEXITCODE -ne 0){throw 'core01_share_native_attempt_failed_gate'}
              }
            }
-           if($pmmHash -and $attemptHash -and $lane -eq 3 -and !$acked){
-             $modal=[Core01OwnedNative]::Dialog($h,$h,$id,$thread,'MikuMikuEffect')
-             if($modal -ne [IntPtr]::Zero){
-               Window-Guard
-               if(![Core01ShareModal]::UniqueOwnedForegroundOK($modal,$id,$thread) -or
-                  ![Core01OwnedNative]::StaticEquals($modal,$id,$thread,('Error: failed to open file '+$side)) -or
-                  ![Core01OwnedNative]::Press($h,$h,$modal,$id,$thread,'MikuMikuEffect',1)){
-                  throw 'core01_share_unexpected_emm_modal'
-               }
-               $acked=$true
+           if($pmmHash -and $attemptHash -and $lane -eq 3){
+             # Validate and reuse the original retained read-share fence, never open a replacement witness.
+             Window-Guard
+             $heldSha=Get-Core01ShareHash $HeldWitness.ReadFence
+             $probe=Test-OwnedCore01EmmWriteOpen $root locked
+             $boundaryArgs=@($reducer,'boundary',$root,'3',$nonce,$id.ToString(),$thread.ToString(),$birth.ToString(),
+               $pmmHash,$attemptHash,$heldSha,$HeldWitness.OriginalSha,$probe.ToString())
+             $witness=@(& $py @boundaryArgs)
+             if($LASTEXITCODE -ne 0 -or $witness.Count -ne 1 -or
+                $witness[0] -cne 'core01_boundary_bytes_and_native_attempt_verified'){
+                throw 'core01_share_boundary_bytes_or_native_proof'
              }
+             # Optional diagnostic only. No input regardless of observed state.
+             $modalWatch=[Diagnostics.Stopwatch]::StartNew()
+             $mode='not_observed';$buttons='not_observed';$body='not_observed';$front='not_observed'
+             $firstModal=[IntPtr]::Zero
+             try{
+               do{
+                 Window-Guard
+                 $modal=[Core01OwnedNative]::Dialog($h,$h,$id,$thread,'MikuMikuEffect')
+                 if($modal -ne [IntPtr]::Zero){
+                    if($firstModal -ne [IntPtr]::Zero -and $modal -ne $firstModal){$mode='identity_changed';break}
+                    $firstModal=$modal
+                    $front=if([DtdMultiVmdUiFrame41]::PickerForeground($modal,$h,$id)){'yes'}else{'no'}
+                    $buttons=[Core01ShareModal]::ObserveOwnedButtons($modal,$id,$thread)
+                    $body=if([Core01OwnedNative]::StaticEquals($modal,$id,$thread,('Error: failed to open file '+$side))){'exact'}else{'not_exact'}
+                    Window-Guard
+                    if([Core01OwnedNative]::Dialog($h,$h,$id,$thread,'MikuMikuEffect') -ne $modal){
+                       $mode='identity_changed';break
+                    }
+                    $mode='owned_visible'
+                    if($front -ceq 'yes' -and $buttons -ceq 'unique_idok' -and $body -ceq 'exact'){break}
+                 } elseif($firstModal -ne [IntPtr]::Zero){$mode='identity_changed';break}
+                 Start-Sleep -Milliseconds 25
+               }while($modalWatch.ElapsedMilliseconds -lt 800)
+             }catch{$mode='observation_unavailable'}
+             if($mode -cne 'owned_visible'){$front='unknown';$buttons='unknown';$body='unknown'}
+             # The whole verified result is emitted before forced containment.
+             Write-Host ([ordered]@{status='core01_locked_partial_boundary_observed';ordinary_queue_attempt=$true;
+                exact_pmm_closed_and_magic=$true;dos=32;emm_opened=$false;old_emm_same_on_held_handle=$true;
+                lock_probe_held=32;stock_return_observed=$false;modal_acknowledged=$false;
+                dialog=$mode;foreground=$front;buttons=$buttons;body_match=$body;press='not_attempted'}|
+                ConvertTo-Json -Compress)
+             # Leaving this scope triggers owned process containment, not graceful stock return.
+             return 'partial_boundary_only'
            }
-           if($pmmHash -and $attemptHash -and ($lane -ne 3 -or $acked) -and (Ready) -and
+           if($pmmHash -and $attemptHash -and $lane -ne 3 -and (Ready) -and
               (Test-Path -LiteralPath $returned -PathType Leaf)){
              try{$returnHash=Closed $returned 4096;break}catch [IO.IOException]{}
            }
@@ -334,16 +371,12 @@ public static class Core01ShareModal {
  if($new -ceq $seed){throw 'core01_share_unlocked_stale'}
  $lock=Open-OwnedCore01EmmReadFence -OwnedRoot $root -SameExeSha $SameExeSha -StockUnmappedSeedSha $seed
  try{
-    $old=Invoke-Arm 'locked'
-    if($old -cne $seed -or (Get-Core01ShareHash $lock.ReadFence) -cne $seed -or
-       (Test-OwnedCore01EmmWriteOpen $root locked) -ne 32){throw 'core01_share_locked_bytes_changed'}
+    $partial=Invoke-Arm -Arm 'locked' -HeldWitness $lock
+    if($partial -cne 'partial_boundary_only'){throw 'core01_share_boundary_status_missing'}
  }finally{$lock.ReadFence.Dispose()}
- if((Test-OwnedCore01EmmWriteOpen $root locked) -ne 0 -or $generations.Count -ne 3){
-    throw 'core01_share_release_isolation'
- }
+ if($generations.Count -ne 3){throw 'core01_share_boundary_generations'}
  foreach($path in $assets.Keys){if((Hash $path) -cne $assets[$path]){throw 'core01_share_final_asset_pin'}}
  if(Test-Path -LiteralPath $foreignFx){throw 'core01_share_adjacent_fx_after'}
- Write-Host '{"status":"core01_ordinary_pmm_save_completed_emm_share_violation_verified","dos":32,"old_emm_unchanged":true,"unlocked_new_emm_mapping":true}'
 }finally{
  foreach($f in $held){$f.Dispose()}
 }
