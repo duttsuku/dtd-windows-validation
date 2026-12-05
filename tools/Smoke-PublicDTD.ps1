@@ -281,7 +281,118 @@ function Write-OwnedEditorCrashSummary {
  Write-Host "Owned editor crash event not available within the diagnostic window (exit=$ExitCode)."
 }
 
+
+# Raw ETL and WPT data are runner-local; only bounded aggregates go to stdout.
+function Invoke-DtdWpt($tool,[string[]]$arguments) {
+ $PSNativeCommandUseErrorActionPreference=$false
+ $lines=@(& $tool @arguments 2>&1)
+ [pscustomobject]@{ Code=$LASTEXITCODE; Lines=$lines }
+}
+function Add-DtdTraceMark($trace,[int]$i) {
+ $tag="dtd-$($trace.Token)-$i"
+ $q0=[Diagnostics.Stopwatch]::GetTimestamp()
+ $m=Invoke-DtdWpt $trace.Tool @('-m',$tag)
+ $q1=[Diagnostics.Stopwatch]::GetTimestamp()
+ if ($m.Code -eq 0 -and $q1 -gt $q0) { [pscustomobject]@{ Q0=$q0; Q1=$q1 } }
+}
+function Write-DtdStoppedTrace($trace,$marks,$windows) {
+ if ($marks.Count -ne 4 -or $windows.Count -ne 3) { Write-Host 'Trace: incomplete phase or mark brackets.'; return }
+ $etl=Join-Path $trace.Dir 'cpu.etl'
+ $dump=Join-Path $trace.Dir 'local.csv'
+ $r=Invoke-DtdWpt $trace.Tool @('-i',$etl,'-o',$dump,'-a','dumper')
+ if ($r.Code -ne 0 -or !(Test-Path -LiteralPath $dump -PathType Leaf)) { Write-Host 'Trace: local mark export unavailable.'; return }
+ $stamp=@{}
+ $pattern='^\s*[^,]+,\s*(?<t>\d+(?:\.\d+)?)\s*,.*[ ,"]dtd-'+[regex]::Escape($trace.Token)+'-(?<n>[1-4])(?=[ ,"]|$)'
+ foreach ($line in [IO.File]::ReadLines($dump)) {
+  if ($line -notlike "*$($trace.Token)*") { continue }
+  $m=[regex]::Match($line,$pattern)
+  if (!$m.Success) { continue }
+  $index=[int]$m.Groups['n'].Value
+  if ($stamp.ContainsKey($index)) { Write-Host 'Trace: duplicate mark.'; return }
+  $stamp[$index]=[double]::Parse($m.Groups['t'].Value,[Globalization.CultureInfo]::InvariantCulture)
+ }
+ if ($stamp.Count -ne 4) { Write-Host "Trace: matched $($stamp.Count) of 4 marks."; return }
+ $origin=$marks[0].Q0
+ $rate=[Diagnostics.Stopwatch]::Frequency/1e6
+ $clocks=@(foreach ($scale in 1,1000) {
+  $lo=[double]::NegativeInfinity; $hi=[double]::PositiveInfinity; $previous=-1
+  for ($i=0;$i -lt 4;$i++) {
+   $value=$stamp[$i+1]*$scale
+   if ($value -le $previous -or ($marks[$i].Q1-$marks[$i].Q0)/$rate -gt 250000) { $lo=1; $hi=0; break }
+   $previous=$value
+   $lo=[Math]::Max($lo,$value-($marks[$i].Q1-$origin)/$rate-1000)
+   $hi=[Math]::Min($hi,$value-($marks[$i].Q0-$origin)/$rate+1000)
+  }
+  if ($lo -le $hi) { [pscustomobject]@{ Lo=$lo; Hi=$hi } }
+ })
+ if ($clocks.Count -ne 1 -or $marks[1].Q1 -ge $windows[0].inner_begin -or $marks[2].Q0 -le $windows[2].inner_end) { Write-Host 'Trace: clock mapping rejected.'; return }
+ $target=$windows[1]
+ if ($target.label -cne 'ray-off-stopped' -or $target.frequency -ne [Diagnostics.Stopwatch]::Frequency) { return }
+ $begin=[long][Math]::Ceiling(($target.inner_begin-$origin)/$rate+$clocks[0].Hi+100000)
+ $end=[long][Math]::Floor(($target.inner_end-$origin)/$rate+$clocks[0].Lo-100000)
+ if ($begin -lt 0 -or ($end-$begin) -lt 8000000) { Write-Host 'Trace: stopped interval insufficient.'; return }
+ $stats=Invoke-DtdWpt $trace.Tool @('-i',$etl,'-a','tracestats','-timespan')
+ $c=@{}
+ foreach ($raw in $stats.Lines) {
+  if ([string]$raw -match '(?i)^\s*(Events|Buffers)\s*Lost\s*[:=,]?\s*(\d+)\s*$') {
+   if ($Matches[2] -ne '0') { Write-Host 'Trace: known loss; do not attribute.'; return }
+   $c[$Matches[1]]=$true
+  }
+ }
+ $lossOk=$stats.Code -eq 0 -and $c.Events -and $c.Buffers
+ $range=@('-range',"$($begin)us","$($end)us")
+ $known=@{'mikudancestudio.exe'='dtd';'vcomp140.dll'='openmp';'libomp.dll'='openmp';'d3d10warp.dll'='warp';'d3d12warp.dll'='warp';'d3d9.dll'='dx9';'d3d9on12.dll'='dx9';'dxgi.dll'='dxgi';'dsound.dll'='audio';'ntdll.dll'='windows';'kernelbase.dll'='windows';'ntoskrnl.exe'='windows'}
+ $prev=$env:_NT_SYMBOL_PATH
+ $env:_NT_SYMBOL_PATH=''
+ try {
+  $p=Invoke-DtdWpt $trace.Tool (@('-i',$etl,'-a','profile','-detail')+$range)
+  $groups=@{}
+  foreach ($raw in $p.Lines) {
+   if ([string]$raw -notmatch '(?i)\bMikuDanceStudio(?:\.exe)?\s+\((\d+)\),\s*(\d+),\s*\d+(?:\.\d+)?,\s*(.*?)\s*$' -or [int]$Matches[1] -ne $target.pid) { continue }
+   $weight=[long]$Matches[2]
+   $name=[IO.Path]::GetFileName($Matches[3].Trim('"')).ToLowerInvariant()
+   $bucket=if (!$name -or $name -eq 'unknown') { 'unknown' } elseif ($known.ContainsKey($name)) { $known[$name] } else { 'other' }
+   $groups[$bucket]+=$weight
+  }
+  $hot=@($target.threads | Where-Object { $_.Tid -ne $target.window_tid -and $_.Total -gt 0 } | Sort-Object Total -Descending | Select-Object -First 5)
+  $stackCode=-1
+  $seen=@{}
+  if ($hot.Count -gt 0) {
+   $arguments=@('-i',$etl,'-a','stack')+$range+@('-pid',"$($target.pid)",'-tid')+@($hot | ForEach-Object { "$($_.Tid)" })
+   $st=Invoke-DtdWpt $trace.Tool $arguments
+   $stackCode=$st.Code
+   foreach ($raw in $st.Lines) {
+    foreach ($name in $known.Keys) {
+     if ([string]$raw -match ('(?i)\b'+[regex]::Escape($name)+'!')) { $seen[$known[$name]]=$true }
+    }
+   }
+  }
+  [ordered]@{ phase='ray-off-stopped'; zero_loss_verified=$lossOk; module_report_code=$p.Code; sampled_module_weights=$groups;
+             hot_thread_count=$hot.Count; stack_report_code=$stackCode; hot_stack_groups_present=@($seen.Keys | Sort-Object);
+             qualification='Process-wide module weights and presence in filtered stacks; no per-thread weight claim.' } | ConvertTo-Json -Depth 4 | Write-Host
+ } finally { $env:_NT_SYMBOL_PATH=$prev }
+}
+
+$traceState=$null
+$traceOwn=$false
 try {
+ if ($CpuGrid) {
+  $wpt=Join-Path $([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10/Windows Performance Toolkit/xperf.exe'
+  if (!(Test-Path -LiteralPath $wpt -PathType Leaf)) { Write-Host 'Trace: xperf unavailable.' }
+  else {
+   $check=Invoke-DtdWpt 'logman.exe' @('query','-ets')
+   if ($check.Code -ne 0 -or ($check.Lines -match '(?i)NT Kernel Logger')) { Write-Host 'Trace: logger ownership precondition not met.' }
+   else {
+    $token=[Guid]::NewGuid().ToString('N')
+    $dir=Join-Path $env:RUNNER_TEMP "dtd-cpu-$token"
+    $null=New-Item -ItemType Directory -Path $dir
+    $traceState=@{ Tool=$wpt; Dir=$dir; Token=$token }
+    $start=Invoke-DtdWpt $wpt @('-on','PROC_THREAD+LOADER+PROFILE','-stackwalk','Profile','-BufferSize','256','-MinBuffers','16','-MaxBuffers','64','-f',(Join-Path $dir 'kernel.etl'))
+    $traceOwn=$start.Code -eq 0
+    Write-Host "Trace: owned session started=$traceOwn."
+   }
+  }
+ }
  $startedAt=Get-Date
  if ($DirectStartup) {
   $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList ('"{0}"' -f $model) -PassThru
@@ -423,7 +534,24 @@ try {
  Write-Host "PASS: visible DTD and owned model pixels (sampled pixels=$hits)"
  if ($CpuGrid) {
    . (Join-Path $PSScriptRoot 'Invoke-PublicDtdCpuAba.ps1')
+   $traceMarks=@()
+   if ($traceOwn) {
+    $traceMarks+=Add-DtdTraceMark $traceState 1
+    Start-Sleep -Milliseconds 200
+    $traceMarks+=Add-DtdTraceMark $traceState 2
+   }
    $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion)
+   if ($traceOwn) {
+    $traceMarks+=Add-DtdTraceMark $traceState 3
+    Start-Sleep -Milliseconds 200
+    $traceMarks+=Add-DtdTraceMark $traceState 4
+    $stop=Invoke-DtdWpt $traceState.Tool @('-stop','NT Kernel Logger','-d',(Join-Path $traceState.Dir 'cpu.etl'))
+    $traceOwn=$false
+    if ($stop.Code -eq 0) {
+     try { Write-DtdStoppedTrace $traceState @($traceMarks | Where-Object { $null -ne $_ }) $windows }
+     catch { Write-Host 'Trace: analysis unsupported or counters unavailable.' }
+    } else { Write-Host 'Trace: owned session stop/merge failed.' }
+   }
    if ($windows.Count -ne 3) { throw 'Incomplete A/B/A Windows measurement.' }
    $records=foreach ($phase in $windows) {
      $record=Join-Path $root ($phase.label+'.json')
@@ -434,6 +562,8 @@ try {
    finally { foreach ($record in $records) { Remove-Item -LiteralPath $record -Force } }
  }
 } finally {
+ if ($traceOwn) { $null=Invoke-DtdWpt $traceState.Tool @('-stop','NT Kernel Logger','-d',(Join-Path $traceState.Dir 'cpu.etl')) }
+ if ($traceState) { Remove-Item -LiteralPath $traceState.Dir -Recurse -Force -ErrorAction SilentlyContinue }
  if ($app -and !$app.HasExited) {
   $null=$app.CloseMainWindow()
   if (!$app.WaitForExit(2000)) { Stop-Process -Id $app.Id -Force }
