@@ -49,3 +49,4 @@ jobs:
                 $null -ne $n.events_lost -or $null -ne $n.buffers_lost) { throw 'Missing-file control was not rejected.' }
             Write-Host "Owned ETL reader on deliberately missing file: $negative"
           } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+          exit 0
