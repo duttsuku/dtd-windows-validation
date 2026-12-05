@@ -1,7 +1,7 @@
 """Synthetic fail-closed regression for the tiny reducer; no Windows/tapes."""
 import copy,importlib.util,struct,sys
 from pathlib import Path
-p=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).with_name('reduce_tiny_vmd.py')
+p=Path(sys.argv[1]) if __name__=='__main__' and len(sys.argv)>1 else Path(__file__).with_name('reduce_tiny_vmd.py')
 spec=importlib.util.spec_from_file_location('tiny',p)
 tiny=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tiny)
