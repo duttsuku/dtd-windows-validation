@@ -1,8 +1,8 @@
-name: Public DTD owned draw submission diagnostic
+name: Public DTD owned planar color index diagnostic
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/owned-fixed-draw-ab-20261205]
+    branches: [diagnostics/owned-planar-geometry-parity-20261205]
 permissions:
   contents: read
 jobs:
@@ -28,7 +28,7 @@ jobs:
           python ./tools/pump_parse.py --self-test
           python ./tools/merge_direct_thread_cpu.py --self-test
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Invoke-PublicDtdCpuAba.ps1','tools/Measure-PublicDtdCpu.ps1','tools/Run-OwnedDrawGate.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Invoke-PublicDtdCpuAba.ps1','tools/Measure-PublicDtdCpu.ps1','tools/Observe-OwnedPlanarViewport.ps1','tools/Run-OwnedDrawGate.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -52,6 +52,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Compare fixed color draw submission A/B/A
+      - name: Compare dense and reduced fixed color indices A/B/A
         shell: pwsh
         run: ./tools/Run-OwnedDrawGate.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

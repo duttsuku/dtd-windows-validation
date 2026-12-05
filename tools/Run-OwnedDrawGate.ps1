@@ -20,7 +20,11 @@ try {
     if (Test-Path -LiteralPath $generatedConfig) { throw 'Do not reset a preexisting DTD configuration.' }
     $pins=@{}
     foreach ($p in $exe,$model,$motion) { $pins[$p]=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
-    $cases=@('submit','omit','submit')
+    if ($pins[$model].ToLowerInvariant() -cne 'b09b4e61ec3ba5f887a31b59170f664d5b1aad8e1b76419d8a4baea044c80abd' -or
+        $pins[$motion].ToLowerInvariant() -cne 'da87b54443479c5b560a3df26c8e29deaf3fdade9f1321ffb5dba5c59fb5f92d') {
+        throw 'Not the exact owned rigid planar PMX/VMD.'
+    }
+    $cases=@('dense','compact','dense')
     for ($i=0;$i -lt $cases.Count;$i++) {
         foreach ($p in $pins.Keys) {
             if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -cne $pins[$p]) { throw 'Owned EXE or fixture changed.' }
@@ -28,7 +32,7 @@ try {
         $case=Join-Path $root ("case-"+($i+1))
         $null=New-Item -ItemType Directory -Path $case
         $mode=$cases[$i]
-        Write-Host "Owned fixed-color render case $($i+1): $mode."
+        Write-Host "Owned planar fixed-color render case $($i+1): $mode."
         & "$PSScriptRoot/Smoke-PublicDTD.ps1" -Workspace $work -PoseDirectory $case -ResidualScout -PmxCpuOnly -CpuGrid $model -CpuMotion $motion -DrawGateMode $mode
         if (Test-Path -LiteralPath $generatedConfig -PathType Leaf) {
             if ((Get-Item -LiteralPath $generatedConfig -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected generated config link.' }

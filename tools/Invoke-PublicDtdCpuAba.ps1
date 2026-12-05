@@ -1,5 +1,6 @@
 . (Join-Path $PSScriptRoot 'Measure-PublicDtdCpu.ps1')
 . (Join-Path $PSScriptRoot 'Observe-PublicDtdViewport.ps1')
+. (Join-Path $PSScriptRoot 'Observe-OwnedPlanarViewport.ps1')
 
 function Invoke-PublicDtdCpuAba {
     [CmdletBinding()]
@@ -8,7 +9,8 @@ function Invoke-PublicDtdCpuAba {
         [Parameter(Mandatory)][IntPtr]$Window,
         [Parameter(Mandatory)][string]$Motion,
         [ValidateRange(8,20)][int]$Seconds=12,
-        [Threading.EventWaitHandle]$DrawGateArm
+        [Threading.EventWaitHandle]$DrawGateArm,
+        [hashtable]$DrawGateParity
     )
     if (!$env:RUNNER_TEMP -or !$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
         throw 'Requires the hosted Windows smoke-test runner.'
@@ -162,7 +164,7 @@ public static class DtdCpuWindow {
                 throw 'Cannot confirm owned editor layout.'
             }
             # The raw native playback cursor is validated by the sealed gate tape,
-            # not by model pixels (intentional omission in B).
+            # and not by post-treatment screen capture in the timed phase.
             $view=[pscustomobject]@{Layout="$($r.Left),$($r.Top),$($r.Right),$($r.Bottom)"}
         } else {
             $view=Read-PublicDtdViewport -Window $Window
@@ -205,8 +207,20 @@ public static class DtdCpuWindow {
     if ($picker -ne [IntPtr]::Zero) { throw 'The motion picker did not close or a motion error dialog appeared.' }
     if ($DrawGateArm) {
         $armState=& $read
-        if ($armState.Playing -or !$armState.NormalMode -or $armState.MmeEnabled -or !$DrawGateArm.Set()) {
-            throw 'Could not arm owned draw gate in stopped, normal, MME-off editor.'
+        if ($armState.Playing -or !$armState.NormalMode -or $armState.MmeEnabled -or $null -eq $DrawGateParity) {
+            throw 'Could not prepare stopped, normal, MME-off planar parity check.'
+        }
+        $DrawGateParity.pre=@(Read-OwnedStablePlanarViewport -Window $Window)
+        $DrawGateParity.arm_before=[Diagnostics.Stopwatch]::GetTimestamp()
+        if (!$DrawGateArm.Set()) { throw 'Could not arm owned planar probe.' }
+        $DrawGateParity.arm_after=[Diagnostics.Stopwatch]::GetTimestamp()
+        Start-Sleep -Milliseconds 450
+        $DrawGateParity.post=@(Read-OwnedStablePlanarViewport -Window $Window)
+        $finalState=& $read
+        if ($finalState.Playing -or !$finalState.NormalMode -or $finalState.MmeEnabled -or
+            $finalState.Layout -cne $armState.Layout -or
+            $DrawGateParity.pre[0].hash -cne $DrawGateParity.post[0].hash) {
+            throw 'Stationary central viewport RGB changed in separately armed planar diagnostic.'
         }
     }
     try {

@@ -10,18 +10,22 @@ from adapter_replay import replay as adapter_replay
 from pipeline_replay import replay as pipeline_replay
 from merge_direct_thread_cpu import merge as merge_threads
 
-HEADER=re.compile(r"DTD_MAIN_DRAW_GATE_V1,(\d+),(\d+),(\d+),(submit|omit)")
-ROW=re.compile(r"(\d+),(\d+),(\d+),(\d+),(\d+),(-|[0-9a-f]{8}),(\d+)")
+HEADER=re.compile(r"DTD_OWNED_PLANAR_V1,(\d+),(\d+),(\d+),(dense|compact)")
+ROW=re.compile(r"(\d+),(\d+),(\d+),(\d+),(\d+),(-|[0-9a-f]{8}),(\d+),(\d+)")
 FOOTER=re.compile(r"end,(\d+),(\d+),(\d+),(\d+)")
 LABELS=("ray-off-play-a","ray-off-stopped","ray-off-play-b")
 
 
+class OwnedGateReason(ValueError):
+    pass
+
+
 def need(ok, message):
     if not ok:
-        raise ValueError(message)
+        raise OwnedGateReason(message)
 
 
-def gate_replay(raw, match, phases, mode):
+def gate_replay(raw, match, phases, mode, parity=None):
     need(raw.endswith(b"\n"),"truncated draw tape")
     lines=raw.decode("ascii").splitlines()
     need(3<=len(lines)<=8194,"draw tape empty or overflow")
@@ -37,11 +41,14 @@ def gate_replay(raw, match, phases, mode):
         seq,a,b,route,status=map(int,r.groups()[:5])
         need(seq==i and prev<=a<=b,"bad draw sequence/QPC")
         need(route in (1,2,3) and status in (1,2),"not direct draw path")
-        need((status==1 and r[6]=="00000000" and mode=="submit") or
-             (status==2 and r[6]=="-" and mode=="omit"),"draw treatment did not match intent")
+        need(r[6]=="00000000" and
+             ((status==1 and mode=="dense" and int(r[8])==48514) or
+              (status==2 and mode=="compact" and int(r[8])==2)),"actual native draw topology or HRESULT differs from intent")
         rows.append((a,b,route,int(r[7])))
         prev=b
     need(len({r[2] for r in rows})==1,"draw route changed inside process")
+    if parity is not None:
+        check_parity(parity, rows, match[2], phases[0]["inner_begin"])
     out={}
     for p in phases:
         a,b=p["inner_begin"],p["inner_end"]
@@ -55,10 +62,35 @@ def gate_replay(raw, match, phases, mode):
             need(cursors[-1]-cursors[0]>=250_000 and all(x<=y for x,y in zip(cursors,cursors[1:])),
                  "playing internal playback cursor did not advance monotonically")
         out[p["label"]]={"direct_route":matching[0][2],"observed_draw_decisions":len(matching),
-                          "direct_draw_submitted":len(matching) if mode=="submit" else 0,
-                          "target_draw_omitted":len(matching) if mode=="omit" else 0,
+                          "direct_draw_submitted":len(matching),
+                          "primitives_per_native_color_draw":48514 if mode=="dense" else 2,
                           "cursor_range_s":(max(cursors)-min(cursors))/1_000_000}
     return out
+
+
+def check_parity(parity, rows, hz, first_phase):
+    """Bind two stable private RGB snapshots on each side of the arm to actual draws."""
+    pre, post = parity["pre"], parity["post"]
+    need(len(pre)==len(post)==2,"incomplete RGB samples")
+    arm_a, arm_b=parity["arm_before"],parity["arm_after"]
+    prev=-1
+    for shot in pre+post:
+        a,b=shot["begin_qpc"],shot["end_qpc"]
+        need(type(a) is int and type(b) is int and prev<=a<=b and b-a<=hz,"invalid RGB capture times")
+        need(re.fullmatch("[0-9a-f]{64}",shot["hash"]) is not None and
+             type(shot["w"]) is int and type(shot["h"]) is int and 10<=shot["w"]<=4096 and 10<=shot["h"]<=4096,
+             "invalid stationary parity metadata")
+        prev=b
+    need(type(arm_a) is int and type(arm_b) is int and
+         pre[-1]["end_qpc"]<=arm_a<=arm_b<=post[0]["begin_qpc"] and post[-1]["end_qpc"]<=first_phase,
+         "wrong RGB/arm window order")
+    need(rows[0][0]>=arm_a,"pre-arm draw claimed recorded")
+    for shot in post:
+        near=[r for r in rows if arm_a<=r[0] and shot["begin_qpc"]-hz//2<=r[1]<=shot["begin_qpc"]]
+        need(bool(near),"no actual armed native draw before RGB readback")
+    values={(x["hash"], x["w"], x["h"]) for x in pre+post}
+    need(len(values)==1,"exact stationary central viewport RGB differs")
+    return next(iter(values))
 
 
 def case(directory, want_mode):
@@ -70,7 +102,9 @@ def case(directory, want_mode):
         raw=(path/name).read_bytes()
         need(0<len(raw)<=5_000_000 and sha256(raw).hexdigest()==seal["sealed"][name],"bad tape seal")
         data[name]=raw
-    phases=json.loads(data["window.json"].decode("utf-8-sig"))["residual_windows"]
+    window=json.loads(data["window.json"].decode("utf-8-sig"))
+    phases=window["residual_windows"]
+    parity=window["planar_probe_parity"]
     need(tuple(p["label"] for p in phases)==LABELS,"not stopped ABA phase shape")
     stop=phases[1]; match=(stop["pid"],stop["window_tid"],stop["frequency"]); start=stop["process_created_100ns"]
     previous=-1
@@ -81,7 +115,8 @@ def case(directory, want_mode):
              and previous<=a<b and 6*match[2]<=b-a<=30*match[2],"phase identity/clock mismatch")
         previous=b
     manifest=dict(zip(("pid","ui_tid","qpc_frequency"),match),child_exit_ok=True)
-    draw=gate_replay(data["draw-gate.csv"],match,phases,want_mode)
+    draw=gate_replay(data["draw-gate.csv"],match,phases,want_mode,parity)
+    hidden_rgb_key=(parity["post"][0]["hash"],parity["post"][0]["w"],parity["post"][0]["h"])
     adapter=adapter_replay(data["adapter.csv"],dict(manifest,sealed_tape_sha256=seal["sealed"]["adapter.csv"]))
     need(adapter["status"]=="ok","no native device provenance")
     adapter_rows=data["adapter.csv"].decode("ascii").splitlines()[1:-1]
@@ -115,7 +150,7 @@ def case(directory, want_mode):
        "stopped_native_cpu":{"process_logical_cores":t["process_logical_cores"],
            "matched_thread_cpu_coverage":t["accounted_fraction"],"matched_threads":t["matched_threads"],
            "top_matched_thread_cpu_100ns_by_start_module":dict(by_start)}}
-    return data_public,(match[0],start),private_device_guid
+    return data_public,(match[0],start),private_device_guid,hidden_rgb_key
 
 
 def main():
@@ -123,12 +158,27 @@ def main():
     parser.add_argument("owned_run_root",type=Path)
     a=parser.parse_args()
     try:
-        results=[case(a.owned_run_root/f"case-{i}", mode) for i,mode in enumerate(("submit","omit","submit"),1)]
-        rows, generations, guids=zip(*results)
+        results=[]
+        reasons=[]
+        for i,mode in enumerate(("dense","compact","dense"),1):
+            try:
+                results.append(case(a.owned_run_root/f"case-{i}",mode))
+                reasons.append("qualified")
+            except OwnedGateReason as e:
+                reasons.append(str(e))
+            except (OSError,KeyError,TypeError,ValueError,OverflowError,AttributeError):
+                reasons.append("dependent namespace rejected")
+        if len(results)!=3:
+            print("DTD_OWNED_PLANAR_GATE "+json.dumps({"status":"unqualified","case_gate":reasons},separators=(",",":")))
+            return
+        rows, generations, guids, rgb_keys=zip(*results)
+        need(len(set(rgb_keys))==1,"central viewport RGB differs across cases")
         need(len(set(generations))==3 and len(set(guids))==1,"process reuse or adapter changed")
         need(all(row["adapter_startup"]==rows[0]["adapter_startup"] for row in rows),"adapter context changed")
         need(len({p["direct_route"] for r in rows for p in r["phases"].values()})==1,"draw route mismatched across cases")
-        print(json.dumps({"qualification":"owned fixed-color draw suppression, not rendering parity, actual display or production improvement. Start module is not execution attribution.","cases":rows},indent=2,allow_nan=False))
+        print(json.dumps({"qualification":"owned fixed-color dense/compact/dense, exact stationary central RGB confirmed; not broader rendering parity, actual display FPS or production improvement. Start module is not execution attribution.","cases":rows},indent=2,allow_nan=False))
+    except OwnedGateReason as e:
+        print("DTD_OWNED_PLANAR_GATE "+json.dumps({"status":"unqualified_combined","reason":str(e)},separators=(",",":")))
     except (OSError,KeyError,TypeError,ValueError,OverflowError,AttributeError) as exc:
         # Do not expose runner-local input paths or raw tape/IDs from exceptions.
         parser.exit(2,"owned render-submission comparison rejected; no aggregate exported.\n")

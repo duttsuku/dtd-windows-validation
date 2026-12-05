@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/include/mikudancestudio/dtd_owned_draw_gate.hpp
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,194 @@
 +#pragma once
 +// Research-only. Do not build this into the regular desktop executable.
 +#ifdef DTD_OWNED_DRAW_GATE_DIAG
@@ -11,12 +11,13 @@
 +#include <cstdio>
 +#include <cwchar>
 +#include <cmath>
++#include <cstring>
 +namespace dtd_owned_draw_gate {
-+enum class Mode { off, submit, omit };
-+enum class Outcome : unsigned { submitted=1, omitted=2, non_direct=3 };
++enum class Mode { off, dense, compact };
++enum class Outcome : unsigned { dense=1, compact=2, invalid=3 };
 +struct Record {
 +    long long q0{}, q1{}, cursorUs{};
-+    unsigned route{}, status{}, hr{};
++    unsigned route{}, status{}, hr{}, primitives{};
 +};
 +struct Gate {
 +    HANDLE ready{nullptr};
@@ -27,6 +28,10 @@
 +    bool armed{};
 +    std::array<Record,8192> records{};
 +    unsigned used{}, lost{};
++    bool prepared{};
++    IDirect3DDevice9* deviceAtCreate{};
++    IDirect3DIndexBuffer9* sourceAtCreate{};
++    IDirect3DIndexBuffer9* reduction{};
 +    volatile LONG foreign{};
 +    Gate() noexcept {
 +        wchar_t choice[12]{}, key[64]{};
@@ -41,13 +46,43 @@
 +            const auto c=key[j];
 +            if (!((c>=L'0' && c<=L'9') || (c>=L'a' && c<=L'f'))) return;
 +        }
-+        const bool submit=n==6 && std::wcscmp(choice,L"submit")==0;
-+        const bool omit=n==4 && std::wcscmp(choice,L"omit")==0;
-+        if (!submit && !omit) return;
++        const bool dense=n==5 && std::wcscmp(choice,L"dense")==0;
++        const bool compact=n==7 && std::wcscmp(choice,L"compact")==0;
++        if (!dense && !compact) return;
 +        ready=OpenEventW(SYNCHRONIZE,FALSE,key);
 +        if (!ready) return;
 +        owner=GetCurrentThreadId();
-+        mode=submit ? Mode::submit : Mode::omit;
++        mode=dense ? Mode::dense : Mode::compact;
++    }
++    void prepare(IDirect3DDevice9* device, IDirect3DIndexBuffer9* source) noexcept {
++        if (mode==Mode::off || GetCurrentThreadId()!=owner || prepared) return;
++        prepared=true;
++        deviceAtCreate=device;
++        sourceAtCreate=source;
++        D3DINDEXBUFFER_DESC desc{};
++        if (!device || !source || source->GetDesc(&desc)!=D3D_OK
++            || (desc.Format!=D3DFMT_INDEX16 && desc.Format!=D3DFMT_INDEX32)) { ++lost; return; }
++        constexpr std::array<std::uint16_t,6> narrow{0,24575,191,0,24384,24575};
++        constexpr std::array<std::uint32_t,6> wide{0,24575,191,0,24384,24575};
++        const UINT width = desc.Format==D3DFMT_INDEX16 ? 2U : 4U;
++        if (desc.Size<145542U*width) { ++lost; return; }
++        IDirect3DIndexBuffer9* allocated=nullptr;
++        const HRESULT created=device->CreateIndexBuffer(6U*width,D3DUSAGE_WRITEONLY,desc.Format,
++                                      D3DPOOL_MANAGED,&allocated,nullptr);
++        if (created!=D3D_OK || !allocated) {
++            if (allocated) allocated->Release();
++            ++lost; return;
++        }
++        reduction=allocated;
++        void* targetBytes=nullptr;
++        const HRESULT lock=reduction->Lock(0,6U*width,&targetBytes,0);
++        if (lock!=D3D_OK || !targetBytes) {
++            if (lock==D3D_OK) reduction->Unlock();
++            reduction->Release(); reduction=nullptr; ++lost; return;
++        }
++        const void* sourceBytes=width==2 ? static_cast<const void*>(narrow.data()) : static_cast<const void*>(wide.data());
++        std::memcpy(targetBytes,sourceBytes,6U*width);
++        if (reduction->Unlock()!=D3D_OK) { reduction->Release(); reduction=nullptr; ++lost; }
 +    }
 +    bool waitAlreadyArmed() noexcept {
 +        if (mode==Mode::off) return false;
@@ -59,12 +94,13 @@
 +        }
 +        return armed;
 +    }
-+    void record(long long a,long long b,int route,Outcome status,long long cursor,HRESULT hr=0) noexcept {
++    void record(long long a,long long b,int route,Outcome status,long long cursor,HRESULT hr=0,UINT primitives=0) noexcept {
 +        if (a<0 || b<a || used==records.size()) { ++lost; return; }
-+        records[used++]={a,b,cursor,static_cast<unsigned>(route),static_cast<unsigned>(status),static_cast<unsigned>(hr)};
++        records[used++]={a,b,cursor,static_cast<unsigned>(route),static_cast<unsigned>(status),static_cast<unsigned>(hr),primitives};
 +    }
 +    ~Gate() {
 +        if (mode==Mode::off) return;
++        if (reduction) reduction->Release();
 +        CloseHandle(ready);
 +        HANDLE f=CreateFileW(tape,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
 +        if (f==INVALID_HANDLE_VALUE) return;
@@ -74,15 +110,15 @@
 +            DWORD written{};
 +            return WriteFile(f,buf,static_cast<DWORD>(n),&written,nullptr) && written==static_cast<DWORD>(n);
 +        };
-+        bool ok=emit(std::snprintf(buf,sizeof buf,"DTD_MAIN_DRAW_GATE_V1,%lu,%lu,%lld,%s\n",
++        bool ok=emit(std::snprintf(buf,sizeof buf,"DTD_OWNED_PLANAR_V1,%lu,%lu,%lld,%s\n",
 +          static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(owner),hz.QuadPart,
-+          mode==Mode::submit ? "submit" : "omit"));
++          mode==Mode::dense ? "dense" : "compact"));
 +        for(unsigned i=0;ok && i<used;++i) {
 +            const auto& r=records[i];
-+            if (r.status==static_cast<unsigned>(Outcome::submitted))
-+                ok=emit(std::snprintf(buf,sizeof buf,"%u,%lld,%lld,%u,%u,%08x,%lld\n",i+1,r.q0,r.q1,r.route,r.status,r.hr,r.cursorUs));
++            if (r.status!=static_cast<unsigned>(Outcome::invalid))
++                ok=emit(std::snprintf(buf,sizeof buf,"%u,%lld,%lld,%u,%u,%08x,%lld,%u\n",i+1,r.q0,r.q1,r.route,r.status,r.hr,r.cursorUs,r.primitives));
 +            else
-+                ok=emit(std::snprintf(buf,sizeof buf,"%u,%lld,%lld,%u,%u,-,%lld\n",i+1,r.q0,r.q1,r.route,r.status,r.cursorUs));
++                ok=emit(std::snprintf(buf,sizeof buf,"%u,%lld,%lld,%u,%u,-,%lld,0\n",i+1,r.q0,r.q1,r.route,r.status,r.cursorUs));
 +        }
 +        if (ok) emit(std::snprintf(buf,sizeof buf,"end,%u,%u,%ld,%u\n",used,lost,static_cast<long>(foreign),
 +                                  armed ? 1U : 0U));
@@ -92,6 +128,8 @@
 +inline long long now() noexcept { LARGE_INTEGER t{}; return QueryPerformanceCounter(&t) ? t.QuadPart : -1; }
 +struct Target {
 +    Gate* gate;
++    IDirect3DDevice9* device;
++    IDirect3DIndexBuffer9* source;
 +    long long cursorUs;
 +    bool visited{};
 +};
@@ -99,42 +137,59 @@
 +inline Gate& gate_instance() { static Gate gate; return gate; }
 +
 +template<class Issue>
-+void dispatch(float playbackCursor, Issue&& issue) {
++void dispatch(IDirect3DDevice9* device, IDirect3DIndexBuffer9* source, float playbackCursor, Issue&& issue) {
 +    auto& gate=gate_instance();
++    gate.prepare(device,source);
 +    if (!gate.waitAlreadyArmed()) { issue(); return; }
 +    if (target != nullptr) {
 +        ++gate.lost;
-+        auto* saved=target;
-+        target=nullptr;
-+        issue();
-+        target=saved;
++        auto* saved=target; target=nullptr; issue(); target=saved;
 +        return;
 +    }
 +    const auto us=std::isfinite(playbackCursor) && playbackCursor>=0 && playbackCursor<=600
 +        ? static_cast<long long>(playbackCursor*1000000.0) : -1;
-+    Target active{&gate,us,false};
++    Target active{&gate,device,source,us,false};
 +    target=&active;
 +    issue();
 +    target=nullptr;
 +    if (!active.visited) {
 +        const auto tick=now();
-+        gate.record(tick,tick,0,Outcome::non_direct,us);
++        gate.record(tick,tick,0,Outcome::invalid,us);
 +    }
 +}
 +
 +template<class Issue>
-+HRESULT terminal(int actualRoute, Issue&& issue) {
++HRESULT terminal(int actualRoute, IDirect3DDevice9* device, UINT startIndex, UINT primitiveCount, Issue&& issue) {
 +    auto* active=target;
-+    if (!active) return issue();
-+    if (active->visited) { ++active->gate->lost; return issue(); }
++    if (!active) return issue(startIndex,primitiveCount);
++    auto& gate=*active->gate;
++    if (active->visited) { ++gate.lost; return issue(startIndex,primitiveCount); }
 +    active->visited=true;
-+    const auto start=now();
-+    if (active->gate->mode==Mode::omit) {
-+        active->gate->record(start,now(),actualRoute,Outcome::omitted,active->cursorUs);
-+        return D3D_OK; // Synthetic only for this omitted call; tape records no HRESULT.
++    const auto invalid=[&] {
++        const auto tick=now();
++        gate.record(tick,tick,actualRoute,Outcome::invalid,active->cursorUs);
++        return issue(startIndex,primitiveCount);
++    };
++    if (!gate.reduction || device!=active->device || device!=gate.deviceAtCreate
++        || active->source!=gate.sourceAtCreate || !active->source || startIndex!=0 || primitiveCount!=48514)
++        return invalid();
++    IDirect3DIndexBuffer9* current=nullptr;
++    const HRESULT read=device->GetIndices(&current);
++    const bool verified=read==D3D_OK && current==active->source;
++    if (current) current->Release();
++    if (!verified) return invalid();
++    const bool compact=gate.mode==Mode::compact;
++    if (device->SetIndices(compact ? gate.reduction : active->source)!=D3D_OK) {
++        device->SetIndices(active->source);
++        return invalid();
 +    }
-+    const HRESULT hr=issue();
-+    active->gate->record(start,now(),actualRoute,Outcome::submitted,active->cursorUs,hr);
++    const auto start=now();
++    const UINT actualPrimitives=compact ? 2 : primitiveCount;
++    const HRESULT hr=issue(0,actualPrimitives);
++    const auto end=now();
++    const HRESULT restore=device->SetIndices(active->source);
++    gate.record(start,end,actualRoute,restore!=D3D_OK ? Outcome::invalid :
++        (compact ? Outcome::compact : Outcome::dense),active->cursorUs,hr,actualPrimitives);
 +    return hr;
 +}
 +
@@ -173,8 +228,8 @@
                               unsigned int start_index, unsigned int primitive_count) {
      if (!g_deviceRegistered)
 +#ifdef DTD_OWNED_DRAW_GATE_DIAG
-+        return dtd_owned_draw_gate::terminal(1, [&] { return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index, vertex_count,
-+                                            start_index, primitive_count); });
++        return dtd_owned_draw_gate::terminal(1, device, start_index, primitive_count, [&](UINT dtdStart, UINT dtdCount) { return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index, vertex_count,
++                                            dtdStart, dtdCount); });
 +#else
          return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index, vertex_count,
                                              start_index, primitive_count);
@@ -198,8 +253,8 @@
      if (g_mmh.effectsDisabled || g_host.endSceneFired != 0) {
 +#ifdef DTD_OWNED_DRAW_GATE_DIAG
 +        if (g_mmh.effectsDisabled) {
-+            return dtd_owned_draw_gate::terminal(2, [&] { return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index,
-+                                            vertex_count, start_index, primitive_count); });
++        return dtd_owned_draw_gate::terminal(2, device, start_index, primitive_count, [&](UINT dtdStart, UINT dtdCount) { return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index,
++                                            vertex_count, dtdStart, dtdCount); });
 +        }
 +#endif
          return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index,
@@ -221,9 +276,9 @@
          if (device != nullptr) {
 -            // device slot 0x290 = DrawIndexedPrimitive pass-through [L49].
 +#ifdef DTD_OWNED_DRAW_GATE_DIAG
-+        (void)dtd_owned_draw_gate::terminal(3, [&] { return device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(type),
++        (void)dtd_owned_draw_gate::terminal(3, device, startIndex, primitiveCount, [&](UINT dtdStart, UINT dtdCount) { return device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(type),
 +                                         baseVertexIndex, minVertexIndex,
-+                                         vertexCount, startIndex, primitiveCount); });
++                                         vertexCount, dtdStart, dtdCount); });
 +#else
              device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(type),
                                           baseVertexIndex, minVertexIndex,
@@ -242,7 +297,7 @@
  #include <d3d9.h>
  
  #include <algorithm>
-@@ -852,6 +853,19 @@
+@@ -852,6 +853,21 @@
                          DumpMaterialState(app, device, model, record, i, firstIndex);
                          stateDumped = true;
                      }
@@ -251,8 +306,10 @@
 +                    constexpr char fixtureName[] = "DTD CPU grid";
 +                    if (state.pmxVertices != nullptr && state.vertexCount == 24576
 +                        && state.materialCount == 1 && firstIndex == 0 && indexCount == 145542
++                        && state.pmxAdditionalUvCount == 0 && state.displayState == 0
++                        && state.postLoadFlag2 == 0 && d3dMaterial.Diffuse.a == 1.0f
 +                        && std::memcmp(state.name, fixtureName, sizeof fixtureName) == 0) {
-+                        dtd_owned_draw_gate::dispatch(app->PlaybackCursorSeconds(), [&] {
++                        dtd_owned_draw_gate::dispatch(device, indices, app->PlaybackCursorSeconds(), [&] {
 +                            return mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0,
 +                                                              state.vertexCount, firstIndex, indexCount / 3);
 +                        });

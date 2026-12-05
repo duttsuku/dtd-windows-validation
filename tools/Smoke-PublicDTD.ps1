@@ -7,7 +7,7 @@ param(
  [switch]$EmptyTrace,
  [string]$PoseDirectory,
  [switch]$ResidualScout,
- [ValidateSet('off','submit','omit',IgnoreCase=$false)][string]$DrawGateMode='off',
+ [ValidateSet('off','dense','compact',IgnoreCase=$false)][string]$DrawGateMode='off',
  [switch]$PoseCycles,
  [switch]$OneWorkerControl,
  [switch]$PmxLocalComparison,
@@ -34,6 +34,7 @@ if ($DrawGateMode -cne 'off' -and (!$ResidualScout -or !$CpuGrid -or !$CpuMotion
 }
 $drawGateArm=$null
 $drawGateEventName=$null
+$drawGateParity=@{}
 $poseWindow=$null
 $posePath=$null
 $poseMeta=$null
@@ -1133,7 +1134,7 @@ try {
     $traceMarks+=Add-DtdTraceMark $traceState 2
    }
    $wallBefore=Get-DtdWallClockBracket
-   try { $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion -DrawGateArm $drawGateArm) }
+   try { $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion -DrawGateArm $drawGateArm -DrawGateParity $drawGateParity) }
    catch {
     $app.Refresh()
     if ($app.HasExited) {
@@ -1173,6 +1174,10 @@ try {
     $poseWindow=@{}
     foreach ($k in $windows[1].Keys) { $poseWindow[$k]=$windows[1][$k] }
     $poseWindow['residual_windows']=@($windows)
+    if ($DrawGateMode -cne 'off') {
+     if (!$drawGateParity.ContainsKey('post')) { throw 'No owned stationary RGB evidence.' }
+     $poseWindow['planar_probe_parity']=$drawGateParity
+    }
    }
    $records=foreach ($phase in $windows) {
      $record=Join-Path $root ($phase.label+'.json')
