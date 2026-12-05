@@ -1,0 +1,220 @@
+--- a/src/render/model_renderers.cpp
++++ b/src/render/model_renderers.cpp
+@@ -15,6 +15,10 @@
+ #include <cstdint>
+ #include <cstring>
+
++#ifdef DTD_VALIDATION_PUMP_PROBE
++#include "dtd_local_blend_writes.hpp"
++#include "dtd_owned_blend_tape.hpp"
++#endif
+ #include "fx_slots.hpp"
+ #include "model_materials.hpp"
+ #include "mikudancestudio/d3dx_api.hpp"
+@@ -27,6 +31,27 @@
+ namespace {
+
+ using Matrix = d3dx::D3DXMATRIXF;
++
++#ifdef DTD_VALIDATION_PUMP_PROBE
++// Same diagnostic normal and MME-off readbacks as the Windows owned runner.
++bool OwnedBlendScoutOn() {
++    static const bool requested=[]{
++        char mode[2]{};
++        return GetEnvironmentVariableA("DTD_VALIDATION_BLEND_MODE",mode,sizeof(mode))==1 && mode[0]=='1';
++    }();
++    return requested;
++}
++bool OwnedBlendScoutAllowed(MMDApp* app) {
++    if (app->PlaybackActive()!=0 || mme::EffectsActive())
++        return false;
++    HMENU menu=GetMenu(static_cast<HWND>(app->Hwnd()));
++    if (!menu) return false;
++    const UINT normal=GetMenuState(menu,299,MF_BYCOMMAND);
++    const UINT mme=GetMenuState(menu,40006,MF_BYCOMMAND);
++    return normal!=UINT(-1) && mme!=UINT(-1) &&
++           (normal&MF_CHECKED)==0 && (mme&MF_CHECKED)==0;
++}
++#endif
+
+ // Porting-era material-state capture under MIKUDANCESTUDIO_VB_DUMP_DIR
+ // (CMake option MIKUDANCESTUDIO_DIAG, default OFF); the OFF stubs below
+@@ -800,6 +825,13 @@
+         const Matrix halfTexel = HalfTexelMatrix();
+         device->SetTransform(D3DTS_TEXTURE1, reinterpret_cast<const D3DMATRIX*>(&halfTexel));
+     }
++    #ifdef DTD_VALIDATION_PUMP_PROBE
++    static diag::BlendTape ownedBlendTape;
++    const bool ownedBlendModel=ownedBlendTape.out && !effectPass && !shadowOnly &&
++        model->physicsMode==2 && state.vertexCount==480 && state.materialCount==120 && OwnedBlendScoutAllowed(app);
++    const bool ownedBlendOn=ownedBlendModel && OwnedBlendScoutOn();
++    unsigned ownedEligible=0,ownedPrefix=0,ownedRepeat=0,ownedRepeatOk=0,ownedOmitted=0,ownedOpaque=0;
++    #endif
+     UINT firstIndex = 0;
+     state.currentMaterial = static_cast<std::uint32_t>(-1);
+     for (UINT i = 0; i < state.materialCount; ++i) {
+@@ -839,9 +871,31 @@
+                 //                          CULL_CW first, then CULL_CCW)
+                 //   alpha < 1          -> single pass with CULL_NONE
+                 //   opaque             -> cull untouched
+-                device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+-                device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+-                device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
++#ifdef DTD_VALIDATION_PUMP_PROBE
++                const bool ownedBlendMaterial=ownedBlendModel && state.postLoadFlag2==0 &&
++                    (d3dMaterial.Diffuse.a<1.0f || (model->physicsMode==2 && (record.flags&1)!=0));
++                const auto writeBlend=[](IDirect3DDevice9* dev,unsigned i) {
++                    switch(i) {
++                    case 0:return SUCCEEDED(dev->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE));
++                    case 1:return SUCCEEDED(dev->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA));
++                    default:return SUCCEEDED(dev->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA));
++                    }
++                };
++                diag::LocalBlendWrites localBlend;
++                if (ownedBlendMaterial) {
++                    ++ownedEligible;
++                    localBlend.Initial([&](unsigned i){
++                        const bool ok=writeBlend(device,i);
++                        if (ok) ++ownedPrefix;
++                        return ok;
++                    });
++                } else
++#endif
++                {
++                    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
++                    device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
++                    device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
++                }
+                 ConfigureMaterialStages(app, sub, device, model, record);
+                 device->SetFVF(fvf);
+                 bool stateDumped = false;
+@@ -873,14 +927,31 @@
+                     device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+                 } else if (alpha < 1.0f || (model->physicsMode == 2 && (record.flags & 1) != 0)) {
+                     // 0x4923D5..0x4924CE
+-                    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+-                    device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+-                    device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
++#ifdef DTD_VALIDATION_PUMP_PROBE
++                    // ConfigureMaterialStages and SetFVF cannot alter the
++                    // blend tuple. No draw has occurred since the prefix.
++                    if (ownedBlendMaterial)
++                        ownedOmitted+=localBlend.Repeat(ownedBlendOn,[&](unsigned i){
++                            ++ownedRepeat;
++                            const bool ok=writeBlend(device,i);
++                            if (ok) ++ownedRepeatOk;
++                            return ok;
++                        });
++                    else
++#endif
++                    {
++                        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
++                        device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
++                        device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
++                    }
+                     device->SetMaterial(&d3dMaterial);
+                     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+                     issueDraw();
+                     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+                 } else {
++#ifdef DTD_VALIDATION_PUMP_PROBE
++                    if (ownedBlendModel) ++ownedOpaque;
++#endif
+                     device->SetMaterial(&d3dMaterial);
+                     issueDraw();
+                 }
+@@ -949,6 +1020,10 @@
+     // 0x4925FD..0x49261D: terminate the fixed-function texture cascade at
+     // stage 1 before outlines, accessories, or the next model are submitted.
+     device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
++#ifdef DTD_VALIDATION_PUMP_PROBE
++    if (ownedBlendModel)
++        ownedBlendTape.add(ownedBlendOn,ownedEligible,ownedPrefix,ownedRepeat,ownedRepeatOk,ownedOmitted,ownedOpaque);
++#endif
+ }
+
+ void DrawModelEdgeGeometry(MMDApp* app, mdl::ModelRecord* model, bool projectedShadow) {
+--- /dev/null
++++ b/src/render/dtd_local_blend_writes.hpp
+@@ -0,0 +1,22 @@
++#pragma once
++// Diagnostic helper. Valid only for this uninterrupted fixed-function
++// material's blend prefix and repeat. Never cache across a draw or frame.
++namespace mikudancestudio::diag {
++struct LocalBlendWrites {
++    unsigned confirmed=0;
++    template<class Set>
++    constexpr void Initial(Set&& set) {
++        for (unsigned i=0;i<3;++i)
++            if (set(i)) confirmed|=(1u<<i);
++    }
++    template<class Set>
++    constexpr unsigned Repeat(bool eligible, Set&& set) const {
++        unsigned omitted=0;
++        for (unsigned i=0;i<3;++i) {
++            if (eligible&&(confirmed&(1u<<i))) ++omitted;
++            else (void)set(i);
++        }
++        return omitted;
++    }
++};
++}
+--- /dev/null
++++ b/src/render/dtd_owned_blend_tape.hpp
+@@ -0,0 +1,56 @@
++#pragma once
++#include <cstdio>
++#include <cstddef>
++#include <cwchar>
++#include <cstdint>
++// Runner-private count tape. One numeric row per matching fixed model call.
++// No render readback, window message, console output or D3D call is performed.
++namespace mikudancestudio::diag {
++struct BlendTape {
++    FILE* out=nullptr;
++    unsigned rows=0;
++    bool damaged=false;
++    BlendTape() {
++        wchar_t path[1024]{},root[1024]{},full[1024]{},runner[32]{},hosted[32]{};
++        const DWORD n=GetEnvironmentVariableW(L"DTD_VALIDATION_BLEND_FILE",path,1024);
++        const DWORD r=GetEnvironmentVariableW(L"RUNNER_TEMP",root,1024);
++        if(n==0||n>=1024||r==0||r>=1022||
++           GetEnvironmentVariableW(L"GITHUB_ACTIONS",runner,32)!=4||wcscmp(runner,L"true")!=0||
++           GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||wcscmp(hosted,L"github-hosted")!=0)
++            return;
++        if(root[r-1]!=L'\\'){root[r]=L'\\';root[r+1]=0;}
++        const std::size_t base=wcslen(root);
++        const DWORD f=GetFullPathNameW(path,1024,full,nullptr);
++        auto* leaf=wcsrchr(full,L'\\');
++        if(f==0||f>=1024||_wcsicmp(path,full)!=0||_wcsnicmp(full,root,base)!=0||
++           !leaf||wcscmp(leaf+1,L"blend-native.csv")!=0)
++            return;
++        LARGE_INTEGER q{};
++        if(!QueryPerformanceFrequency(&q)||q.QuadPart<=0)
++            return;
++        if(_wfopen_s(&out,full,L"wbx")!=0||!out)return;
++        if(setvbuf(out,nullptr,_IOFBF,1u<<16)!=0||
++           std::fprintf(out,"header,1,%lu,%lld\n",static_cast<unsigned long>(GetCurrentProcessId()),
++                        static_cast<long long>(q.QuadPart))<0) damaged=true;
++    }
++    ~BlendTape() {
++        if(out) {
++            std::fprintf(out,"footer,%u,%u\n",rows,damaged?1u:0u);
++            std::fclose(out);
++        }
++    }
++    void add(bool on,unsigned eligible,unsigned prefix,unsigned repeat,unsigned retriedOk,
++             unsigned omitted,unsigned opaque) {
++        if(!out||damaged)return;
++        if(rows>=8192){damaged=true;return;}
++        LARGE_INTEGER q{};
++        if(!QueryPerformanceCounter(&q)||q.QuadPart<=0||
++           std::fprintf(out,"row,%lld,%lu,%u,%u,%u,%u,%u,%u,%u\n",
++             static_cast<long long>(q.QuadPart),static_cast<unsigned long>(GetCurrentThreadId()),
++             on?1u:0u,eligible,prefix,repeat,retriedOk,omitted,opaque)<0) {
++            damaged=true;return;
++        }
++        ++rows;
++    }
++};
++}

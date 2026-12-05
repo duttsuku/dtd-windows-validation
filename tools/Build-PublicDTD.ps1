@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$BlendProbe)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -37,9 +37,12 @@ if ($PoseProbe) {
     git -C $Source apply --check $poseProbePatch
     git -C $Source apply $poseProbePatch
 }
+if ($BlendProbe -and !$ResidualProbe) { throw 'Blend comparison requires disposable residual diagnostic configuration.' }
 if ($ResidualProbe) {
     if ($PoseProbe -or $PmxObservedTeam) { throw 'Select one standalone diagnostic configuration.' }
-    foreach ($name in 'pipeline.patch','pump.patch','adapter.patch') {
+    $diagnostics=@('pipeline.patch','pump.patch','adapter.patch')
+    if ($BlendProbe) { $diagnostics+='blend.patch' }
+    foreach ($name in $diagnostics) {
         $diag=Join-Path $Root ("diagnostics/"+$name)
         git -C $Source apply --check $diag
         git -C $Source apply $diag

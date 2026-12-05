@@ -155,7 +155,26 @@ if ($CpuGrid) {
  $fixtureComment='DTD-owned CPU fixture'
  $model=(Get-Item -LiteralPath $CpuGrid).FullName
  $expected=@('grid-16256.pmx','grid-16384.pmx','grid-24576.pmx' | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $root "public-cpu-fixture/$_")) })
- if ($model -cnotin $expected) { throw 'Expected one of the two generated CPU scenes.' }
+ if ($env:DTD_VALIDATION_BLEND_VISUAL_DIR) {
+  if (!$ResidualScout -or !$PmxCpuOnly -or !$PoseDirectory -or $VerifyPmxMarker -or $OneWorkerControl) { throw 'Blend experiment requires its dedicated owned CPU lane.' }
+  $private=Get-Item -LiteralPath $env:DTD_VALIDATION_BLEND_VISUAL_DIR
+  if ($private -isnot [IO.DirectoryInfo] -or $private.LinkType -or $private.FullName -cne $poseDir.FullName) { throw 'Unmatched private blend case directory.' }
+  $fixture=Get-Item -LiteralPath (Join-Path $private.Parent.FullName 'fixture')
+  $pmx=Get-Item -LiteralPath $model
+  $motion=Get-Item -LiteralPath $CpuMotion
+  $opaque='2CA38502091ED4DB0DBF8363095FEADED778BA71BDF07F586E9055BAF8DA1A9B'
+  $trans='2500A0AFB5EA100485C3B3B94A8EAA8C7FAB1DAF8D8D31A6D9F80005243BEC18'
+  $digest=if ($pmx.Name -ceq 'opaque.pmx') { $opaque } elseif ($pmx.Name -ceq 'translucent.pmx') { $trans } else { throw 'Invalid blend PMX basename.' }
+  if ($fixture -isnot [IO.DirectoryInfo] -or $fixture.LinkType -or
+      $pmx -isnot [IO.FileInfo] -or $pmx.LinkType -or $pmx.Directory.FullName -cne $fixture.FullName -or
+      $motion -isnot [IO.FileInfo] -or $motion.LinkType -or $motion.Directory.FullName -cne $fixture.FullName -or
+      $motion.Name -cne 'shared-loop.vmd' -or
+      (Get-FileHash -LiteralPath $pmx.FullName -Algorithm SHA256).Hash -cne $digest -or
+      (Get-FileHash -LiteralPath $motion.FullName -Algorithm SHA256).Hash -cne '5D5E54BD5A40776938E2B6BF89C9C31A7E2A17D2FDC5C8191AA97FC74319877A') {
+      throw 'Unpinned private blend PMX/VMD pair.'
+  }
+  $fixtureComment='DTD-owned blend validation'
+ } elseif ($model -cnotin $expected) { throw 'Expected one of the generated CPU scenes.' }
  if ($VerifyPmxMarker) {
   $expectedGrid=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/grid-24576.pmx'))
   $expectedMotion=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/shared-loop.vmd'))
