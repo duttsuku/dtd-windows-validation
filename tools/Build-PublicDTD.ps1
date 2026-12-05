@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$CpuSinkProbe)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -45,6 +45,12 @@ if ($ResidualProbe) {
         git -C $Source apply $diag
     }
 }
+if ($CpuSinkProbe) {
+    if ($PoseProbe -or $PmxObservedTeam -or $ResidualProbe) { throw 'CPU-only observation is its own lane.' }
+    $p=Join-Path $Root 'diagnostics/pmx-cpu-sink.patch'
+    git -C $Source apply --check $p
+    git -C $Source apply $p
+}
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
 # This is a new temporary tree. Clear known stock resource payloads before configure;
@@ -68,7 +74,15 @@ try {
     if ($PmxObservedTeam) { $pmxOpts+='-DDTD_VALIDATION_PMX_SKINNING_DIAG=ON' }
     if ($PoseProbe) { $pmxOpts+='-DDTD_VALIDATION_POSE_PROBE=ON' }
     if ($ResidualProbe) { $pmxOpts+='-DDTD_VALIDATION_PUMP_PROBE=ON' }
+    if ($CpuSinkProbe) { $pmxOpts+='-DDTD_VALIDATION_PMX_CPU_SINK=ON' }
     cmake -S . -B out/ci/build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" -DBUILD_TESTING=OFF -DMIKUDANCESTUDIO_DIAG=OFF -DDTD_PUBLIC_VALIDATION=ON "-DDTD_PUBLIC_RESOURCE_DIR=$Pack" @pmxOpts
+    if ($CpuSinkProbe) {
+        cmake --build out/ci/build --config Release --target dtd_pmx_cpu_sink --parallel 4
+        if (!(Test-Path -LiteralPath (Join-Path $Source 'out/ci/build/Release/dtd_pmx_cpu_sink.exe') -PathType Leaf)) {
+            throw 'Native CPU-only observer output missing.'
+        }
+        return
+    }
     cmake --build out/ci/build --config Release --target MikuDanceStudio MMDxShow --parallel 4
     $release=Join-Path $Source 'out/ci/build/Release'
     $data=Join-Path $release 'Data'

@@ -1,0 +1,306 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -309,6 +309,19 @@
+
+ # Effect engine linked directly into the host; no proxy or injection DLL.
+ include(cmake/D3dxRuntime.cmake)
++# Upper-level opt-in only; production source and ordinary targets unchanged.
++option(DTD_VALIDATION_PMX_CPU_SINK "Build synthetic CPU-only PMX sink observer" OFF)
++if(DTD_VALIDATION_PMX_CPU_SINK)
++    if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
++        message(FATAL_ERROR "PMX CPU sink requires native MSVC x64")
++    endif()
++    add_executable(dtd_pmx_cpu_sink EXCLUDE_FROM_ALL tests/dtd_pmx_cpu_sink.cpp)
++    target_include_directories(dtd_pmx_cpu_sink PRIVATE include third_party/mmeffect/include)
++    target_compile_options(dtd_pmx_cpu_sink PRIVATE /openmp /Gy)
++    target_link_options(dtd_pmx_cpu_sink PRIVATE /OPT:REF)
++    target_link_libraries(dtd_pmx_cpu_sink PRIVATE D3DXRuntime)
++endif()
++
+ add_library(MMEffect STATIC
+     third_party/mmeffect/src/mme_host.cpp
+     third_party/mmeffect/src/mmhack/mmhack_registry.cpp
+--- /dev/null
++++ b/tests/dtd_pmx_cpu_sink.cpp
+@@ -0,0 +1,281 @@
++// Diagnostic MSVC/x64-only CPU PMX sink. No HWND, D3D device or Present.
++// Build with the product-applied skinning source, /openmp, and native D3DX.
++#if !defined(_M_X64) || !defined(_MSC_VER) || !defined(_OPENMP)
++#error Native x64 MSVC OpenMP required
++#endif
++#include "../src/model/model_skinning.cpp"
++#include <array>
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <new>
++#include <type_traits>
++#include <memory>
++#include <omp.h>
++#include <stdexcept>
++#include <vector>
++#include <utility>
++
++namespace {
++using namespace mikudancestudio;
++constexpr unsigned N=24576, WorkCalls=512, WarmCalls=12;
++using Main=mdl::SkinnedVertex<0>;
++using Edge=mdl::EdgeVertex;
++static_assert(sizeof(Main)==32 && sizeof(Edge)==16);
++template<class T> struct Aligned {
++    static_assert(std::is_trivially_copyable_v<T>);
++    static constexpr std::size_t payload=N*sizeof(T),pad=64;
++    struct alignas(pad) Storage {
++        std::array<unsigned char,pad> front{};
++        std::array<T,N> data{};
++        std::array<unsigned char,pad> back{};
++    };
++    static_assert(offsetof(Storage,data)==pad && offsetof(Storage,back)==pad+payload);
++    std::unique_ptr<Storage> raw=std::make_unique<Storage>();
++    T* p=raw->data.data();
++    Aligned() {raw->front.fill(0xa7);raw->back.fill(0xa7);}
++    bool guard() const {
++        for(unsigned char x:raw->front)if(x!=0xa7)return false;
++        for(unsigned char x:raw->back)if(x!=0xa7)return false;
++        return true;
++    }
++    void seed(int n){std::memset(p,n,payload);}
++};
++struct Output { Aligned<Main> a; Aligned<Edge> b; };
++struct Sample {
++    std::unique_ptr<mdl::ModelRecord> model=std::make_unique<mdl::ModelRecord>();
++    std::vector<mdl::PmxVertex> v=std::vector<mdl::PmxVertex>(N);
++    std::array<mdl::BoneRecord,3> bones{};
++    std::array<mdl::ModelMaterialRecord,1> material{};
++    explicit Sample(bool sdef) {
++        model->vertexCount=N;model->pmxVertices=v.data();model->boneTable=bones.data();
++        model->boneCount=static_cast<unsigned>(bones.size());model->materials=material.data();
++        material[0].edgeSize=.44f;material[0].edgeColor[0]=.15f;material[0].edgeColor[1]=.26f;
++        material[0].edgeColor[2]=.37f;material[0].edgeColor[3]=.77f;
++        for(unsigned i=0;i<N;++i) {
++            auto& x=v[i];const double u=double(i%192)/191.0,t=double(i/192)/127.0;
++            x.position[0]=float(-5+10*u);x.position[1]=float(4+10*t);
++            x.normal[2]=-1;
++            x.uv[0]=float(u);x.uv[1]=float(t);
++            x.weightType=sdef?mdl::PmxWeightType::sdef:mdl::PmxWeightType::bdef2;
++            x.bone[0]=1;x.bone[1]=2;x.weight[0]=float(1-(.1+.8*u));
++            x.hasPmxEdgeData=1;x.edgeScale=1;
++            if(sdef) {
++                x.sdef.center[1]=x.position[1];
++                // Match PMX loader preprocessing of owned fixture's C, R0, R1.
++                const float w=x.weight[0];
++                for(unsigned axis=0;axis<3;++axis) {
++                    const float r0=axis==0?-2.5f:(axis==1?x.position[1]:0.0f);
++                    const float r1=axis==0? 2.5f:(axis==1?x.position[1]:0.0f);
++                    const float mid=r0*w+r1*(1.0f-w);
++                    x.sdef.r0Offset[axis]=r0-mid;
++                    x.sdef.r1Offset[axis]=r1-mid;
++                }
++            }
++        }
++        pose(false);
++    }
++    void pose(bool changed) {
++        // Owned two-bone direct matrices, not a solved imported VMD pose.
++        // Reuse the same bone addresses to exercise real input changes.
++        for(auto& b:bones) {
++            std::memset(b.matInit,0,sizeof b.matInit);
++            for(unsigned i=0;i<4;++i)b.matInit[i*5]=1;
++        }
++        auto& left=bones[1].matInit;auto& right=bones[2].matInit;
++        if(!changed) {
++            left[0]=.8f;left[1]=.6f;left[4]=-.6f;left[5]=.8f;
++            right[5]=.6f;right[6]=-.8f;right[9]=.8f;right[10]=.6f;
++            left[12]=-.4f;left[14]=.2f;right[13]=.5f;right[14]=-.2f;
++        } else {
++            left[0]=.6f;left[2]=-.8f;left[8]=.8f;left[10]=.6f;
++            right[0]=.8f;right[1]=-.6f;right[4]=.6f;right[5]=.8f;
++            left[13]=.9f;left[14]=-.15f;right[12]=.7f;right[13]=-.4f;
++        }
++    }
++};
++__declspec(noinline) void skin(Sample& s,Output& out) {
++    SkinPmx<0>(s.model.get(),.137f,true,out.b.p,out.a.p);
++}
++__declspec(noinline) void sink(const Output& src,Output& dest,int team) {
++#pragma omp parallel for num_threads(team) schedule(static)
++    for(int i=0;i<static_cast<int>(N);++i) {
++        std::memcpy(dest.a.p+i,src.a.p+i,sizeof(Main));
++        std::memcpy(dest.b.p+i,src.b.p+i,sizeof(Edge));
++    }
++}
++std::uint64_t digest(const Output& out) {
++    std::uint64_t h=14695981039346656037ull;
++    auto add=[&](const void* p,std::size_t size){
++        const auto* bytes=static_cast<const unsigned char*>(p);
++        for(std::size_t i=0;i<size;++i){h^=bytes[i];h*=1099511628211ull;}
++    };
++    add(out.a.p,N*sizeof(Main));add(out.b.p,N*sizeof(Edge));
++    return h;
++}
++bool same(const Output& a,const Output& b) {
++    return std::memcmp(a.a.p,b.a.p,N*sizeof(Main))==0 && std::memcmp(a.b.p,b.b.p,N*sizeof(Edge))==0;
++}
++bool wellformed(const Output& a,const Sample& sample) {
++    if(!a.a.guard()||!a.b.guard())return false;
++    for(unsigned i=0;i<N;++i) {
++        const auto& x=a.a.p[i].base;
++        for(float f:x.position)if(!std::isfinite(f))return false;
++        for(float f:x.normal)if(!std::isfinite(f))return false;
++        for(float f:a.b.p[i].position)if(!std::isfinite(f))return false;
++        if(std::memcmp(x.uv,sample.v[i].uv,sizeof x.uv)!=0)return false;
++        if(a.b.p[i].diffuse!=0xff26425eu)return false;
++    }
++    return true;
++}
++struct Time {std::uint64_t birth{},user{},kernel{},cycle{};bool hasCycles=false;};
++std::uint64_t ft(FILETIME x){return (std::uint64_t(x.dwHighDateTime)<<32)|x.dwLowDateTime;}
++Time procTime(){
++    FILETIME c{},e{},k{},u{};
++    if(!GetProcessTimes(GetCurrentProcess(),&c,&e,&k,&u))throw std::runtime_error("PROCESS_CLOCK");
++    return {ft(c),ft(u),ft(k),0,false};
++}
++Time threadTime(HANDLE h){
++    FILETIME c{},e{},k{},u{};DWORD status=0;
++    if(!h||GetProcessIdOfThread(h)!=GetCurrentProcessId()||
++       !GetExitCodeThread(h,&status)||status!=STILL_ACTIVE||!GetThreadTimes(h,&c,&e,&k,&u))
++        throw std::runtime_error("THREAD_IDENTITY");
++    ULONG64 cycles=0;const bool got=QueryThreadCycleTime(h,&cycles)!=0;
++    return {ft(c),ft(u),ft(k),cycles,got};
++}
++struct Team {
++    int n=0;std::array<DWORD,4> ids{};
++    std::array<HANDLE,4> handles{};
++    Team(const Team&)=delete;Team& operator=(const Team&)=delete;
++    Team() {
++        // This exact helper is supplied by the existing product worker-budget
++        // patch. Companion Team width is independently witnessed; do not
++        // describe it as instruction or stack attribution.
++        n=SkinningWorkerCount(N);
++        if(n<1||n>4)throw std::runtime_error("TEAM_WIDTH");
++        witness(true);
++        try {
++            for(int i=0;i<n;++i) {
++                handles[i]=OpenThread(THREAD_QUERY_LIMITED_INFORMATION,FALSE,ids[i]);
++                if(!handles[i]||GetThreadId(handles[i])!=ids[i])throw std::runtime_error("THREAD_HANDLE");
++            }
++        } catch(...) {close();throw;}
++    }
++    void close(){for(HANDLE h:handles)if(h)CloseHandle(h);}
++    ~Team(){close();}
++    void witness(bool first) {
++        std::array<DWORD,4> now{};
++        int width=0;const int wanted=n;
++#pragma omp parallel num_threads(wanted) shared(now,width)
++        {
++            const auto lane=omp_get_thread_num();
++            if(lane>=0&&lane<4)now[lane]=GetCurrentThreadId();
++#pragma omp single
++            width=omp_get_num_threads();
++        }
++        if(width!=wanted)throw std::runtime_error("TEAM_WIDTH_DRIFT");
++        for(int i=0;i<wanted;++i){
++            if(!now[i])throw std::runtime_error("TEAM_TID");
++            for(int j=0;j<i;++j)if(now[i]==now[j])throw std::runtime_error("TEAM_TID_DUP");
++        }
++        if(first)ids=now;else if(ids!=now)throw std::runtime_error("TEAM_TID_DRIFT");
++    }
++};
++struct Captured {
++    Time process;
++    std::array<Time,4> threads{};
++};
++Captured capture(const Team& t,bool before) {
++    Captured c;
++    if(before)c.process=procTime();
++    for(int i=0;i<t.n;++i)c.threads[i]=threadTime(t.handles[i]);
++    if(!before)c.process=procTime();
++    return c;
++}
++void pinExpected(Sample& s,Output& out,Output& expected,int team) {
++    auto once=[&](bool p) {
++        s.pose(p);out.a.seed(0x31);out.b.seed(0x31);skin(s,out);
++        expected.a.seed(0x9b);expected.b.seed(0x9b);skin(s,expected);
++        if(!wellformed(out,s)||!wellformed(expected,s)||!same(out,expected))
++            throw std::runtime_error("RAM_OUTPUT_COVERAGE");
++        return digest(expected);
++    };
++    const auto alternate=once(true);
++    if(once(false)==alternate)throw std::runtime_error("POSE_STATE_PROOF");
++    sink(expected,out,team);
++    if(!same(out,expected)||!wellformed(out,s))throw std::runtime_error("SINK_BYTES");
++}
++long long counter(){
++    LARGE_INTEGER q{};
++    if(!QueryPerformanceCounter(&q)||q.QuadPart<=0)throw std::runtime_error("QPC");
++    return q.QuadPart;
++}
++void phase(const char* name,Sample& s,Output& out,const Output& expected,Team& t,bool sinkOnly) {
++    for(unsigned i=0;i<WarmCalls;++i) {
++        if(sinkOnly)sink(expected,out,t.n);else skin(s,out);
++    }
++    t.witness(false);
++    const auto a=capture(t,true);
++    const auto q0=counter();
++    for(unsigned i=0;i<WorkCalls;++i) {
++        if(sinkOnly)sink(expected,out,t.n);else skin(s,out);
++        std::atomic_signal_fence(std::memory_order_seq_cst);
++    }
++    const auto q1=counter();
++    const auto b=capture(t,false);
++    t.witness(false);
++    if(!same(out,expected)||!wellformed(out,s))throw std::runtime_error("TIMED_OUTPUT_BYTES");
++    LARGE_INTEGER hz{};
++    if(!QueryPerformanceFrequency(&hz)||hz.QuadPart<=0||q1<=q0)throw std::runtime_error("QPC_RANGE");
++    if(a.process.birth!=b.process.birth||a.process.user>b.process.user||a.process.kernel>b.process.kernel)
++        throw std::runtime_error("PROCESS_TIME_DRIFT");
++    const auto pu=b.process.user-a.process.user,pk=b.process.kernel-a.process.kernel;
++    if(pu+pk==0)throw std::runtime_error("PROCESS_CPU_UNRESOLVED");
++    std::uint64_t tu=0,tk=0;
++    for(int i=0;i<t.n;++i) {
++        const auto& x=a.threads[i];const auto& y=b.threads[i];
++        if(!x.birth||x.birth!=y.birth||x.user>y.user||x.kernel>y.kernel||
++           (x.hasCycles&&y.hasCycles&&x.cycle>y.cycle))throw std::runtime_error("THREAD_TIME_DRIFT");
++        tu+=y.user-x.user;tk+=y.kernel-x.kernel;
++    }
++    const double sec=double(q1-q0)/double(hz.QuadPart);
++    std::printf("{\"case\":\"%s\",\"seconds\":%.9f,\"writes_bytes\":%llu,\"calls\":%u,"
++                "\"vertices_per_call\":%u,\"companion_team\":%d,\"process_user_100ns\":%llu,"
++                "\"process_kernel_100ns\":%llu,\"known_threads_cpu_fraction\":%.6f,"
++                "\"stock_ram_fingerprint\":\"%016llx\",\"threads\":[",
++        name,sec,static_cast<unsigned long long>(N)*WorkCalls*(sizeof(Main)+sizeof(Edge)),WorkCalls,N,t.n,
++        static_cast<unsigned long long>(pu),static_cast<unsigned long long>(pk),double(tu+tk)/double(pu+pk),
++        static_cast<unsigned long long>(digest(expected)));
++    for(int i=0;i<t.n;++i) {
++        const auto& x=a.threads[i];const auto& y=b.threads[i];
++        std::printf("%s{\"lane\":%d,\"user_100ns\":%llu,\"kernel_100ns\":%llu,\"cycle_delta\":",
++           i?",":"",i,static_cast<unsigned long long>(y.user-x.user),static_cast<unsigned long long>(y.kernel-x.kernel));
++        if(x.hasCycles&&y.hasCycles)std::printf("%llu",static_cast<unsigned long long>(y.cycle-x.cycle));
++        else std::fputs("null",stdout);
++        std::fputs("}",stdout);
++    }
++    std::puts("]}");
++}
++}
++int main() {
++    try {
++        if(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)<3)throw std::runtime_error("EXPECTED_NATIVE_TEAM");
++        Team t;
++        Sample sdef(true),bdef(false);
++        Output out,sRef,bRef;
++        pinExpected(sdef,out,sRef,t.n);pinExpected(bdef,out,bRef,t.n);
++        if(same(sRef,bRef))throw std::runtime_error("BRANCH_CONTRAST_UNRESOLVED");
++        phase("sdef-a1",sdef,out,sRef,t,false);
++        phase("bdef2",bdef,out,bRef,t,false);
++        phase("sdef-a2",sdef,out,sRef,t,false);
++        phase("ram-sink",sdef,out,sRef,t,true);
++        std::puts("PASS CPU-only PMX stock sink: equal bounded write volume, actual production body, no device");
++    } catch(const std::runtime_error&) {
++        std::fputs("CPU-only PMX scout rejected native timing/identity/output parity; no accepted results.\n",stderr);
++        return 2;
++    } catch(const std::bad_alloc&) {
++        std::fputs("CPU-only PMX scout allocation failed; no accepted results.\n",stderr);
++        return 2;
++    }
++}

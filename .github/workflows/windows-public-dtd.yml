@@ -1,8 +1,8 @@
-name: Public DTD thread CPU and device scout
+name: Public DTD stock PMX CPU-only RAM sink
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/thread-attribution-20261205]
+    branches: [diagnostics/night-pmx-cpu-sink-20261205]
 permissions:
   contents: read
 jobs:
@@ -16,27 +16,19 @@ jobs:
       - name: Install pinned validation dependencies
         shell: pwsh
         run: python -m pip install --disable-pip-version-check -r requirements-windows.txt
-      - name: Check CPU attribution logic
-        shell: pwsh
-        run: python -m unittest discover -s tools -p 'test_*.py' -v
-      - name: Check ETW loss parser
-        shell: pwsh
-        run: ./tools/Test-EtwTraceLoss.ps1
-      - name: Verify residual parser and native PowerShell syntax
+      - name: Verify hosted CPU-only scripts
         shell: pwsh
         run: |
-          python ./tools/pump_parse.py --self-test
-          python ./tools/merge_direct_thread_cpu.py --self-test
-          Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-ThreadScout.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Run-OwnedPmxCpuSink.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
-            if ($errors.Count) { throw ("Invalid script syntax in " + $path + ": " + ($errors -join "; ")) }
+            if ($errors.Count) { throw ('Invalid hosted CPU-only syntax: '+$path) }
           }
-      - name: Compile standalone residual observer
+          python ./tools/verify_owned_pmx_cpu_sink.py --self-test
+      - name: Compile CPU-only observer from stock product-applied skinning
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -CpuSinkProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -52,6 +44,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Read owned thread CPU and actual D3D9 device
+      - name: Measure native stock CPU skinning and RAM sink, without D3D
         shell: pwsh
-        run: ./tools/Run-ThreadScout.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedPmxCpuSink.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
