@@ -8,7 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cerrno>
+#include <climits>
 #include <cstring>
+#include <cwchar>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -27,7 +29,10 @@ struct State {
     std::vector<std::uint32_t> tids;
     std::size_t rows{},warnings{},buffers{};
     ULONGLONG tick{};
-    bool failed{};
+    bool failed{},profile_only{};
+    const char* reason="none";
+    const char* first_field="none";
+    std::size_t samples{};
 } s;
 bool same(REFGUID a,REFGUID b) noexcept {return std::memcmp(&a,&b,sizeof(GUID))==0;}
 bool u64(const wchar_t* x,unsigned long long& out) {
@@ -35,6 +40,13 @@ bool u64(const wchar_t* x,unsigned long long& out) {
     for(auto p=x;*p;++p)if(*p<L'0'||*p>L'9')return false;
     wchar_t* tail=nullptr; errno=0; out=std::wcstoull(x,&tail,10);
     return errno==0&&tail&&!*tail&&out>0&&out<=0x7fffffffffffffffULL;
+}
+void failure(const char* reason) {
+    if(!s.failed){s.reason=reason;s.failed=true;}
+}
+void missing(const char* field) {
+    if(!s.warnings)s.first_field=field;
+    ++s.warnings;
 }
 bool tracked(unsigned long long id) {
     return id<=UINT32_MAX&&std::binary_search(s.tids.begin(),s.tids.end(),static_cast<std::uint32_t>(id));
@@ -53,15 +65,15 @@ bool get(PEVENT_RECORD r,const wchar_t* name,unsigned long long& value,ULONG req
     return true;
 }
 bool write(const char* line,std::size_t n) {
-    if(!n||s.rows>=max_rows||s.bytes+n>max_spool){s.failed=true;return false;}
+    if(!n||s.rows>=max_rows||s.bytes+n>max_spool){failure("row_or_spool_limit");return false;}
     DWORD done{};
-    if(!WriteFile(s.out,line,static_cast<DWORD>(n),&done,nullptr)||done!=n){s.failed=true;return false;}
+    if(!WriteFile(s.out,line,static_cast<DWORD>(n),&done,nullptr)||done!=n){failure("spool_write");return false;}
     s.bytes+=n; ++s.rows; return true;
 }
 template<class... A> void row(const char* fmt,A... args) {
     char b[300]{};
     const int n=std::snprintf(b,sizeof b,fmt,args...);
-    if(n<=0||static_cast<std::size_t>(n)>=sizeof b) {s.failed=true;return;}
+    if(n<=0||static_cast<std::size_t>(n)>=sizeof b) {failure("row_format");return;}
     write(b,static_cast<std::size_t>(n));
 }
 void event_impl(PEVENT_RECORD r) {
@@ -71,23 +83,26 @@ void event_impl(PEVENT_RECORD r) {
     const auto raw=static_cast<unsigned long long>(e.TimeStamp.QuadPart);
     unsigned long long tid{},a{},b{},c{},d{};
     if(same(e.ProviderId,perf)&&op==46&&in_range(raw)) {
-        if(!get(r,L"ThreadId",tid,4)){++s.warnings;return;}
+        if(!get(r,L"ThreadId",tid,4)){missing("profile_tid");return;}
         if(!tracked(tid))return;
-        if(!get(r,L"InstructionPointer",a,8)||!a){++s.warnings;return;}
+        if(!get(r,L"InstructionPointer",a,8)||!a){missing("profile_ip");return;}
+        ++s.samples;
         row("{\"type\":\"sample\",\"qpc\":%llu,\"tid\":%llu,\"ip\":%llu}\n",raw,tid,a);
         return;
     }
+    if(s.profile_only) return; // private profile smoke, not attribution
     if(same(e.ProviderId,stack)&&op==32) {
-        if(!get(r,L"EventTimeStamp",a,8)){if(in_range(raw))++s.warnings;return;}
+        if(!get(r,L"EventTimeStamp",a,8)){if(in_range(raw))missing("stack_timestamp");return;}
         if(!in_range(a))return;
-        if(!get(r,L"StackProcess",b,4)||!get(r,L"StackThread",tid,4)){++s.warnings;return;}
+        if(!get(r,L"StackProcess",b,4)){missing("stack_pid");return;}
+        if(!get(r,L"StackThread",tid,4)){missing("stack_tid");return;}
         if(b!=s.pid||!tracked(tid))return;
         ULONG width{};
-        if(!get(r,L"Stack1",c,0,&width)){++s.warnings;return;}
+        if(!get(r,L"Stack1",c,0,&width)){missing("stack_first_frame");return;}
         dtd_export::Stack decoded;
         if(!dtd_export::stack_walk(static_cast<const unsigned char*>(r->UserData),r->UserDataLength,width,
                                    a,static_cast<std::uint32_t>(b),static_cast<std::uint32_t>(tid),c,decoded)){
-            ++s.warnings;return;
+            missing("stack_payload");return;
         }
         std::string line="{\"type\":\"stack\",\"qpc\":"+std::to_string(a)+",\"pid\":"+std::to_string(b)+
                          ",\"tid\":"+std::to_string(tid)+",\"frames\":[";
@@ -101,11 +116,10 @@ void event_impl(PEVENT_RECORD r) {
     }
     if(!in_range(raw))return;
     if(same(e.ProviderId,image)&&(op==10||op==2||op==3||op==4)) {
-        if(!get(r,L"ProcessId",a,4)){++s.warnings;return;}
+        if(!get(r,L"ProcessId",a,4)){missing("image_pid");return;}
         if(a!=s.pid)return;
-        if(!get(r,L"ImageBase",b,8)||!get(r,L"ImageSize",c,8)||!b||!c){
-            ++s.warnings;return;
-        }
+        if(!get(r,L"ImageBase",b,8)||!b){missing("image_base");return;}
+        if(!get(r,L"ImageSize",c,8)||!c){missing("image_size");return;}
         const char* type=op==10?"image_load":op==2?"image_unload":"image_rundown";
         row("{\"type\":\"%s\",\"qpc\":%llu,\"pid\":%llu,\"base\":%llu,\"size\":%llu}\n",
             type,raw,a,b,c);
@@ -113,23 +127,25 @@ void event_impl(PEVENT_RECORD r) {
     }
     if(!same(e.ProviderId,thread))return;
     if(op==36) {
-        if(!get(r,L"NewThreadId",a,4)||!get(r,L"OldThreadId",b,4)){++s.warnings;return;}
+        if(!get(r,L"NewThreadId",a,4)){missing("cswitch_new_tid");return;}
+        if(!get(r,L"OldThreadId",b,4)){missing("cswitch_old_tid");return;}
         if(!tracked(a)&&!tracked(b))return;
-        if(!get(r,L"OldThreadState",c,1)){++s.warnings;return;}
+        if(!get(r,L"OldThreadState",c,1)){missing("cswitch_old_state");return;}
         // Redact other TIDs from the private spool, including idle as zero.
         row("{\"type\":\"cswitch\",\"qpc\":%llu,\"new\":%llu,\"old\":%llu,\"state\":%llu}\n",
             raw,tracked(a)?a:0ULL,tracked(b)?b:0ULL,c);
     } else if(op==50) {
-        if(!get(r,L"TThreadId",tid,4)){++s.warnings;return;}
+        if(!get(r,L"TThreadId",tid,4)){missing("ready_tid");return;}
         if(!tracked(tid))return;
-        if(!get(r,L"Flag",a,1)){++s.warnings;return;}
+        if(!get(r,L"Flag",a,1)){missing("ready_flags");return;}
         row("{\"type\":\"ready\",\"qpc\":%llu,\"tid\":%llu,\"flags\":%llu}\n",raw,tid,a);
     } else if(op==1||op==2||op==3||op==4) {
-        if(!get(r,L"ProcessId",a,4)||!get(r,L"TThreadId",tid,4)){++s.warnings;return;}
+        if(!get(r,L"ProcessId",a,4)){missing("thread_pid");return;}
+        if(!get(r,L"TThreadId",tid,4)){missing("thread_tid");return;}
         // Retain a foreign birth/death matching a tracked TID; the consumer
         // must reject reuse rather than silently marking the app worker.
         if(!tracked(tid))return;
-        if(op==1&&!get(r,L"Win32StartAddr",d,8)){++s.warnings;return;}
+        if(op==1&&!get(r,L"Win32StartAddr",d,8)){missing("thread_win32_start");return;}
         const char* type=op==1?"thread_start":op==2?"thread_end":"thread_rundown";
         row("{\"type\":\"%s\",\"qpc\":%llu,\"pid\":%llu,\"tid\":%llu,\"start_ip\":%llu}\n",
             type,raw,a,tid,d);
@@ -137,60 +153,82 @@ void event_impl(PEVENT_RECORD r) {
 }
 void WINAPI on_event(PEVENT_RECORD r) {
     // Never allow C++ exceptions (e.g. allocation) to cross an SDK callback.
-    try {event_impl(r);} catch(...) {s.failed=true;}
+    try {event_impl(r);} catch(...) {failure("callback_exception");}
 }
 ULONG WINAPI on_buffer(PEVENT_TRACE_LOGFILEW b) {
-    if(!b||b->LogfileHeader.EventsLost||b->LogfileHeader.BuffersLost||
-       ++s.buffers>524288||GetTickCount64()-s.tick>40000||s.failed) {
-        s.failed=true;return FALSE;
-    }
-    return TRUE;
+    if(!b)failure("null_buffer");
+    else if(b->LogfileHeader.EventsLost||b->LogfileHeader.BuffersLost)failure("buffer_loss");
+    else if(++s.buffers>524288)failure("buffer_limit");
+    else if(GetTickCount64()-s.tick>40000)failure("buffer_timeout");
+    return s.failed?FALSE:TRUE;
 }
-int fail(){std::puts("{\"status\":\"worker_event_export_unverified\"}");return 2;}
+int fail(const char* reason){
+    std::printf("{\"status\":\"worker_event_export_unverified\",\"reason\":\"%s\","
+                "\"first_field\":\"%s\",\"field_failures\":%llu,\"rows\":%llu,"
+                "\"profile_samples\":%llu,\"buffers\":%llu}\n",
+                reason,s.first_field,static_cast<unsigned long long>(s.warnings),
+                static_cast<unsigned long long>(s.rows),static_cast<unsigned long long>(s.samples),
+                static_cast<unsigned long long>(s.buffers));
+    return 2;
+}
 }
 int wmain(int argc,wchar_t** argv) {
-    if(argc<7||argc>22)return fail();
+    if(argc>1&&std::wcscmp(argv[1],L"--profile-only")==0){s.profile_only=true;--argc;++argv;}
+    if(argc<7||argc>22)return fail("arguments");
     // token, pid, QPC freq, enclosing trace-low/wide-high, then tracked TIDs.
     unsigned long long pid{},freq{};
     if(!u64(argv[2],pid)||pid>UINT32_MAX||!u64(argv[3],freq)||!u64(argv[4],s.low)||!u64(argv[5],s.high)||
-       s.low>=s.high||(s.high-s.low)/freq>180)return fail();
+       s.low>=s.high||(s.high-s.low)/freq>180)return fail("arguments");
     s.pid=static_cast<std::uint32_t>(pid);
     for(int i=6;i<argc;++i) {
         unsigned long long t{};
-        if(!u64(argv[i],t)||t>UINT32_MAX)return fail();
+        if(!u64(argv[i],t)||t>UINT32_MAX)return fail("arguments");
         s.tids.push_back(static_cast<std::uint32_t>(t));
     }
     std::sort(s.tids.begin(),s.tids.end());
-    if(std::adjacent_find(s.tids.begin(),s.tids.end())!=s.tids.end())return fail();
+    if(std::adjacent_find(s.tids.begin(),s.tids.end())!=s.tids.end())return fail("arguments");
     dtd_trace::OwnedTrace source;
-    if(!source.open(argv[1],true))return fail();
+    if(!source.open(argv[1],true))return fail("owned_path");
     auto path=source.path;
     EVENT_TRACE_LOGFILEW f{};
     f.LogFileName=path.data();
     f.ProcessTraceMode=PROCESS_TRACE_MODE_EVENT_RECORD|PROCESS_TRACE_MODE_RAW_TIMESTAMP;
     f.EventRecordCallback=on_event; f.BufferCallback=on_buffer;
     TRACEHANDLE handle=OpenTraceW(&f);
-    if(handle==INVALID_PROCESSTRACE_HANDLE)return fail();
+    if(handle==INVALID_PROCESSTRACE_HANDLE)return fail("open_trace");
     const auto& h=f.LogfileHeader;
     LARGE_INTEGER qpc{};
-    if(h.StartTime.QuadPart<=0||h.EndTime.QuadPart<=h.StartTime.QuadPart||h.BuffersWritten==0||
-       h.PointerSize!=8||h.EventsLost||h.BuffersLost||h.ReservedFlags!=1||
-       h.PerfFreq.QuadPart<=0||static_cast<unsigned long long>(h.PerfFreq.QuadPart)!=freq||
-       !QueryPerformanceFrequency(&qpc)||static_cast<unsigned long long>(qpc.QuadPart)!=freq){
-        CloseTrace(handle);return fail();
-    }
+    const char* header_error=nullptr;
+    if(h.StartTime.QuadPart<=0||h.EndTime.QuadPart<=h.StartTime.QuadPart||h.BuffersWritten==0)
+        header_error="header_unsealed";
+    else if(h.EventsLost||h.BuffersLost)header_error="header_loss";
+    else if(h.PointerSize!=8)header_error="header_pointer_width";
+    else if(h.ReservedFlags!=1)header_error="header_clock_kind";
+    else if(h.PerfFreq.QuadPart<=0||static_cast<unsigned long long>(h.PerfFreq.QuadPart)!=freq||
+            !QueryPerformanceFrequency(&qpc)||static_cast<unsigned long long>(qpc.QuadPart)!=freq)
+        header_error="header_clock_frequency";
+    if(header_error){CloseTrace(handle);return fail(header_error);}
     // This sidecar is private and must never be attached to a public job artifact.
-    const auto out=path.substr(0,path.find_last_of(L'\\')+1)+L"worker-events.jsonl";
+    const auto out=path.substr(0,path.find_last_of(L'\\')+1)+(s.profile_only?L"worker-profile-only.jsonl":L"worker-events.jsonl");
     s.out=CreateFileW(out.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if(s.out==INVALID_HANDLE_VALUE){CloseTrace(handle);return fail();}
+    if(s.out==INVALID_HANDLE_VALUE){CloseTrace(handle);return fail("spool_create");}
     s.tick=GetTickCount64();
     const auto processed=ProcessTrace(&handle,1,nullptr,nullptr);
     const auto closed=CloseTrace(handle);
     const bool flushed=FlushFileBuffers(s.out)!=FALSE;
     CloseHandle(s.out);
-    if(processed!=ERROR_SUCCESS||closed!=ERROR_SUCCESS||!flushed||s.failed||s.rows==0||s.warnings||s.buffers==0){
-        DeleteFileW(out.c_str());return fail();
-    }
-    std::printf("{\"status\":\"private_worker_rows_exported\",\"rows\":%llu}\n",static_cast<unsigned long long>(s.rows));
+    const char* reason=s.failed?s.reason:
+        processed!=ERROR_SUCCESS?"consume_trace":
+        closed!=ERROR_SUCCESS?"close_trace":
+        !flushed?"spool_flush":
+        s.warnings?"missing_event_field":
+        !s.buffers?"no_buffers":
+        !s.samples?"no_profile_samples":
+        !s.rows?"no_rows":nullptr;
+    if(reason){DeleteFileW(out.c_str());return fail(reason);}
+    std::printf("{\"status\":\"%s\",\"rows\":%llu,\"profile_samples\":%llu,\"buffers\":%llu}\n",
+                s.profile_only?"private_profile_only_rows_exported":"private_worker_rows_exported",
+                static_cast<unsigned long long>(s.rows),static_cast<unsigned long long>(s.samples),
+                static_cast<unsigned long long>(s.buffers));
     return 0;
 }

@@ -5,6 +5,7 @@ $work=(Resolve-Path -LiteralPath $Workspace).Path
 $d=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../diagnostics')).Path
 . (Join-Path $d 'OwnedWorkerTrace.ps1')
 . (Join-Path $d 'CoarseOwnedProfile.ps1')
+. (Join-Path $d 'OwnedRawQpcProof.ps1')
 . (Join-Path $PSScriptRoot 'EtwTraceLoss.ps1')
 $owned=$null
 $tag=[guid]::NewGuid().ToString('N')
@@ -16,6 +17,7 @@ $owner=(Resolve-Path -LiteralPath './verify_kernel_session.exe').Path
 $snap=(Resolve-Path -LiteralPath './snapshot_owned_etl.exe').Path
 $loss=(Resolve-Path -LiteralPath './read_owned_etl_loss.exe').Path
 $exporter=(Resolve-Path -LiteralPath './export_owned_kernel_rows.exe').Path
+$cal=(Resolve-Path -LiteralPath './prove_owned_raw_qpc.exe').Path
 $xperf=Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Windows Performance Toolkit/xperf.exe'
 function Get-Sha([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash}
 try {
@@ -23,8 +25,10 @@ try {
     python "$PSScriptRoot/make_public_cpu_fixture.py" $fixtures
     $env:DTD_DIRECT_THREAD_PROBE='1'
     $owned=Start-TraceOwnedWorkerSession -Xperf $xperf -XperfSha (Get-Sha $xperf) -OwnerHelper $owner -OwnerSha (Get-Sha $owner) -SnapshotHelper $snap -SnapshotSha (Get-Sha $snap)
+    $preAnchor=New-DtdPrivateRawQpcAnchor $cal
     $markWitness=@{}
     & "$PSScriptRoot/Smoke-PublicDTD.ps1" -OwnedProfileTrace $owned -OwnedProfileMarks $markWitness -Workspace $work -PoseDirectory $case -ResidualScout -PmxCpuOnly -CpuGrid (Join-Path $fixtures 'grid-24576.pmx') -CpuMotion (Join-Path $fixtures 'shared-loop.vmd')
+    $postAnchor=New-DtdPrivateRawQpcAnchor $cal
     $sealed=Stop-TraceOwnedWorkerSession -Trace $owned
     if (($sealed.raw.file.file_id -ceq $sealed.merged.file.file_id) -or
         ($sealed.raw.file.sha256 -ceq $sealed.merged.file.sha256)) { throw 'Trace raw and merge are not independent.' }
@@ -70,13 +74,44 @@ try {
         Write-Host ("Separate xperf loss-text gate "+$role+": "+$priorLoss)
     }
     if (!$allGood) { Write-Host 'DTD worker attribution unavailable: no positive native loss proof.'; return }
+    $clock=Get-DtdOwnedRawQpcProof -Helper $cal -Trace $owned -Stopped $sealed -Windows $rows -Pre $preAnchor -Post $postAnchor -BothSdkLossVerified
+    Write-Host ("DTD_ETW_RAW_QPC "+($clock | ConvertTo-Json -Compress))
     $maxCount=8
     $ids=@($stop.threads | Where-Object {$_.Tid -ne $stop.window_tid -and $_.Total -gt 0} |
              Sort-Object Total -Descending | Select-Object -First $maxCount | ForEach-Object {[string]$_.Tid})
     if (!$ids.Count -or @($ids | Sort-Object -Unique).Count -ne $ids.Count) { throw 'No distinct high-CPU lifetime candidates.' }
     $export=Invoke-TraceNativeBounded -Exe $exporter -Arguments (@($owned.Leaf,[string]$stop.pid,[string]$stop.frequency,
                [string]$sealed.trace_begin_qpc,[string]$sealed.trace_stop_qpc)+$ids) -TimeoutMs 60000
-    if ($export.Code -ne 0) { Write-Host 'DTD worker event export unavailable; counters above remain separate.';return }
+    if ($export.Code -ne 0) {
+       $v=$export.Out | ConvertFrom-Json -ErrorAction SilentlyContinue
+       $reasons=@('arguments','owned_path','open_trace','header_unsealed','header_loss','header_pointer_width',
+                  'header_clock_kind','header_clock_frequency','spool_create','consume_trace','close_trace',
+                  'spool_flush','missing_event_field','no_buffers','no_profile_samples','no_rows','row_or_spool_limit',
+                  'spool_write','row_format','callback_exception','null_buffer','buffer_loss','buffer_limit','buffer_timeout')
+       if ($export.Code -eq 2 -and $v.status -ceq 'worker_event_export_unverified' -and $v.reason -cin $reasons -and
+           $v.first_field -cmatch '^(none|(?:profile|image|stack|cswitch|ready|thread)_[a-z0-9_]{1,24})$') {
+          $diagnostic=@{status='worker_event_export_unverified';reason=$v.reason;first_field=$v.first_field;
+             field_failures=[int]$v.field_failures;rows=[int]$v.rows;profile_samples=[int]$v.profile_samples;buffers=[int]$v.buffers}
+          Write-Host ("DTD_ETW_NATIVE_DECODER "+($diagnostic | ConvertTo-Json -Compress))
+       }
+       if ($clock.status -ceq 'raw_qpc_anchors_verified') {
+          $narrow=Invoke-TraceNativeBounded -Exe $exporter -Arguments (@('--profile-only',$owned.Leaf,[string]$stop.pid,[string]$stop.frequency,
+                     [string]$stop.inner_begin,[string]$stop.inner_end)+$ids) -TimeoutMs 60000
+          if ($narrow.Code -eq 0) {
+             $n=$narrow.Out | ConvertFrom-Json -ErrorAction Stop
+             if ($n.status -ceq 'private_profile_only_rows_exported' -and $n.profile_samples -gt 0) {
+                 Write-Host ("DTD_ETW_SCOPED_PROFILE_ROWS "+[int]$n.profile_samples+" (count only, no module/worker attribution).")
+             }
+          } else {
+             $n=$narrow.Out | ConvertFrom-Json -ErrorAction SilentlyContinue
+             if ($n.status -ceq 'worker_event_export_unverified' -and $n.reason -cin $reasons) {
+                 Write-Host ("DTD_ETW_SCOPED_PROFILE_UNVERIFIED "+$n.reason)
+             }
+          }
+       }
+       Write-Host 'DTD worker event export unavailable; counters above remain separate.'
+       return
+    }
     $e=$export.Out | ConvertFrom-Json -ErrorAction Stop
     if ($e.status -cne 'private_worker_rows_exported' -or $e.rows -le 0 -or $e.rows -gt 100000) {
         throw 'Unexpected private exporter record.'
