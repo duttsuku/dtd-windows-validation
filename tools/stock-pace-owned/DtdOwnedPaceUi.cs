@@ -12,7 +12,10 @@ public static class DtdOwnedPaceUi {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint command);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int ht,uint flags);
-    [DllImport("user32.dll")] static extern int GetSystemMetrics(int n);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h,uint flags);
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern bool GetMonitorInfoW(IntPtr monitor,ref MonitorInfo info);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder t,int n);
     [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",ExactSpelling=true)]
     static extern IntPtr Num(IntPtr h,uint m,IntPtr w,IntPtr l,uint f,uint wait,out IntPtr result);
@@ -22,6 +25,7 @@ public static class DtdOwnedPaceUi {
     static extern IntPtr Get(IntPtr h,uint m,IntPtr w,[Out]StringBuilder l,uint f,uint wait,out IntPtr result);
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X,Y; }
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left,Top,Right,Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public uint Size; public Rect Monitor,Work; public uint Flags; }
     [StructLayout(LayoutKind.Sequential)] struct FileTime { public uint Low,High; }
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h,out Rect r);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect r);
@@ -162,9 +166,33 @@ public static class DtdOwnedPaceUi {
             GetWindow(p,4)==editor && OwnedDialogs(editor,pid,tid)==1;
     }
     public static void SetSize(IntPtr h,uint pid,uint tid) {
-        if(!Foreground(h,pid,tid) || GetSystemMetrics(0)<1050 || GetSystemMetrics(1)<780 ||
-           !SetWindowPos(h,IntPtr.Zero,18,18,1000,735,0x14))
-            throw new InvalidOperationException("paced_fixed_viewport");
+        if(h==IntPtr.Zero || UniqueEditorThread(h,pid)!=tid || tid==0)
+            throw new InvalidOperationException("paced_size_identity");
+        if(!Foreground(h,pid,tid) || IsZoomed(h))
+            throw new InvalidOperationException("paced_size_foreground");
+        const int margin=8, width=928, height=640;
+        var monitor=MonitorFromWindow(h,0); // never select a different desktop/monitor as fallback
+        MonitorInfo m=new MonitorInfo{Size=(uint)Marshal.SizeOf<MonitorInfo>()};
+        if(monitor==IntPtr.Zero || !GetMonitorInfoW(monitor,ref m))
+            throw new InvalidOperationException("paced_size_workarea_query");
+        var work=m.Work;
+        if(work.Left<0 || work.Top<0 ||
+           (long)work.Right-work.Left<width+2*margin ||
+           (long)work.Bottom-work.Top<height+2*margin)
+            throw new InvalidOperationException("paced_size_workarea_fit");
+        int x=work.Left+margin, y=work.Top+margin;
+        if(!SetWindowPos(h,IntPtr.Zero,x,y,width,height,0x14))
+            throw new InvalidOperationException("paced_size_setwindowpos");
+        Rect outer,client;
+        if(!GetWindowRect(h,out outer) || outer.Left!=x || outer.Top!=y ||
+           outer.Right!=x+width || outer.Bottom!=y+height ||
+           MonitorFromWindow(h,0)!=monitor)
+            throw new InvalidOperationException("paced_size_placement");
+        if(!Foreground(h,pid,tid))
+            throw new InvalidOperationException("paced_size_post_foreground");
+        if(!GetClientRect(h,out client) || client.Left!=0 || client.Top!=0 ||
+           client.Right<760 || client.Bottom<540)
+            throw new InvalidOperationException("paced_size_client_fit");
     }
     public static void Model(IntPtr h,uint pid,uint tid,bool select) {
         const string label="DTD Pace Grid";

@@ -53,7 +53,14 @@ function Normalize-PacingFailure([System.Management.Automation.ErrorRecord]$reco
    switch -CaseSensitive -Exact ($node.Message) {
      'owned_pacing_wait_timeout' {$guard='wait-timeout';break}
      'unexpected_owned_motion_modal' {$guard='unexpected-motion-modal';break}
-     'paced_fixed_viewport' {$guard='fixed-size-precondition';break}
+     'paced_size_identity' {$guard='size-owner-identity';break}
+     'paced_size_foreground' {$guard='size-foreground-or-zoomed';break}
+     'paced_size_workarea_query' {$guard='size-monitor-workarea-query';break}
+     'paced_size_workarea_fit' {$guard='size-workarea-fit';break}
+     'paced_size_setwindowpos' {$guard='size-os-setwindowpos';break}
+     'paced_size_placement' {$guard='size-post-placement';break}
+     'paced_size_post_foreground' {$guard='size-post-foreground';break}
+     'paced_size_client_fit' {$guard='size-client-fit';break}
      'paced_control_timeout' {$guard='control-timeout';break}
      'paced_control_readback' {$guard='control-readback';break}
      'paced_control_echo' {$guard='control-echo';break}
@@ -482,7 +489,7 @@ try {
  }
  foreach($name in $helperHashes.Keys) {$null=Add-Type -Path (Join-Path $OwnerHelpers $name)}
  $ui=Join-Path $PSScriptRoot 'DtdOwnedPaceUi.cs'
- Require ((FileSha $ui) -ceq '344dae162de5bc01c5d7e6545fd3630e00ff53ad2bef64469835c9f8b4cd0803')
+ Require ((FileSha $ui) -ceq '15720a63f22dc33924cf36b34faa57ee020f3bb20317fad62170c344da3686f1')
  $null=Add-Type -Path $ui
  $null=Add-Type -AssemblyName System.Drawing
  $runnerDigest=HashText ("$expectedRepo|$ExpectedHead|$ExpectedRunId|$ExpectedRunAttempt|$ExpectedJob|$env:RUNNER_NAME|$env:COMPUTERNAME")
