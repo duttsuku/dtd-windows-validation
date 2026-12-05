@@ -8,10 +8,10 @@
  #include "mikudancestudio/panel_controls.hpp"
 
  namespace mikudancestudio {
-@@ -205,6 +206,10 @@
-             _close(fileHandle);
-             return 0;
-         }
+@@ -214,6 +215,10 @@
+         // Past all explicit camera rejection gates. Registration can apply
+         // only part of the file; retain the legacy dirty/reset behavior.
+         mayHaveModified = true;
 +#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
 +        camera_import_probe::Session cameraProbe(s);
 +        cameraProbe.open(fileName,fileHandle,static_cast<unsigned>(ver),count);
