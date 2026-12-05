@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#include <cwchar>
 #include <io.h>
 
 namespace mikudancestudio::uv_tape {
@@ -14,7 +15,7 @@ class Load {
     std::int64_t rate_{};
     std::uint32_t mask_{};
     unsigned marks_{};
-    bool armed_{}, done_{};
+    bool armed_{}, done_{}, visual_{};
     static bool env(const wchar_t* key, wchar_t* value, DWORD cap) noexcept {
         const auto n = GetEnvironmentVariableW(key, value, cap);
         return n != 0 && n < cap;
@@ -68,6 +69,19 @@ public:
         // The caller must select a fresh filename in a precreated owned directory.
         if (GetFileAttributesW(out_) != INVALID_FILE_ATTRIBUTES ||
             GetLastError() != ERROR_FILE_NOT_FOUND) return;
+        wchar_t visual[2]{};
+        SetLastError(ERROR_SUCCESS);
+        const auto visualLen=GetEnvironmentVariableW(L"DTD_PMX_UV_TAPE_VISUAL",visual,2);
+        if(visualLen!=0) {
+            if(visualLen!=1 || visual[0]!=L'1') return;
+            visual_=true;
+            const wchar_t* leaf=std::wcsrchr(owned,L'\\');
+            if(!leaf || std::wcscmp(leaf+1,L"UvContrastProbe.pmx")!=0)return;
+            const std::ptrdiff_t parentEnd=leaf-owned;
+            if(parentEnd<6 || std::wcsncmp(leaf-6,L"\\model",6)!=0)return;
+        } else if(GetLastError()!=ERROR_ENVVAR_NOT_FOUND) {
+            return; // An explicit empty/invalid variant does not fall back.
+        }
         bool any = false;
         for (unsigned i=0; i<32; ++i) {
             const wchar_t c=n[i];
@@ -82,9 +96,10 @@ public:
         if (!file_info(reinterpret_cast<HANDLE>(raw), actual)) return;
         pin_=CreateFileW(owned, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                         FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-        if (!file_info(pin_, owned_) || !same_file(owned_, actual) || owned_.nFileSizeHigh ||
-            (owned_.nFileSizeLow != 4194399u && owned_.nFileSizeLow != 1571511u &&
-             owned_.nFileSizeLow != 1576621u)) return;
+        if (!file_info(pin_, owned_) || !same_file(owned_, actual) || owned_.nFileSizeHigh) return;
+        const auto bytes=owned_.nFileSizeLow;
+        if(visual_ ? bytes!=1377u :
+           (bytes!=4194399u && bytes!=1571511u && bytes!=1576621u)) return;
         LARGE_INTEGER f{};
         if (!QueryPerformanceFrequency(&f) || f.QuadPart <= 0 || !read_time(qpc_[0])) return;
         rate_=f.QuadPart;
@@ -117,6 +132,16 @@ public:
             model.uvMorphCounts.byFamily[3] != 0 || model.uvMorphCounts.byFamily[4] != 0) return;
         Header h{{'D','T','D','P','U','V','0','1'},{},GetCurrentProcessId(),
                  GetCurrentThreadId(),mask_,{},rate_,{}};
+        if(visual_) {
+            if(model.vertexCount!=8 || model.morphCount!=3 || !model.morphs || !model.pmxVertices ||
+               model.morphs[0].type!=4 || model.morphs[1].type!=5 || model.morphs[2].type!=4 ||
+               std::strcmp(model.morphs[0].name,"Unchanged")!=0 ||
+               std::strcmp(model.morphs[1].name,"UVCase1")!=0 ||
+               std::strcmp(model.morphs[2].name,"UVCase2")!=0 ||
+               model.uvMorphCounts.byFamily[1]!=4 || model.uvMorphCounts.byFamily[2]!=4 ||
+               (mask_!=0 && mask_!=3)) return;
+            h.magic[7]='2'; // distinct held 8-vertex visual witness, same sealed wire layout
+        }
         std::memcpy(h.nonce,nonce_,sizeof h.nonce);
         std::memcpy(h.qpc,qpc_,sizeof h.qpc);
         using Entry = mdl::PmxUvMorphEntry;

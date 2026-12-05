@@ -1,8 +1,8 @@
-name: Public DTD held additional UV edit semantics
+name: Public DTD same-build eager UV loader and exact visual equivalence
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-uv-edit-20261205]
+    branches: [diagnostics/night-uv-eager-visual-parity-20261206]
 permissions:
   contents: read
 jobs:
@@ -29,7 +29,8 @@ jobs:
           python ./tools/qualify_uv_load.py --self-test
           python -m unittest discover -s tools -p 'test_pinned_uv_fixtures.py' -v
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdUvEditUi.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedUvEdit.ps1','tools/Invoke-OwnedUvEdit.ps1') {
+          python ./tools/make_owned_uv_contrast.py ./tools/make_owned_uv_colors.py
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Run-OwnedUvCombined.ps1','tools/Smoke-PublicDTD-UvContrastHeld.ps1','tools/Invoke-OwnedUvContrastCompatibility.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -37,7 +38,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedUvProbe -OwnedUvEditProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedUvProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -55,4 +56,4 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
       - name: Compare held UV editing with actual loader mode and packed stores
         shell: pwsh
-        run: ./tools/Run-OwnedUvEdit.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedUvCombined.ps1 -EnableOwnedEagerVisual -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
