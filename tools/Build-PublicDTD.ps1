@@ -73,6 +73,9 @@ if ($OwnedZero8Opportunity) {
     $p=Join-Path $Root 'diagnostics/zero8-opportunity.patch'
     git -C $Source apply --check --whitespace=error $p
     git -C $Source apply --whitespace=error $p
+    $p=Join-Path $Root 'diagnostics/zero8-closed-reason.patch'
+    git -C $Source apply --check --whitespace=error $p
+    git -C $Source apply --whitespace=error $p
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_ZERO8_OBSERVE=1)`ntarget_compile_definitions(MikuDanceStudio PRIVATE DTD_VALIDATION_ZERO8_OBSERVE=1)"
 }
 if ($VmdBoundaryProbe) {

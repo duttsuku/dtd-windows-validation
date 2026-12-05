@@ -174,6 +174,13 @@ try {
             Assert-Pin $vmd $vmdPin[$mode]
             Assert-Pin $exe ($exePin.ToLowerInvariant())
             $tape=Join-Path $case 'zero8-opportunity.bin'
+            if (!(Test-Path -LiteralPath $tape -PathType Leaf) -or (Get-Item -LiteralPath $tape).Length -gt 77896) {
+                $reason=Join-Path $case 'zero8-status.bin'
+                if (Test-Path -LiteralPath $reason -PathType Leaf) {
+                    & python (Join-Path $PSScriptRoot 'qualify_zero8_closed_reason.py') $reason $nonce $id $tid $mode
+                }
+                throw 'No qualified stock opportunity tape; do not attribute performance.'
+            }
             $json=& python (Join-Path $PSScriptRoot 'qualify_zero8_opportunity.py') $tape $nonce $id $tid $mode $hz $lo $hi
             $r=$json | ConvertFrom-Json
             if(!$r.qualified){throw 'Stock counts not qualified.'}

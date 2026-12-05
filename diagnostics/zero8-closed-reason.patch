@@ -1,0 +1,170 @@
+--- a/include/mikudancestudio/Zero8Opportunity.hpp
++++ b/include/mikudancestudio/Zero8Opportunity.hpp
+@@ -25,7 +25,8 @@
+ static_assert(sizeof(Counts)==28&&sizeof(Row)==76&&sizeof(Head)==64);
+ inline constexpr unsigned kRows=1024, kBones=257, kSlot=0;
+ struct Config {
+-    wchar_t model[256]{},motion[256]{},out[256]{};
++    wchar_t model[256]{},motion[256]{},out[256]{},status[256]{};
++    std::uint32_t reason{};
+     char nonce[32]{};
+     std::uint32_t mode{};
+     std::int64_t rate{};
+@@ -61,13 +62,20 @@
+             std::wmemcpy(target,root,n);std::wmemcpy(target+n,leaf,std::wcslen(leaf)+1);
+         };
+         join(c.model,L"\\pose-lab-256.pmx");join(c.motion,files[c.mode]);join(c.out,L"\\zero8-opportunity.bin");
++        join(c.status,L"\\zero8-status.bin");
++        c.reason=1;
+         const DWORD attrs=GetFileAttributesW(root);
+-        if(attrs==INVALID_FILE_ATTRIBUTES||!(attrs&FILE_ATTRIBUTE_DIRECTORY)||(attrs&FILE_ATTRIBUTE_REPARSE_POINT)||
+-           !file(c.model,65399)||!file(c.motion,motionSize[c.mode]))return c;
++        if(attrs==INVALID_FILE_ATTRIBUTES||!(attrs&FILE_ATTRIBUTE_DIRECTORY)||(attrs&FILE_ATTRIBUTE_REPARSE_POINT)){
++            c.status[0]=0;return c; // never write outside an agreed regular case directory
++        }
++        c.reason=2;if(!file(c.model,65399))return c;
++        c.reason=3;if(!file(c.motion,motionSize[c.mode]))return c;
++        c.reason=4;
+         if(GetFileAttributesW(c.out)!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND)return c;
++        c.reason=5;
+         LARGE_INTEGER q{};
+         if(!QueryPerformanceFrequency(&q)||q.QuadPart<=0)return c;
+-        c.rate=q.QuadPart;c.good=true;return c;
++        c.rate=q.QuadPart;c.good=true;c.reason=0;return c;
+     }();
+     return x;
+ }
+@@ -85,33 +93,41 @@
+ }
+ inline Row rows[kRows]{};
+ inline unsigned count{},tid{};
++inline std::uint32_t scopeReason{}, firstLoss{}, reached{};
++inline bool refuse(std::uint32_t v) noexcept { if(!scopeReason)scopeReason=v;return false; }
++inline void lose(std::uint32_t v) noexcept { if(!firstLoss)firstLoss=v; }
+ inline bool loss{}, sawPlay{}, heldEpoch{};
+ inline std::int64_t lastHold{};
+ inline mdl::ModelRecord* original{};
+ inline unsigned char* originalFlags{};
+ inline bool scope(MMDApp* app,mdl::ModelRecord* m) noexcept {
+     const auto& c=cfg();
+-    if(!c.good||loss||!app||!m||app->FrameStepPlayback()!=0||app->RecordingWindow()!=nullptr||
+-       app->ModelSlot(kSlot)!=m||m->boneCount!=kBones||m->vertexCount!=1024||m->morphCount!=0||
+-       !m->boneTrackActive||!path(m->path,c.model))return false;
++    reached|=1;
++    if(!c.good||loss||!app||!m)return refuse(10);
++    if(app->FrameStepPlayback()!=0||app->RecordingWindow()!=nullptr)return refuse(11);
++    if(app->ModelSlot(kSlot)!=m)return refuse(12);
++    if(m->boneCount!=kBones)return refuse(13);
++    if(m->vertexCount!=1024||m->morphCount!=0)return refuse(14);
++    if(!m->boneTrackActive)return refuse(15);
++    if(!path(m->path,c.model))return refuse(16);
+     unsigned models=0;
+     for(int i=0;i<kModelSlotCount;++i)models+=app->ModelSlot(i)!=nullptr;
+-    if(models!=1)return false;
++    if(models!=1)return refuse(17);
+     const auto caller=GetCurrentThreadId();
+-    if(caller!=GetWindowThreadProcessId(app->MainWindow(),nullptr)||(tid&&tid!=caller))return false;
+-    if(original&&(m!=original||m->boneTrackActive!=originalFlags)){loss=true;return false;}
++    if(caller!=GetWindowThreadProcessId(app->MainWindow(),nullptr)||(tid&&tid!=caller))return refuse(18);
++    if(original&&(m!=original||m->boneTrackActive!=originalFlags)){lose(20);loss=true;return false;}
+     if(!original){original=m;originalFlags=m->boneTrackActive;}
+-    tid=caller;return true;
++    reached|=2;tid=caller;return true;
+ }
+ inline bool clock_now(std::int64_t& t) noexcept {
+     LARGE_INTEGER x{};
+     if(!QueryPerformanceCounter(&x)||x.QuadPart<=0||(count&&x.QuadPart<rows[count-1].qpc)){
+-        loss=true;return false;
++        lose(21);loss=true;return false;
+     }
+     t=x.QuadPart;return true;
+ }
+ inline bool append(const Row& r) noexcept {
+-    if(count>=kRows){loss=true;return false;}
++    if(count>=kRows){lose(22);loss=true;return false;}
+     rows[count++]=r;return true;
+ }
+ struct Probe {
+@@ -121,6 +137,7 @@
+     std::int64_t entryClock{};
+     unsigned char before[kBones]{};
+     void begin(MMDApp* a,mdl::ModelRecord* m,int advance) noexcept {
++        reached|=4;
+         if(!a->PlaybackActive()||(advance!=0&&advance!=1)||!scope(a,m))return;
+         const float cur=a->PlaybackCursorSeconds();
+         // Float predicates only select diagnostics. No math enters stock pose.
+@@ -128,6 +145,7 @@
+         else if(cur>=38.0f/30 && cur<=46.0f/30) band=2;
+         else if(cur>=65.0f/30 && cur<=105.0f/30) band=3;
+         else return;
++        reached|=8;
+         if(!clock_now(entryClock)) return;
+         app=a;model=m;role=static_cast<std::uint32_t>(advance);
+         std::memcpy(&cursor,&cur,4);
+@@ -137,18 +155,18 @@
+         if(!model)return;
+         const unsigned char* after=model->boneTrackActive;
+         if(app->ModelSlot(kSlot)!=model||after!=originalFlags||!app->PlaybackActive()||model->boneCount!=kBones){
+-            loss=true;return;
++            lose(23);loss=true;return;
+         }
+         Counts b{kBones,kBones/8,kBones%8,0,0,0,0};
+         for(unsigned j=0;j<kBones;++j){
+             if(before[j]) {++b.nonzero;if(!after[j])++b.terminal;}
+-            else if(after[j]){loss=true;return;}
++            else if(after[j]){lose(24);loss=true;return;}
+         }
+         for(unsigned j=0;j+8<=kBones;j+=8){
+             std::uint64_t word;std::memcpy(&word,before+j,8);
+             b.headZero+=before[j]==0;b.allZero+=word==0;
+         }
+-        sawPlay=true;heldEpoch=false;
++        reached|=16;sawPlay=true;heldEpoch=false;
+         append(Row{entryClock,cursor,role,band,b,{}});
+     }
+ };
+@@ -157,7 +175,7 @@
+     std::int64_t q{};
+     if(!clock_now(q))return;
+     if(heldEpoch&&q-lastHold<cfg().rate/10)return;
+-    heldEpoch=true;lastHold=q;
++    reached|=32;heldEpoch=true;lastHold=q;
+     append(Row{q,0,2,0,{},{}});
+ }
+ inline bool emit(HANDLE f,const void* p,DWORD n) noexcept {
+@@ -165,15 +183,31 @@
+ }
+ inline void finish() noexcept {
+     const auto& c=cfg();
+-    if(!c.good||!sawPlay||loss||!count||tid!=GetCurrentThreadId()||
+-       !file(c.model,65399)||!file(c.motion,motionSize[c.mode]))return;
++    if(!c.status[0])return;
++    const auto self=GetCurrentThreadId();
++    auto receipt=[&](std::uint32_t finishReason) noexcept {
++        const auto f=CreateFileW(c.status,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++        if(f==INVALID_HANDLE_VALUE)return;
++        const char magic[8]={'D','T','D','Z','8','S','T','1'};
++        const std::uint32_t fields[8]={GetCurrentProcessId(),self,c.mode,c.reason,scopeReason,firstLoss,reached,finishReason};
++        emit(f,magic,sizeof magic);emit(f,c.nonce,32);emit(f,fields,sizeof fields);
++        CloseHandle(f);
++    };
++    if(!c.good){receipt(30);return;}
++    if(!sawPlay){receipt(31);return;}
++    if(loss){receipt(32);return;}
++    if(!count){receipt(33);return;}
++    if(tid!=self){receipt(34);return;}
++    if(!file(c.model,65399)||!file(c.motion,motionSize[c.mode])){receipt(35);return;}
+     const auto out=CreateFileW(c.out,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+-    if(out==INVALID_HANDLE_VALUE)return;
++    if(out==INVALID_HANDLE_VALUE){receipt(36);return;}
+     Head h{{'D','T','D','Z','8','O','B','1'},{},GetCurrentProcessId(),tid,c.mode,count,c.rate};
+     std::memcpy(h.nonce,c.nonce,32);
+     constexpr char end[8]={'D','T','D','Z','8','E','N','D'};
++    std::uint32_t outcome=37;
+     if(emit(out,&h,sizeof h)&&emit(out,rows,count*sizeof(Row))&&FlushFileBuffers(out))
+-        (void)emit(out,end,sizeof end);
++        outcome=emit(out,end,sizeof end)?0:38;
+     CloseHandle(out);
++    receipt(outcome);
+ }
+ }
