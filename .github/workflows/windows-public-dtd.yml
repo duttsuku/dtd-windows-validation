@@ -1,8 +1,8 @@
-name: Build and smoke-test public DTD
+name: Public DTD PMX CPU-only scout
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [diagnostics/pmx-cpu-scout-20261205]
 permissions:
   contents: read
 jobs:
@@ -22,9 +22,18 @@ jobs:
       - name: Check ETW loss parser
         shell: pwsh
         run: ./tools/Test-EtwTraceLoss.ps1
+      - name: Check native PowerShell syntax
+        shell: pwsh
+        run: |
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1') {
+            $tokens=$null
+            $errors=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { throw ("Invalid script syntax in " + $path + ": " + ($errors -join "; ")) }
+          }
       - name: Construct and compile public DTD
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -PmxObservedTeam -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -42,4 +51,4 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
       - name: Open DTD and display an owned model
         shell: pwsh
-        run: ./tools/Smoke-PublicDTD.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Smoke-PublicDTD.ps1 -PmxLocalComparison -PmxQuickAba -PmxCpuOnly -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

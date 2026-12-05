@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -26,6 +26,11 @@ foreach ($name in $order) {
 $PublicPatch=Join-Path $Assets 'dtd-public-resource-selection.patch'
 git -C $Source apply --check $PublicPatch
 git -C $Source apply $PublicPatch
+if ($PmxObservedTeam) {
+    $pmxProbe=Join-Path $Root 'diagnostics/pmx-observed-team.patch'
+    git -C $Source apply --check $pmxProbe
+    git -C $Source apply $pmxProbe
+}
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
 # This is a new temporary tree. Clear known stock resource payloads before configure;
@@ -45,7 +50,9 @@ try {
     conan create recipes/bullet275 --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing '--lockfile='
     conan install . --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing '--lockfile=' --output-folder=out/ci
     $Toolchain=Join-Path $Source 'out/ci/build/generators/conan_toolchain.cmake'
-    cmake -S . -B out/ci/build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" -DBUILD_TESTING=OFF -DMIKUDANCESTUDIO_DIAG=OFF -DDTD_PUBLIC_VALIDATION=ON "-DDTD_PUBLIC_RESOURCE_DIR=$Pack"
+    $pmxOpts=@()
+    if ($PmxObservedTeam) { $pmxOpts+='-DDTD_VALIDATION_PMX_SKINNING_DIAG=ON' }
+    cmake -S . -B out/ci/build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" -DBUILD_TESTING=OFF -DMIKUDANCESTUDIO_DIAG=OFF -DDTD_PUBLIC_VALIDATION=ON "-DDTD_PUBLIC_RESOURCE_DIR=$Pack" @pmxOpts
     cmake --build out/ci/build --config Release --target MikuDanceStudio MMDxShow --parallel 4
     $release=Join-Path $Source 'out/ci/build/Release'
     $data=Join-Path $release 'Data'

@@ -1,0 +1,176 @@
+--- a/src/model/model_skinning.cpp
++++ b/src/model/model_skinning.cpp
+@@ -25,8 +25,16 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
++#if defined(DTD_VALIDATION_PMX_SKINNING_DIAG)
++#include <atomic>
++#include <cwchar>
++#endif
+ #ifdef _OPENMP
+ #include <omp.h>
++#endif
++
++#if defined(DTD_VALIDATION_PMX_SKINNING_DIAG) && (!defined(_OPENMP) || !defined(_M_X64))
++#error "DTD PMX validation requires a Windows x64 OpenMP-enabled core build"
+ #endif
+ 
+ #include "mikudancestudio/d3dx_api.hpp"
+@@ -36,6 +44,82 @@
+ 
+ namespace mikudancestudio {
+ namespace {
++
++#if defined(DTD_VALIDATION_PMX_SKINNING_DIAG)
++enum class ProbeMode { Default, Serial, OneWorkerRegion, Invalid };
++
++ProbeMode PmxDiagnosticMode() {
++    static const ProbeMode requestedMode = [] {
++        char value[16]{};
++        SetLastError(ERROR_SUCCESS);
++        const DWORD n = GetEnvironmentVariableA("DTD_VALIDATION_PMX_SKINNING", value,
++                                                static_cast<DWORD>(sizeof value));
++        if (n == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND)
++            return ProbeMode::Default;
++        if (n == 6 && std::strcmp(value, "serial") == 0)
++            return ProbeMode::Serial;
++        if (n == 4 && std::strcmp(value, "omp1") == 0)
++            return ProbeMode::OneWorkerRegion;
++        return ProbeMode::Invalid;
++    }();
++    return requestedMode;
++}
++
++bool MatchesOwnedPmxDiagnosticPath(const wchar_t (&recordPath)[256]) {
++    struct OwnedPath {
++        wchar_t text[256]{};
++        DWORD count{};
++        OwnedPath() {
++            count = GetEnvironmentVariableW(L"DTD_VALIDATION_PMX_FIXTURE", text, 256);
++            if (count >= 256)
++                count = 0;
++        }
++    };
++    static const OwnedPath expected{};
++    // Both strings are the already resolved path supplied to the own fixture
++    // loader. A mismatch is intentionally not normalized in the hot loop.
++    return expected.count != 0 &&
++        std::wmemcmp(recordPath, expected.text, static_cast<std::size_t>(expected.count) + 1) == 0;
++}
++
++std::atomic<bool> pmxDiagnosticAttempted{false};
++
++__declspec(noinline) void WritePmxDiagnosticMarker(std::uint32_t vertexCount, ProbeMode mode,
++                                                   int available, int requested, int observed) {
++    wchar_t marker[4096]{};
++    const DWORD n = GetEnvironmentVariableW(L"DTD_VALIDATION_PMX_MARKER", marker,
++                                            static_cast<DWORD>(sizeof marker / sizeof *marker));
++    if (n > 0 && n < sizeof marker / sizeof *marker) {
++        const char* modeName = mode == ProbeMode::Serial ? "serial"
++            : mode == ProbeMode::OneWorkerRegion ? "omp1"
++            : mode == ProbeMode::Default ? "default" : "invalid";
++        char ompEnv[16]{};
++        const DWORD ompEnvSize = GetEnvironmentVariableA("OMP_NUM_THREADS", ompEnv,
++                                                        static_cast<DWORD>(sizeof ompEnv));
++        const bool processOne = ompEnvSize == 1 && ompEnv[0] == '1';
++        char row[240]{};
++        const int size = std::snprintf(row, sizeof row,
++            "{\"schema\":1,\"pid\":%lu,\"thread\":%lu,\"vertices\":%u,"
++            "\"mode\":\"%s\",\"process_one\":%s,\"available\":%d,"
++            "\"requested\":%d,\"observed\":%d}\n",
++            static_cast<unsigned long>(GetCurrentProcessId()),
++            static_cast<unsigned long>(GetCurrentThreadId()),
++            static_cast<unsigned int>(vertexCount), modeName, processOne ? "true" : "false", available, requested, observed);
++        if (size > 0 && static_cast<std::size_t>(size) < sizeof row) {
++            const HANDLE file = CreateFileW(marker, GENERIC_WRITE, 0, nullptr,
++                                            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
++            if (file != INVALID_HANDLE_VALUE) {
++                DWORD written{};
++                const DWORD bytes = static_cast<DWORD>(size);
++                const BOOL ok = WriteFile(file, row, bytes, &written, nullptr);
++                CloseHandle(file);
++                if (!ok || written != bytes)
++                    DeleteFileW(marker);
++            }
++        }
++    }
++}
++#endif
+ 
+ // Each vertex is independent. On small meshes, dispatching a worker team
+ // every frame costs more than the serial loop. On large meshes, give each
+@@ -628,11 +712,15 @@
+     // init/end): the per-vertex loop is the original's default-schedule
+     // parallel region. MSVC /openmp (OpenMP 2.0) only accepts signed loop
+     // indexes, so this is one signed index where the port kept unsigned.
++#if defined(DTD_VALIDATION_PMX_SKINNING_DIAG)
++    const auto skinOne = [&](int i) {
++#else
+ #ifdef _OPENMP
+     const int workers = SkinningWorkerCount(vertexCount);
+ #pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
+ #endif
+     for (int i = 0; i < static_cast<int>(vertexCount); ++i) {
++#endif
+         const mdl::PmxVertex& source = vertices[i];
+         mdl::SkinnedVertex<AdditionalUvCount>& main = mainVertices[i];
+         mdl::EdgeVertex& edge = edgeVertices[i];
+@@ -669,6 +757,41 @@
+             }
+         }
+     }
++#if defined(DTD_VALIDATION_PMX_SKINNING_DIAG)
++    ;
++    // The harness admits a single owned 24,576-vertex model. Its CPU windows
++    // start later; the first instrumented loop is a mode check, not a timing sample.
++    constexpr std::uint32_t probeVertices = 24576;
++    const bool target = vertexCount == probeVertices && MatchesOwnedPmxDiagnosticPath(record.path);
++    const ProbeMode mode = target ? PmxDiagnosticMode() : ProbeMode::Default;
++    const bool sample = target && !pmxDiagnosticAttempted.load(std::memory_order_relaxed)
++        && !pmxDiagnosticAttempted.exchange(true, std::memory_order_relaxed);
++    int observed = 0;
++    int requested = 0;
++    int available = 0;
++    if (mode == ProbeMode::Serial) {
++        for (int i = 0; i < static_cast<int>(vertexCount); ++i)
++            skinOne(i);
++    } else {
++        const int workers = mode == ProbeMode::OneWorkerRegion ? 1 : SkinningWorkerCount(vertexCount);
++        requested = workers;
++        if (sample) {
++            available = omp_get_max_threads();
++#pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
++            for (int i = 0; i < static_cast<int>(vertexCount); ++i) {
++                if (i == 0)
++                    observed = omp_get_num_threads();
++                skinOne(i);
++            }  // Read observed only after the OpenMP join.
++        } else {
++#pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
++            for (int i = 0; i < static_cast<int>(vertexCount); ++i)
++                skinOne(i);
++        }
++    }
++    if (sample)
++        WritePmxDiagnosticMarker(vertexCount, mode, available, requested, observed);
++#endif
+ }
+ 
+ // x64 RVA 0xC2A5F..0xC2CEC: the PMX branch locks the main buffer with
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -221,6 +221,13 @@
+     # parallel regions (x64 _vcomp_fork, default static schedule).
+     target_compile_options(mikudancestudio_core PRIVATE /openmp)
+ endif()
++option(DTD_VALIDATION_PMX_SKINNING_DIAG "Build an isolated x64 PMX timing probe" OFF)
++if (DTD_VALIDATION_PMX_SKINNING_DIAG)
++    if (NOT (MSVC AND WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND DTD_PUBLIC_VALIDATION))
++        message(FATAL_ERROR "PMX timing probe requires public diagnostic Windows x64 MSVC build")
++    endif()
++    target_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_PMX_SKINNING_DIAG=1)
++endif()
+ if(TARGET mikudancestudio_math)
+     target_link_libraries(mikudancestudio_core PRIVATE mikudancestudio_math)
+ endif()

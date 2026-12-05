@@ -5,7 +5,15 @@ param(
  [switch]$DirectStartup,
  [switch]$VisualOnly,
  [switch]$EmptyTrace,
- [switch]$OneWorkerControl
+ [switch]$OneWorkerControl,
+ [switch]$PmxLocalComparison,
+ [switch]$PmxQuickAba,
+ [switch]$PmxCpuOnly,
+ [switch]$VerifyPmxMarker,
+ [hashtable]$PmxIdentity,
+ [hashtable]$PmxEvidenceBus,
+ [int]$PmxCaseIndex,
+ [ValidateSet('default','serial','omp1',IgnoreCase=$false)][string]$PmxLocalMode='default'
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -17,6 +25,9 @@ $root=(Resolve-Path -LiteralPath $Workspace).Path
 $exe=Join-Path $root 'source/out/ci/build/Release/MikuDanceStudio.exe'
 if ([bool]$CpuGrid -ne [bool]$CpuMotion) { throw 'Specify both CPU fixtures or neither.' }
 if ($OneWorkerControl -and !$CpuGrid) { throw 'The one-worker control requires the generated CPU model.' }
+if ($PmxQuickAba -and !$PmxLocalComparison) { throw 'Quick A/B/A is a local PMX suite option.' }
+if ($PmxLocalComparison -and ($CpuGrid -or $VisualOnly -or $EmptyTrace)) { throw 'Select the comparison suite or a single case, not both.' }
+if ($PmxLocalMode -cne 'default' -and (!$CpuGrid -or $OneWorkerControl -or !$VerifyPmxMarker)) { throw 'Local PMX modes require the CPU model and must not set the process-wide control.' }
 
 # The visual and CPU cases are independent child launches. Preserve both
 # outcomes, but never let the small-model case suppress the CPU attempt.
@@ -24,7 +35,7 @@ if (!$CpuGrid -and !$VisualOnly -and !$EmptyTrace) {
  $failed=[Collections.Generic.List[string]]::new()
  try {
   Write-Host 'Independent Windows case: empty stopped editor control.'
-  & $PSCommandPath -Workspace $root -EmptyTrace
+  & $PSCommandPath -Workspace $root -EmptyTrace -PmxCpuOnly:$PmxCpuOnly
  } catch {
   $failed.Add('empty-control')
   Write-Error -ErrorRecord $_ -ErrorAction Continue
@@ -34,6 +45,7 @@ if (!$CpuGrid -and !$VisualOnly -and !$EmptyTrace) {
  Write-Host "CPU fixture comparison: runner logical processors=$([Environment]::ProcessorCount)."
  # Match the exact same model; only the child OpenMP availability differs.
  $n=0
+ $caseBus=@{}
  $cases=@(
   @{ Name='grid-16384.pmx'; Single=$false },
   @{ Name='grid-24576.pmx'; Single=$false },
@@ -41,14 +53,44 @@ if (!$CpuGrid -and !$VisualOnly -and !$EmptyTrace) {
   @{ Name='grid-24576.pmx'; Single=$false },
   @{ Name='grid-16384.pmx'; Single=$false }
  )
+ if ($PmxLocalComparison) {
+  $cases=@(
+   @{ Name='grid-24576.pmx'; Single=$false; Mode='default' },
+   @{ Name='grid-24576.pmx'; Single=$false; Mode='serial' },
+   @{ Name='grid-24576.pmx'; Single=$false; Mode='omp1' },
+   @{ Name='grid-24576.pmx'; Single=$true; Mode='default' },
+   @{ Name='grid-24576.pmx'; Single=$false; Mode='default' }
+  )
+  if ($PmxQuickAba) {
+   $cases=@(
+    @{ Name='grid-24576.pmx'; Single=$false; Mode='default' },
+    @{ Name='grid-24576.pmx'; Single=$false; Mode='serial' },
+    @{ Name='grid-24576.pmx'; Single=$false; Mode='default' }
+   )
+  }
+  $identities=@{exe=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash}
+  foreach ($fixtureName in 'grid-24576.pmx','shared-loop.vmd') {
+   $identities[$fixtureName]=(Get-FileHash -LiteralPath (Join-Path $cpu $fixtureName) -Algorithm SHA256).Hash
+  }
+ }
  foreach ($case in $cases) {
   $n++
   try {
    $name=$case.Name
    $single=$case.Single
-   Write-Host "Same-model worker comparison: case=$n; model=$name; one_worker=$single."
-   & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu $name) -CpuMotion (Join-Path $cpu 'shared-loop.vmd') -DirectStartup:$DirectStartup -OneWorkerControl:$single
+   $mode='default'
+   if ($PmxLocalComparison) {
+    $mode=$case.Mode
+    foreach ($fixtureName in 'grid-24576.pmx','shared-loop.vmd') {
+     if ((Get-FileHash -LiteralPath (Join-Path $cpu $fixtureName) -Algorithm SHA256).Hash -cne $identities[$fixtureName]) { throw 'Comparison fixture changed between launches.' }
+    }
+    Write-Host "PMX local comparison: case=$n; model=$name; process_one_worker=$single; requested_mode=$mode."
+   } else {
+    Write-Host "Same-model worker comparison: case=$n; model=$name; one_worker=$single."
+   }
+   & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu $name) -CpuMotion (Join-Path $cpu 'shared-loop.vmd') -DirectStartup:$DirectStartup -OneWorkerControl:$single -PmxLocalMode $mode -VerifyPmxMarker:$PmxLocalComparison -PmxIdentity $identities -PmxCpuOnly:$PmxCpuOnly -PmxEvidenceBus $caseBus -PmxCaseIndex $n
   } catch {
+   $caseBus.Remove($n)
    $failed.Add("cpu-$n")
    Write-Error -ErrorRecord $_ -ErrorAction Continue
   }
@@ -59,6 +101,25 @@ if (!$CpuGrid -and !$VisualOnly -and !$EmptyTrace) {
  } catch {
   $failed.Add('visual')
   Write-Error -ErrorRecord $_ -ErrorAction Continue
+ }
+ if ($PmxLocalComparison -and !$failed.Count) {
+  $gathered=foreach ($caseNumber in 1..$cases.Count) {
+   if (!$caseBus.ContainsKey($caseNumber)) { throw 'Completed case has no validated evidence record.' }
+   $caseBus[$caseNumber]
+  }
+  $suiteDir=Join-Path $root ('pmx-suite-'+[guid]::NewGuid().ToString('N'))
+  $null=New-Item -ItemType Directory -Path $suiteDir
+  $manifest=Join-Path $suiteDir 'manifest.json'
+  try {
+   ConvertTo-Json -InputObject @($gathered) -Depth 4 -Compress | Set-Content -LiteralPath $manifest -Encoding utf8
+   $suiteFlag=if ($PmxQuickAba) { '--aba' } else { '--suite' }
+   $classification=python (Join-Path $PSScriptRoot 'verify_pmx_marker.py') $suiteFlag $manifest
+   if ($LASTEXITCODE -ne 0) { throw 'PMX suite evidence could not be validated.' }
+   Write-Host "PMX observation classification: $classification"
+   Write-Host ("PMX comparison identity: "+($identities | ConvertTo-Json -Compress))
+  } finally {
+   Remove-Item -LiteralPath $suiteDir -Force -Recurse -ErrorAction SilentlyContinue
+  }
  }
  if ($failed.Count) { throw ("Windows validation cases failed: "+($failed -join ', ')) }
  return
@@ -71,6 +132,22 @@ if ($CpuGrid) {
  $model=(Get-Item -LiteralPath $CpuGrid).FullName
  $expected=@('grid-16256.pmx','grid-16384.pmx','grid-24576.pmx' | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $root "public-cpu-fixture/$_")) })
  if ($model -cnotin $expected) { throw 'Expected one of the two generated CPU scenes.' }
+ if ($VerifyPmxMarker) {
+  $expectedGrid=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/grid-24576.pmx'))
+  $expectedMotion=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/shared-loop.vmd'))
+  $CpuMotion=(Get-Item -LiteralPath $CpuMotion).FullName
+  if ($null -eq $PmxEvidenceBus -or $PmxCaseIndex -notin 1..5 -or $PmxEvidenceBus.ContainsKey($PmxCaseIndex)) { throw 'Invalid private result destination.' }
+  if ($model -cne $expectedGrid -or $CpuMotion -cne $expectedMotion -or $PmxIdentity.Count -ne 3 -or
+      $model.Length -ge 240 -or $model -match '(?i)UserFile') {
+   throw 'Expected the pinned 24,576-vertex PMX, owned motion and three recorded digests.'
+  }
+  $files=@{exe=$exe;'grid-24576.pmx'=$model;'shared-loop.vmd'=$CpuMotion}
+  foreach ($file in $files.GetEnumerator()) {
+   if ((Get-FileHash -LiteralPath $file.Value -Algorithm SHA256).Hash -cne $PmxIdentity[$file.Key]) {
+    throw 'A pinned diagnostic file changed before launch.'
+   }
+  }
+ }
  if ($OneWorkerControl -and [IO.Path]::GetFileName($model) -cnotin 'grid-16384.pmx','grid-24576.pmx') {
   throw 'The one-worker control must match a known baseline model.'
  }
@@ -324,6 +401,39 @@ public static class DtdPublicWindow {
 }
 '@
 }
+$pmxMarkerDir=$null
+$pmxMarkerPath=$null
+function Start-DtdMatchedChild {
+ param([switch]$Direct,[switch]$CpuCase,[switch]$One,[string]$Marker,[string]$Mode='default')
+ $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE')
+ $saved=@{}
+ foreach ($n in $names) { $saved[$n]=[Environment]::GetEnvironmentVariable($n,'Process') }
+ try {
+  foreach ($n in $names) { Remove-Item -LiteralPath ("Env:"+$n) -ErrorAction SilentlyContinue }
+  if ($CpuCase -and $One) { $env:OMP_NUM_THREADS='1' }
+  if ($Marker) {
+   $env:DTD_VALIDATION_PMX_MARKER=$Marker
+   $env:DTD_VALIDATION_PMX_FIXTURE=$model
+   if ($Mode -cne 'default') { $env:DTD_VALIDATION_PMX_SKINNING=$Mode }
+  }
+  if ((!$CpuCase -or !$One) -and $null -ne [Environment]::GetEnvironmentVariable('OMP_NUM_THREADS','Process')) {
+   throw 'Non-global diagnostic case inherited OMP_NUM_THREADS.'
+  }
+  if ((!$Marker -or $Mode -ceq 'default') -and $null -ne [Environment]::GetEnvironmentVariable('DTD_VALIDATION_PMX_SKINNING','Process')) {
+   throw 'Default or no-argument diagnostic child inherited a local mode.'
+  }
+  if ($Direct) {
+   return (Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList ('"{0}"' -f $model) -PassThru)
+  }
+  return (Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -PassThru)
+ } finally {
+  foreach ($n in $names) {
+   if ($null -eq $saved[$n]) { Remove-Item -LiteralPath ("Env:"+$n) -ErrorAction SilentlyContinue }
+   else { [Environment]::SetEnvironmentVariable($n,$saved[$n],'Process') }
+  }
+ }
+}
+
 $app=$null
 # On this disposable runner, emit only the matching owned process's crash summary.
 function Write-OwnedEditorCrashSummary {
@@ -647,7 +757,7 @@ $presentOwn=$false
 $presentName=$null
 $presentFile=$null
 try {
- if ($CpuGrid -or $EmptyTrace) {
+ if (($CpuGrid -or $EmptyTrace) -and !$PmxCpuOnly) {
   $wpt=Join-Path $([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10/Windows Performance Toolkit/xperf.exe'
   if (!(Test-Path -LiteralPath $wpt -PathType Leaf)) { Write-Host 'Trace: xperf unavailable.' }
   else {
@@ -671,22 +781,16 @@ try {
    }
   }
  }
- $startedAt=Get-Date
- $previousOmp=$env:OMP_NUM_THREADS
- try {
-  if ($CpuGrid) {
-   if ($OneWorkerControl) { $env:OMP_NUM_THREADS='1' }
-   else { Remove-Item Env:OMP_NUM_THREADS -ErrorAction SilentlyContinue }
-  }
-  if ($DirectStartup) {
-   $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList ('"{0}"' -f $model) -PassThru
-  } else {
-   $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -PassThru
-  }
- } finally {
-  if ($null -eq $previousOmp) { Remove-Item Env:OMP_NUM_THREADS -ErrorAction SilentlyContinue }
-  else { $env:OMP_NUM_THREADS=$previousOmp }
+ if ($PmxCpuOnly -and ($CpuGrid -or $EmptyTrace)) {
+  Write-Host 'Measurement mode=cpu_only; Present API, displayed FPS and ETW stacks not measured.'
  }
+ $startedAt=Get-Date
+ if ($VerifyPmxMarker) {
+  $pmxMarkerDir=Join-Path $root ('pmx-team-'+[guid]::NewGuid().ToString('N'))
+  $null=New-Item -ItemType Directory -Path $pmxMarkerDir -ErrorAction Stop
+  $pmxMarkerPath=Join-Path $pmxMarkerDir 'team.json'
+ }
+ $app=Start-DtdMatchedChild -Direct:$DirectStartup -CpuCase:([bool]$CpuGrid) -One:$OneWorkerControl -Marker $pmxMarkerPath -Mode $PmxLocalMode
  $limit=[Diagnostics.Stopwatch]::StartNew()
  $confirmed=$false
  $audioNotice=$false
@@ -743,7 +847,7 @@ try {
   Stop-Process -Id $app.Id -Force
   if (!$app.WaitForExit(3000)) { throw 'The owned test editor did not exit for the control launch.' }
   $app=$null
-  $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -PassThru
+  $app=Start-DtdMatchedChild
   $controlClock=[Diagnostics.Stopwatch]::StartNew()
   $controlState='no visible editor'
   do {
@@ -847,6 +951,36 @@ try {
  if ($hits -lt 120) { throw 'Owned colored PMX was not verified on screen.' }
  Write-Host "PASS: visible DTD and owned model pixels (sampled pixels=$hits)"
  if ($CpuGrid) {
+   if ($VerifyPmxMarker) {
+    $markerClock=[Diagnostics.Stopwatch]::StartNew()
+    $closed=$false
+    do {
+     if ($app.HasExited) { throw 'Diagnostic editor exited before the marker.' }
+     if (Test-Path -LiteralPath $pmxMarkerPath -PathType Leaf) {
+      try {
+       $stream=[IO.File]::Open($pmxMarkerPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+       $stream.Dispose()
+       $closed=$true
+       break
+      } catch {
+       $base=$_.Exception.GetBaseException()
+       if ($base -isnot [IO.IOException] -or ($base.HResult -band 0xffff) -notin 2,3,32) { throw }
+      }
+     }
+     Start-Sleep -Milliseconds 80
+    } while ($markerClock.Elapsed.TotalSeconds -lt 4)
+    if (!$closed) { throw 'Diagnostic PMX marker missing before timing.' }
+    $wantOne=if ($OneWorkerControl) { 'true' } else { 'false' }
+    $rowText=python (Join-Path $PSScriptRoot 'verify_pmx_marker.py') $pmxMarkerPath $app.Id $PmxLocalMode $wantOne
+    if ($LASTEXITCODE -ne 0) { throw 'Invalid diagnostic PMX marker; no measured score.' }
+    $verifiedMarker=$rowText | ConvertFrom-Json -ErrorAction Stop
+    $row=$verifiedMarker.marker
+    $uiTid=[DtdPublicWindow]::EditorThread($hwnd,[uint32]$app.Id)
+    if ($row.thread -ne $uiTid) { throw 'PMX marker UI thread mismatch.' }
+    if ((Get-FileHash -LiteralPath $CpuMotion -Algorithm SHA256).Hash -cne $PmxIdentity['shared-loop.vmd']) { throw 'Pinned VMD changed before playback.' }
+    Write-Host ("PMX timing gate, initial dispatch only: "+($row | ConvertTo-Json -Compress))
+    Start-Sleep -Seconds 1
+   }
    . (Join-Path $PSScriptRoot 'Invoke-PublicDtdCpuAba.ps1')
    $traceMarks=@()
    $moduleStart=@{}; $moduleEnd=@{}
@@ -896,14 +1030,36 @@ try {
    }
    try { python (Join-Path $PSScriptRoot 'public_cpu_summary.py') @records }
    finally { foreach ($record in $records) { Remove-Item -LiteralPath $record -Force } }
+   if ($VerifyPmxMarker) {
+    $PmxEvidenceBus[$PmxCaseIndex]=[ordered]@{
+     case=$PmxCaseIndex; pid=$app.Id; thread=$uiTid;
+     birth=$app.StartTime.ToUniversalTime().ToFileTimeUtc();
+     sha256=$verifiedMarker.sha256; raw_b64=$verifiedMarker.raw_b64
+    }
+   }
  }
 } finally {
- if ($presentOwn) { $null=Invoke-DtdWpt 'logman.exe' @('stop',$presentName,'-ets') }
- if ($traceOwn) { $null=Invoke-DtdWpt $traceState.Tool @('-stop','NT Kernel Logger','-d',(Join-Path $traceState.Dir 'cpu.etl')) }
- if ($traceState) { Remove-Item -LiteralPath $traceState.Dir -Recurse -Force -ErrorAction SilentlyContinue }
- if ($app -and !$app.HasExited) {
-  $null=$app.CloseMainWindow()
-  if (!$app.WaitForExit(2000)) { Stop-Process -Id $app.Id -Force }
+ try {
+  try {
+   if ($presentOwn) { $null=Invoke-DtdWpt 'logman.exe' @('stop',$presentName,'-ets') }
+  } finally {
+   if ($traceOwn) { $null=Invoke-DtdWpt $traceState.Tool @('-stop','NT Kernel Logger','-d',(Join-Path $traceState.Dir 'cpu.etl')) }
+  }
+ } finally {
+  try {
+   if ($app -and !$app.HasExited) {
+    $null=$app.CloseMainWindow()
+    if (!$app.WaitForExit(2000)) {
+     Stop-Process -Id $app.Id -Force
+     if (!$app.WaitForExit(3000)) { throw 'Owned diagnostic editor did not exit.' }
+    }
+   }
+  } finally {
+   if ($traceState) { Remove-Item -LiteralPath $traceState.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+   if ($pmxMarkerDir -and (!$app -or $app.HasExited)) {
+    Remove-Item -LiteralPath $pmxMarkerDir -Recurse -Force -ErrorAction SilentlyContinue
+   }
+  }
  }
 }
 
