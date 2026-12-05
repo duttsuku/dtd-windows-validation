@@ -119,7 +119,11 @@ function Get-DtdStableModuleNameSnapshot([Diagnostics.Process]$Editor,[string]$P
                         if ($checks[$nm] -ceq 'signed_image_slices_match') {
                           $held.Position=0
                           $hash=(Get-FileHash -InputStream $held -Algorithm SHA256).Hash.ToLowerInvariant()
-                          if($hash -cmatch '^[a-f0-9]{64}
+                          if ($hash -cmatch '^[a-f0-9]{64}$') { $signed[$nm]=$hash }
+                        }
+                    } catch { $checks[$nm]='proof_failed' }
+                    finally { if ($held) { $held.Dispose() } }
+                }
             }
         }
         if (!$map.ContainsKey('mikudancestudio.exe') -or $Editor.HasExited -or $Editor.StartTime.ToFileTimeUtc() -ne $born) { return $null }
@@ -143,25 +147,4 @@ function Confirm-DtdStableModuleNameSnapshot($Before,$After) {
     })
     return @{Pid=$Before.Pid;Birth=$Before.Birth;Modules=$stable;Signed=$exact;
              Proof=@{before=$Before.Checks;after=$After.Checks;signed_mapped_images=$exact.Count}}
-}
-) {$signed[$nm]=$hash}
-                        }
-                    } catch { $checks[$nm]='proof_failed' }
-                    finally { if ($held) { $held.Dispose() } }
-                }
-            }
-        }
-        if (!$map.ContainsKey('mikudancestudio.exe') -or $Editor.HasExited -or $Editor.StartTime.ToFileTimeUtc() -ne $born) { return $null }
-        return @{Pid=$Editor.Id;Birth=$born;NameMap=$map}
-    } catch { return $null }
-}
-function Confirm-DtdStableModuleNameSnapshot($Before,$After) {
-    if (!$Before -or !$After -or $Before.Pid -ne $After.Pid -or $Before.Birth -ne $After.Birth) { return $null }
-    $stable=@(foreach ($k in $Before.NameMap.Keys) {
-        $a=$Before.NameMap[$k];$b=$After.NameMap[$k]
-        if ($b -and $a.Path -ieq $b.Path -and ($a.Range -join '|') -ceq ($b.Range -join '|')) {
-            @{image=$k;before=$a.Range;after=$b.Range}
-        }
-    })
-    return @{Pid=$Before.Pid;Birth=$Before.Birth;Modules=$stable}
 }
