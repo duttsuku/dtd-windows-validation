@@ -14,3 +14,4 @@ dtd-main-file-drop-routing.patch
 dtd-dropped-vmd-status.patch
 dtd-startup-file-kind.patch
 dtd-skinning-worker-budget.patch
+dtd-pmx-display-group-capacity.patch

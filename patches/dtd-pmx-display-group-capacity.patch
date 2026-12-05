@@ -1,0 +1,19 @@
+diff --git a/src/model/pmx_load.cpp b/src/model/pmx_load.cpp
+--- a/src/model/pmx_load.cpp
++++ b/src/model/pmx_load.cpp
+@@ -1417,8 +1417,11 @@
+     {
+         const int groups = model.groupCount;
+-        mdl::DisplayGroup*& displayGroups = model.displayGroups;
+-        displayGroups = static_cast<mdl::DisplayGroup*>(operator new(sizeof(*displayGroups) *
+-                                                                     (groups ? groups : 1)));
+-        std::memset(displayGroups, 0, sizeof(*displayGroups) * (groups ? groups : 1));
++        // The renderer initializes fixed slots independently of the logical group count.
++        const int fixedSlots = model.facialFrameCount ? 3 : 2;
++        const int capacity = groups < fixedSlots ? fixedSlots : groups;
++        mdl::DisplayGroup*& displayGroups = model.displayGroups;
++        displayGroups = static_cast<mdl::DisplayGroup*>(operator new(sizeof(*displayGroups) *
++                                                                     capacity));
++        std::memset(displayGroups, 0, sizeof(*displayGroups) * capacity);
+         const mdl::BoneRecord& rootBone = model.boneTable[model.displayRootBone];
+         strcpy_s(displayGroups[0].name, sizeof(displayGroups[0].name), rootBone.name);

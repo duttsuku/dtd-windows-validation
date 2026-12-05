@@ -16,7 +16,7 @@ git -C $Source -c core.autocrlf=false checkout -q --detach FETCH_HEAD
 if ((git -C $Source rev-parse HEAD).Trim() -cne $pin) { throw 'Wrong MDS source revision.' }
 $PatchRoot=Join-Path $Root 'patches'
 $order=Get-Content -LiteralPath (Join-Path $PatchRoot 'order.txt')
-if (@($order).Count -ne 16) { throw 'Expected the sixteen DTD product diffs.' }
+if (@($order).Count -ne 17) { throw 'Expected the seventeen DTD product diffs.' }
 foreach ($name in $order) {
     if ($name -cnotmatch '^dtd-[a-z-]+\.patch$') { throw 'Unexpected patch entry.' }
     $p=Join-Path $PatchRoot $name
