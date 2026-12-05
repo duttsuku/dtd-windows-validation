@@ -12,6 +12,7 @@ $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
  throw 'Run this smoke only on a disposable GitHub Windows runner.'
 }
+. (Join-Path $PSScriptRoot 'EtwTraceLoss.ps1')
 $root=(Resolve-Path -LiteralPath $Workspace).Path
 $exe=Join-Path $root 'source/out/ci/build/Release/MikuDanceStudio.exe'
 if ([bool]$CpuGrid -ne [bool]$CpuMotion) { throw 'Specify both CPU fixtures or neither.' }
@@ -37,6 +38,7 @@ if (!$CpuGrid -and !$VisualOnly -and !$EmptyTrace) {
   @{ Name='grid-16384.pmx'; Single=$false },
   @{ Name='grid-24576.pmx'; Single=$false },
   @{ Name='grid-24576.pmx'; Single=$true },
+  @{ Name='grid-24576.pmx'; Single=$false },
   @{ Name='grid-16384.pmx'; Single=$false }
  )
  foreach ($case in $cases) {
@@ -550,14 +552,11 @@ function Write-DtdStoppedTrace($trace,$marks,$windows,$moduleStart=@{},$moduleEn
  if ($begin -lt 0 -or ($end-$begin) -lt 8000000) { Write-Host 'Trace: stopped interval insufficient.'; return }
  Write-Host 'Trace: four marks and the stopped interval are aligned.'
  $stats=Invoke-DtdWpt $trace.Tool @('-i',$etl,'-a','tracestats','-timespan')
- $c=@{}
- foreach ($raw in $stats.Lines) {
-  if ([string]$raw -match '(?i)^\s*(Events|Buffers)\s*Lost\s*[:=,]?\s*(\d+)\s*$') {
-   if ($Matches[2] -ne '0') { Write-Host 'Trace: known loss; do not attribute.'; return }
-   $c[$Matches[1]]=$true
-  }
- }
- $lossOk=$stats.Code -eq 0 -and $c.Events -and $c.Buffers
+ $loss=Get-DtdEtwLossStatus -ExitCode $stats.Code -Lines $stats.Lines
+ Write-Host ('Trace: loss_status={0}; tracestats_exit={1}.' -f $loss,$stats.Code)
+ if ($loss -ceq 'lost') { Write-Host 'Trace: known loss; do not attribute.'; return }
+ if ($loss -cne 'verified') { Write-Host 'Trace: loss status unknown; do not attribute.'; return }
+ $lossOk=$true
  $range=@('-range',"$($begin)us","$($end)us")
  $known=@{'mikudancestudio.exe'='dtd';'vcomp140.dll'='openmp';'libomp.dll'='openmp';'d3d10warp.dll'='warp';'d3d12warp.dll'='warp';'d3d9.dll'='dx9';'d3d9on12.dll'='dx9';'dxgi.dll'='dxgi';'dsound.dll'='audio';'ntdll.dll'='windows';'kernelbase.dll'='windows';'ntoskrnl.exe'='windows'}
  $prev=$env:_NT_SYMBOL_PATH

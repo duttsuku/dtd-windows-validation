@@ -19,6 +19,9 @@ jobs:
       - name: Check CPU attribution logic
         shell: pwsh
         run: python -m unittest discover -s tools -p 'test_*.py' -v
+      - name: Check ETW loss parser
+        shell: pwsh
+        run: ./tools/Test-EtwTraceLoss.ps1
       - name: Construct and compile public DTD
         shell: pwsh
         run: ./tools/Build-PublicDTD.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
