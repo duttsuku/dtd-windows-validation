@@ -1,0 +1,192 @@
+--- a/src/model/bone_transform.cpp
++++ b/src/model/bone_transform.cpp
+@@ -71,6 +71,9 @@
+ 
+ #include "mikudancestudio/d3dx_api.hpp"
+ #include "mikudancestudio/model.hpp"
++#ifdef DTD_VALIDATION_SELECTOR_WORLD
++#include "mikudancestudio/SelectorWorldTape.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ namespace {
+@@ -546,6 +549,9 @@
+                 ext.m[3][0] = ext.m[3][1] = ext.m[3][2] = 0.0f;
+                 ext.m[3][3] = 1.0f;
+                 std::memcpy(bone.matWorld, &ext, sizeof(ext));
++#ifdef DTD_VALIDATION_SELECTOR_WORLD
++                dtd_selector_world::capture(boneRecords,i,extIdx,slot,extBone,extTable,modelSlots,afterPhysics,layer,src);
++#endif
+                 handled = true;
+             } else if (slot == -1) {
+                 if (parent >= 0) {
+--- a/src/main/winmain.cpp
++++ b/src/main/winmain.cpp
+@@ -24,6 +24,9 @@
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mme_host_api.h"
++#ifdef DTD_VALIDATION_SELECTOR_WORLD
++#include "mikudancestudio/SelectorWorldTape.hpp"
++#endif
+ 
+ // GetCommandLineW includes argv[0], unlike the ANSI WinMain argument.
+ static const wchar_t* StartupArguments(const wchar_t* line)
+@@ -165,6 +168,9 @@
+         std::fclose(pumpStats);
+ #endif
+ 
++#ifdef DTD_VALIDATION_SELECTOR_WORLD
++    dtd_selector_world::finish();
++#endif
+     if (g_Block != nullptr) {
+         MMDApp* victim = g_Block;
+         ShutdownCleanup(g_Block); // 0x462C40
+--- /dev/null
++++ b/include/mikudancestudio/SelectorWorldTape.hpp
+@@ -0,0 +1,145 @@
++#pragma once
++#include <Windows.h>
++#include <cstdint>
++#include <cstring>
++#include <cwchar>
++#include "mikudancestudio/globals.hpp"
++#include "mikudancestudio/mmd_app.hpp"
++#include "mikudancestudio/model.hpp"
++
++namespace mikudancestudio::dtd_selector_world {
++#pragma pack(push,1)
++struct Row {
++    std::int64_t qpc;
++    std::uint32_t playing;
++    std::int32_t frame;
++    std::uint32_t cursorBits,keyIndex,keyFrame,linkedBone,windowStart,windowEnd,slotNumber;
++    std::uint32_t subjectInit[16],subjectLocal[16],anchorExtra[16],anchorBind[3];
++};
++struct Header {
++    char magic[8];
++    char nonce[32];
++    std::uint32_t pid,tid,count,fixtureMode;
++    std::int64_t frequency;
++};
++#pragma pack(pop)
++static_assert(sizeof(Row)==248&&sizeof(Header)==64);
++inline constexpr unsigned capacity=1024;
++struct Config {
++    wchar_t pm[256]{}, subject[256]{}, target[256]{}, out[256]{};
++    char nonce[32]{};
++    std::int64_t frequency{};
++    unsigned mode{};
++    bool allowed{};
++};
++inline Row rows[capacity]{};
++inline unsigned count{}, tid{};
++inline bool lost{};
++inline bool sized(const wchar_t* path,DWORD size) noexcept {
++    WIN32_FILE_ATTRIBUTE_DATA d{};
++    return GetFileAttributesExW(path,GetFileExInfoStandard,&d) &&
++           (d.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))==0 &&
++           !d.nFileSizeHigh && d.nFileSizeLow==size;
++}
++inline const Config& config() noexcept {
++    static const Config c=[]() noexcept {
++        Config x{};
++        wchar_t root[200]{}, nonce[33]{}, mode[2]{};
++        if(GetEnvironmentVariableW(L"DTD_SELECTOR_WORLD_MODE",mode,2)!=1 ||
++           (mode[0]!=L'0'&&mode[0]!=L'1') ||
++           GetEnvironmentVariableW(L"DTD_SELECTOR_WORLD_NONCE",nonce,33)!=32) return x;
++        const auto n=GetEnvironmentVariableW(L"DTD_SELECTOR_WORLD_CASE",root,200);
++        if(n<4||n>=200||root[1]!=L':'||root[2]!=L'\\'||root[n-1]==L'\\') return x;
++        if(!(root[0]>=L'A'&&root[0]<=L'Z')&&!(root[0]>=L'a'&&root[0]<=L'z')) return x;
++        if(std::wcsstr(root+3,L"\\..")||std::wcsstr(root+3,L"/")) return x;
++        bool nonzero=false;
++        for(unsigned i=0;i<32;++i){
++            if(!((nonce[i]>=L'0'&&nonce[i]<=L'9')||(nonce[i]>=L'a'&&nonce[i]<=L'f'))) return x;
++            x.nonce[i]=static_cast<char>(nonce[i]); nonzero|=nonce[i]!=L'0';
++        }
++        if(!nonzero) return x;
++        x.mode=mode[0]==L'1'?1u:0u;
++        auto join=[&](auto& p,const wchar_t* suffix) {
++            const auto m=std::wcslen(suffix);
++            std::wmemcpy(p,root,n);std::wmemcpy(p+n,suffix,m+1);
++        };
++        join(x.pm,x.mode?L"\\selector-alternating.pmm":L"\\selector-stable.pmm");
++        join(x.subject,L"\\SelectorSubject.pmx");join(x.target,L"\\SelectorTarget.pmx");
++        join(x.out,L"\\selector-world.bin");
++        const auto attr=GetFileAttributesW(root);
++        if(attr==INVALID_FILE_ATTRIBUTES||!(attr&FILE_ATTRIBUTE_DIRECTORY)||(attr&FILE_ATTRIBUTE_REPARSE_POINT)) return x;
++        if(!sized(x.pm,12939)||!sized(x.subject,612)||!sized(x.target,817)) return x;
++        if(GetFileAttributesW(x.out)!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND) return x;
++        LARGE_INTEGER hz{};
++        if(!QueryPerformanceFrequency(&hz)||hz.QuadPart<=0) return x;
++        x.frequency=hz.QuadPart;x.allowed=true;return x;
++    }();
++    return c;
++}
++inline bool same(const wchar_t* input,const wchar_t* expected) noexcept {
++    const auto n=std::wcslen(expected);
++    return n>0&&n<256&&input[n]==L'\0'&&CompareStringOrdinal(input,static_cast<int>(n),expected,static_cast<int>(n),TRUE)==CSTR_EQUAL;
++}
++inline bool pinned_model_path(const wchar_t* input,const wchar_t* expected) noexcept {
++    if(same(input,expected)) return true;
++    const auto* slash=std::wcsrchr(expected,static_cast<wchar_t>(92));
++    if(!slash||!same(input,slash+1)) return false;
++    wchar_t full[256]{};
++    const auto n=GetFullPathNameW(input,256,full,nullptr);
++    return n>0&&n<256&&same(full,expected);
++}
++inline void capture(mdl::BoneRecord* bones,int i,int extIdx,int slot,int origin,
++                    mdl::BoneOrderEntry* table,mdl::ModelRecord* const* modelSlots,
++                    unsigned afterPhysics,int layer,const mdl::BoneRecord& anchor) noexcept {
++    if(i!=1||extIdx!=1||slot!=0||(origin!=1&&origin!=2)||afterPhysics!=0||layer!=0) return;
++    const auto& c=config();
++    MMDApp* app=g_Block;
++    if(!c.allowed||lost||!app||app->SceneModified()!=0||modelSlots!=app->ModelSlots()||app->RecordingWindow()!=nullptr||!modelSlots[0]) return;
++    const auto& a=*modelSlots[0];
++    const auto* s=modelSlots[1];
++    if(!s||s->boneTable!=bones||s->boneOrderTable!=table||s->boneCount!=2||
++       s->vertexCount!=3||a.boneCount!=3||a.vertexCount!=6||s->boneOrderCount!=2||
++       a.boneTable==nullptr||&a.boneTable[origin]!=&anchor||
++       !same(app->EnvFileName(),c.pm)||!pinned_model_path(s->path,c.subject)||!pinned_model_path(a.path,c.target)) return;
++    const DWORD thread=GetCurrentThreadId(),owner=GetWindowThreadProcessId(app->MainWindow(),nullptr);
++    if(thread!=owner||(tid&&thread!=tid)) return;
++    const bool playing=app->PlaybackActive()!=0;
++    const int frame=app->CurrentFrame();
++    const auto k=s->displayKeyCursor;
++    if(!s->displayKeys||k>=mdl::kDisplayKeyCapacity) return;
++    const auto keyFrame=s->displayKeys[k].frame;
++    if((!playing&&(frame<10||frame>12))||(playing&&(keyFrame<8||keyFrame>15))) return;
++    Row r{};
++    r.playing=playing?1u:0u;r.frame=frame;r.keyIndex=k;r.keyFrame=keyFrame;
++    r.linkedBone=static_cast<unsigned>(origin);r.windowStart=table[extIdx].windowStart;
++    r.windowEnd=table[extIdx].windowEnd;r.slotNumber=static_cast<unsigned>(slot);
++    const auto cursor=app->PlaybackCursorSeconds();
++    std::memcpy(&r.cursorBits,&cursor,4);
++    std::memcpy(r.subjectInit,bones[i].matInit,64);
++    std::memcpy(r.subjectLocal,bones[i].matLocal,64);
++    std::memcpy(r.anchorExtra,anchor.matExtra,64);
++    std::memcpy(r.anchorBind,anchor.position,12);
++    if(count&&std::memcmp(reinterpret_cast<const unsigned char*>(&rows[count-1])+8,
++                            reinterpret_cast<const unsigned char*>(&r)+8,sizeof(Row)-8)==0) return;
++    LARGE_INTEGER q{};
++    if(count>=capacity||!QueryPerformanceCounter(&q)||q.QuadPart<=0||
++       (count&&q.QuadPart<rows[count-1].qpc)) {lost=true;return;}
++    r.qpc=q.QuadPart; rows[count++]=r; tid=thread;
++}
++inline bool emit(HANDLE h,const void* b,DWORD n) noexcept {
++    DWORD wrote{}; return WriteFile(h,b,n,&wrote,nullptr)&&wrote==n;
++}
++inline void finish() noexcept {
++    const auto& c=config();
++    if(!c.allowed||lost||!count||!tid||tid!=GetCurrentThreadId()) return;
++    if(!sized(c.pm,12939)||!sized(c.subject,612)||!sized(c.target,817)) return;
++    Header h{{'D','T','D','S','E','L','0','1'},{},GetCurrentProcessId(),tid,count,c.mode,c.frequency};
++    std::memcpy(h.nonce,c.nonce,32);
++    const auto f=CreateFileW(c.out,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++    if(f==INVALID_HANDLE_VALUE) return;
++    constexpr char footer[8]={'D','T','D','S','E','L','E','N'};
++    if(emit(f,&h,sizeof h)&&emit(f,rows,count*sizeof(Row))&&FlushFileBuffers(f))
++        (void)emit(f,footer,sizeof footer);
++    CloseHandle(f);
++}
++}
