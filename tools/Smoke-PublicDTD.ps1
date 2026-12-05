@@ -88,6 +88,7 @@ public static class DtdPublicWindow {
    if (title.Length != 0 || GetDlgItem(dialog, 1) == IntPtr.Zero ||
        GetDlgItem(dialog, 2) != IntPtr.Zero) return false;
    return HasStaticText(dialog, "Cannot make DirectSound!!") ||
+          HasStaticText(dialog, "Failed cooperate DirectSound!!") ||
           HasStaticText(dialog, "DirectSound\u304c\u751f\u6210\u3067\u304d\u307e\u305b\u3093\nDirectSound\u306e\u5229\u7528\u304c\u4e0d\u53ef\u80fd\u3067\u3059");
  }
  public static bool AcknowledgeNoAudio(uint pid) {
@@ -103,6 +104,40 @@ public static class DtdPublicWindow {
      return false;
    }, IntPtr.Zero);
    return accepted;
+ }
+ private static string SafeText(string value) {
+   value = value.Trim().Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
+   if (value.Length == 0) return "<empty>";
+   if (value.Length > 160 || value.Contains("\\") || value.Contains("/") || value.Contains("@") ||
+       !System.Text.RegularExpressions.Regex.IsMatch(value, @"\A[\p{L}\p{N}\p{Zs}\.\-_:!,?()。！？、：]+\z"))
+     return "<omitted>";
+   return value;
+ }
+ public static void WriteStartupDialogDiagnostic(uint pid, string phase) {
+   IntPtr editor = FindEditor(pid);
+   if (editor == IntPtr.Zero) return;
+   EnumWindows((h, unused) => {
+     uint ownerPid;
+     GetWindowThreadProcessId(h, out ownerPid);
+     if (ownerPid != pid || ClassName(h) != "#32770" || !IsWindowVisible(h) ||
+         GetWindow(h, 4) != editor) return true;
+     var caption = new StringBuilder(256);
+     GetWindowText(h, caption, caption.Capacity);
+     Console.WriteLine("DTD {0} owned startup dialog caption: {1}", phase, SafeText(caption.ToString()));
+     int reported = 0;
+     EnumChildWindows(h, (child, data) => {
+       if (!String.Equals(ClassName(child), "Static", StringComparison.OrdinalIgnoreCase)) return true;
+       var text = new StringBuilder(256);
+       UIntPtr length;
+       IntPtr sent = SendMessageTimeout(child, 0x000D, new UIntPtr((uint)text.Capacity), text, 0x0022, 150, out length);
+       if (sent != IntPtr.Zero && length.ToUInt64() > 0) {
+         Console.WriteLine("DTD {0} owned startup dialog text: {1}", phase, SafeText(text.ToString()));
+         ++reported;
+       }
+       return reported < 3;
+     }, IntPtr.Zero);
+     return false;
+   }, IntPtr.Zero);
  }
  public static string DescribeEditorWindows(uint pid) {
    int editor = 0, visibleEditor = 0, dialogs = 0, other = 0;
@@ -159,6 +194,32 @@ try {
  } while ((!$hwnd -or ![DtdPublicWindow]::IsWindowVisible($hwnd)) -and $limit.Elapsed.TotalSeconds -lt 40)
  if (!$hwnd -or ![DtdPublicWindow]::IsWindowVisible($hwnd)) {
   $windowState=[DtdPublicWindow]::DescribeEditorWindows([uint32]$app.Id)
+  [DtdPublicWindow]::WriteStartupDialogDiagnostic([uint32]$app.Id,'model')
+  # A no-argument control separates editor initialization from loading the test PMX.
+  # It cannot turn a failure of the primary model test into a pass.
+  Stop-Process -Id $app.Id -Force
+  if (!$app.WaitForExit(3000)) { throw 'The owned test editor did not exit for the control launch.' }
+  $app=$null
+  $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -PassThru
+  $controlClock=[Diagnostics.Stopwatch]::StartNew()
+  $controlState='no visible editor'
+  do {
+   Start-Sleep -Milliseconds 400
+   $app.Refresh()
+   if ($app.HasExited) {
+    $controlState="editor exited ($($app.ExitCode))"
+    break
+   }
+   $controlWindow=[DtdPublicWindow]::FindEditor([uint32]$app.Id)
+   if ($controlWindow -and [DtdPublicWindow]::IsWindowVisible($controlWindow)) {
+    $controlState='visible editor'
+    break
+   }
+  } while ($controlClock.Elapsed.TotalSeconds -lt 10)
+  if (!$app.HasExited -and $controlState -ne 'visible editor') {
+   [DtdPublicWindow]::WriteStartupDialogDiagnostic([uint32]$app.Id,'empty')
+  }
+  Write-Host "DTD empty-editor control: $controlState"
   throw "No visible editor window ($windowState; acceptedFixtureDialog=$confirmed)."
  }
  $null=[DtdPublicWindow]::ShowWindow($hwnd,9)
