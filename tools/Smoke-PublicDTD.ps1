@@ -85,8 +85,8 @@ public static class DtdPublicWindow {
  private static bool IsNoAudioNotice(IntPtr dialog) {
    var title = new StringBuilder(128);
    GetWindowText(dialog, title, title.Capacity);
-   if (title.Length != 0 || GetDlgItem(dialog, 1) == IntPtr.Zero ||
-       GetDlgItem(dialog, 2) != IntPtr.Zero) return false;
+   // Match the title and exact text; button IDs are not required to close this one warning.
+   if (title.Length != 0) return false;
    return HasStaticText(dialog, "Cannot make DirectSound!!") ||
           HasStaticText(dialog, "Failed cooperate DirectSound!!") ||
           HasStaticText(dialog, "DirectSound\u304c\u751f\u6210\u3067\u304d\u307e\u305b\u3093\nDirectSound\u306e\u5229\u7528\u304c\u4e0d\u53ef\u80fd\u3067\u3059");
