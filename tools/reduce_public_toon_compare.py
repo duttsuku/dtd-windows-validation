@@ -10,8 +10,59 @@ import pipeline_replay
 from dtd_blend_pixels import is_tile
 
 CASES={"off-a1":0,"shadow":2,"on-b":1,"off-a2":0}
+GATE_CODE={
+    "CPU phases": "CPU_PHASES",
+    "OFF actually cached": "OFF_ACTUALLY_CACHED",
+    "ON not an isolated computation cache": "ON_NOT_AN_ISOLATED_COMPUTATION_CACHE",
+    "artifact digest changed": "ARTIFACT_DIGEST_CHANGED",
+    "bad process CPU": "BAD_PROCESS_CPU",
+    "calibration lost model": "CALIBRATION_LOST_MODEL",
+    "clipped/not frontal tile ROI": "CLIPPED_NOT_FRONTAL_TILE_ROI",
+    "did not resolve intended material reuse": "DID_NOT_RESOLVE_INTENDED_MATERIAL_REUSE",
+    "failed Present or device recovery in scored phase": "FAILED_PRESENT_OR_DEVICE_RECOVERY_IN_SCORED_PHASE",
+    "fixed native RGB mismatch": "FIXED_NATIVE_RGB_MISMATCH",
+    "fixed pixels differ between Presents": "FIXED_PIXELS_DIFFER_BETWEEN_PRESENTS",
+    "frontal fixture clipped": "FRONTAL_FIXTURE_CLIPPED",
+    "inexact ordered phase set": "INEXACT_ORDERED_PHASE_SET",
+    "invalid private runner file": "INVALID_PRIVATE_RUNNER_FILE",
+    "known fixed material pixels not present": "KNOWN_FIXED_MATERIAL_PIXELS_NOT_PRESENT",
+    "native shadow matrix diff or FP change": "NATIVE_SHADOW_MATRIX_DIFF_OR_FP_CHANGE",
+    "no proven compatible model draw between samples": "NO_PROVEN_COMPATIBLE_MODEL_DRAW_BETWEEN_SAMPLES",
+    "no successful Present between samples": "NO_SUCCESSFUL_PRESENT_BETWEEN_SAMPLES",
+    "not an owned stopped phase": "NOT_AN_OWNED_STOPPED_PHASE",
+    "owned process, phase geometry/light/matrix or layout mismatch": "OWNED_PROCESS_PHASE_GEOMETRY_LIGHT_MATRIX_OR_LAYOUT_MISMATCH",
+    "pixel PNG scope": "PIXEL_PNG_SCOPE",
+    "pixel clock or layout": "PIXEL_CLOCK_OR_LAYOUT",
+    "pixel hash mismatch": "PIXEL_HASH_MISMATCH",
+    "pixel process / birth": "PIXEL_PROCESS_BIRTH",
+    "private light or matrix fingerprint drift": "PRIVATE_LIGHT_OR_MATRIX_FINGERPRINT_DRIFT",
+    "shadow missing native recompute": "SHADOW_MISSING_NATIVE_RECOMPUTE",
+    "toon draw coverage": "TOON_DRAW_COVERAGE",
+    "toon mode, owner, expected material count or fingerprint cadence": "TOON_MODE_OWNER_EXPECTED_MATERIAL_COUNT_OR_FINGERPRINT_CADENCE",
+    "toon tape malformed row": "TOON_TAPE_MALFORMED_ROW",
+    "toon tape ownership or completeness": "TOON_TAPE_OWNERSHIP_OR_COMPLETENESS",
+    "toon tape size": "TOON_TAPE_SIZE",
+    "toon tape truncated": "TOON_TAPE_TRUNCATED",
+    "unexpected private fingerprint": "UNEXPECTED_PRIVATE_FINGERPRINT",
+}
+_case="setup"
+SAFE_CASES=frozenset(CASES)|{"setup","pair"}
+SAFE_GATES=frozenset((*GATE_CODE.values(),"PIPELINE_PAYLOAD","REJECT_UNCLASSIFIED"))
+
+class GateReject(ValueError):
+    def __init__(self, code):
+        self.label=code if code in SAFE_GATES else "REJECT_UNCLASSIFIED"
+        self.case=_case if _case in SAFE_CASES else "setup"
+    def safe_line(self):
+        return f"Owned toon comparison rejected: case={self.case}; gate={self.label}."
+
+def replay_checked(*args):
+    try: return pipeline_replay.replay(*args)
+    except (AttributeError,IndexError,KeyError,OSError,TypeError,ValueError,ZeroDivisionError):
+        raise GateReject("PIPELINE_PAYLOAD") from None
+
 def need(ok,why):
-    if not ok: raise ValueError(why)
+    if not ok: raise GateReject(GATE_CODE.get(why,'REJECT_UNCLASSIFIED'))
 
 def read(file,max_size):
     need(file.is_file() and not file.is_symlink() and 0<file.stat().st_size<=max_size,"invalid private runner file")
@@ -82,6 +133,8 @@ def proof_ticks(w,frequency):
     return q0,q1
 
 def read_case(root,name,expected,all_identities):
+    global _case
+    _case=name
     mode=CASES[name]
     case=root/name; meta=json_read(case/"window.json")
     windows=meta["residual_windows"]
@@ -100,7 +153,7 @@ def read_case(root,name,expected,all_identities):
     # **before** ON is started by the supervising script.
     hit=sum(r[2] for r in stable); audits=sum(r[3] for r in stable)
     need((hit>=.9*119*len(stable)) if mode else hit==0,"did not resolve intended material reuse")
-    stats=pipeline_replay.replay(pipeline,{"child_exit_ok":True,"sealed_tape_sha256":identity["pipeline"],
+    stats=replay_checked(pipeline,{"child_exit_ok":True,"sealed_tape_sha256":identity["pipeline"],
         "pid":w["pid"],"ui_tid":w["window_tid"],"qpc_frequency":fre,
         "stable_windows":[{"name":"ray-off-stopped","begin_qpc":q0,"end_qpc":q1}]})["phases"]["ray-off-stopped"]
     present=stats["stage_hresult_counts"]["present"]
@@ -115,10 +168,13 @@ def read_case(root,name,expected,all_identities):
     return (w["pid"],w["process_created_100ns"]),img,layout,fps[0],out
 
 def reduce(job,expected,only_audit):
+    global _case
+    _case='setup'
     names=list(CASES)[:2] if only_audit else list(CASES)
     all_identities=json_read(job/"checks.json")
     need(set(all_identities)==set(names),"inexact ordered phase set")
     results=[read_case(job,id,expected,all_identities) for id in names]
+    _case='pair'
     identities,imgs,layouts,fingerprints,measures=zip(*results)
     need(len(set(identities))==len(names) and len(set(layouts))==1 and len(set(fingerprints))==1 and
          len({i.size for i in imgs})==1,"owned process, phase geometry/light/matrix or layout mismatch")
@@ -161,5 +217,7 @@ if __name__=="__main__":
     if args.self_test:selftest()
     else:
         try:print(json.dumps(reduce(args.root,json.loads(args.expected),args.audit_only),allow_nan=False))
+        except GateReject as exc:
+            cli.exit(2,exc.safe_line()+"\n")
         except (AttributeError,IndexError,KeyError,OSError,TypeError,ValueError,ZeroDivisionError):
-            cli.exit(2,"Owned toon CPU comparison rejected identity, matrix, witness or native scope.\n")
+            cli.exit(2,GateReject("REJECT_UNCLASSIFIED").safe_line()+"\n")

@@ -2,7 +2,7 @@ name: Public DTD conditional toon math comparison
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-toon-20261205]
+    branches: [diagnostics/night-toon-useroff-20261205]
 permissions:
   contents: read
 jobs:

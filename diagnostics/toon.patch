@@ -30,13 +30,13 @@
 +            return 3u;
 +        return static_cast<unsigned>(toggle[0]-'0');
 +    }();
-+    if (mode>2u || mme::EffectsActive()) return 3u;
++    if (mode>2u || !mme::EffectsSuppressedForDiagnostic()) return 3u;
 +    HMENU menu=GetMenu(static_cast<HWND>(app->Hwnd()));
 +    if (!menu) return 3u;
 +    const UINT normal=GetMenuState(menu,299,MF_BYCOMMAND);
-+    const UINT mme=GetMenuState(menu,40006,MF_BYCOMMAND);
-+    return normal!=UINT(-1) && mme!=UINT(-1) &&
-+        (normal&MF_CHECKED)==0 && (mme&MF_CHECKED)==0 ? mode : 3u;
++    const UINT jp=GetMenuState(menu,40006,MF_BYCOMMAND), en=GetMenuState(menu,40020,MF_BYCOMMAND);
++    return normal!=UINT(-1) && (jp!=UINT(-1) || en!=UINT(-1)) && (normal&MF_CHECKED)==0 &&
++        (jp==UINT(-1) || (jp&MF_CHECKED)==0) && (en==UINT(-1) || (en&MF_CHECKED)==0) ? mode : 3u;
 +}
 +#endif
 
@@ -268,3 +268,65 @@
 +    }
 +};
 +}
+--- a/third_party/mmeffect/include/mme_host_api.h
++++ b/third_party/mmeffect/include/mme_host_api.h
+@@ -115,6 +115,8 @@
+ // True when the effect engine is initialized and enabled (used by the host for accessory manual DrawSubset and other
+ // decisions to bypass ID3DXMesh's internal drawing). Can be 1 only after registering the standard effect.
+ int __cdecl MmeHostEffectsActive(void);
++// Diagnostic readback only: initialized context, explicit user-off and no binding-pass draw.
++int __cdecl MmeHostEffectsSuppressedForDiagnostic(void);
+
+ #ifdef __cplusplus
+ }
+--- a/third_party/mmeffect/src/mme_host.cpp
++++ b/third_party/mmeffect/src/mme_host.cpp
+@@ -21,6 +21,7 @@
+ #include "mmeffect/mme_ui.h"
+ #include "mmeffect/mme_util.h"
+ #include "mmeffect/mme_context.h"
++#include "mmeffect/mme_globals.h"
+ #include "mmeffect/model_data.h"
+ #include "mmeffect/device_initialization.h"
+ #include "mmeffect/host_object_cache.h"
+@@ -189,6 +190,13 @@
+ int __cdecl MmeHostEffectsActive(void)
+ {
+     return (g_host.initialization.IsReady() && !g_mmh.effectsDisabled) ? 1 : 0;
++}
++
++int __cdecl MmeHostEffectsSuppressedForDiagnostic(void)
++{
++    const auto* ctx = mme::g_context;
++    return (g_host.initialization.IsReady() && !g_mmh.effectsDisabled && g_host.endSceneFired == 0 &&
++            ctx != nullptr && ctx->effectEnabled == 0 && ctx->currentBindingObject == nullptr) ? 1 : 0;
+ }
+
+ // ---------------------------------------------------------------------------
+--- a/include/mikudancestudio/mme_bridge.hpp
++++ b/include/mikudancestudio/mme_bridge.hpp
+@@ -55,6 +55,9 @@
+ // True when MME is initialized and the effect engine is enabled. The host uses this to select paths
+ // that bypass ID3DXMesh's internal drawing (which holds the real device and bypasses draw forwarding).
+ bool EffectsActive();
++#if defined(DTD_VALIDATION_PUMP_PROBE)
++bool EffectsSuppressedForDiagnostic();
++#endif
+
+ // Accessory mesh DrawSubset equivalent: when MME is active, set streams/indices/FVF manually and forward
+ // the draw (replicating ID3DXMesh::DrawSubset's hardware path); otherwise call the original
+--- a/src/render/mme/mme_bridge.cpp
++++ b/src/render/mme/mme_bridge.cpp
+@@ -259,6 +259,12 @@
+     return g_deviceRegistered && MmeHostEffectsActive() != 0;
+ }
+
++#if defined(DTD_VALIDATION_PUMP_PROBE)
++bool EffectsSuppressedForDiagnostic() {
++    return g_deviceRegistered && MmeHostEffectsSuppressedForDiagnostic() != 0;
++}
++#endif
++
+ // ---------------------------------------------------------------------------
+ // Accessory mesh drawing (observable equivalent of ID3DXMesh::DrawSubset)
+ // ---------------------------------------------------------------------------
