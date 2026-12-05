@@ -7,7 +7,8 @@ function Invoke-DtdRepresentativeAdmission {
    [Parameter(Mandatory)][string]$Executable,
    [Parameter(Mandatory)][string]$PinnedPeSha256,
    [Parameter(Mandatory)][string]$PrivateOutput,
-   [switch]$RunNativeAdmission
+   [switch]$RunNativeAdmission,
+   [switch]$RunRootWitness
  )
  $ErrorActionPreference='Stop'
  if(!$RunNativeAdmission -or !$IsWindows -or
@@ -33,7 +34,7 @@ function Invoke-DtdRepresentativeAdmission {
  $files=@{pmx=$pmx;seedVmd=$seedVmd;timedVmd=$timedVmd;exe=$exe}
  $holds=@{};$envSaved=@{};$generation=[Collections.Generic.HashSet[string]]::new()
  $neutral=@(
- 'DTD_VMD_REIMPORT_TAPE','DTD_VMD_REIMPORT_OUTPUT','DTD_VMD_MULTI_TAPE','DTD_VMD_MULTI_VMD',
+ 'DTD_VMD_REP_ROOT_WITNESS','DTD_VMD_REIMPORT_TAPE','DTD_VMD_REIMPORT_OUTPUT','DTD_VMD_MULTI_TAPE','DTD_VMD_MULTI_VMD',
  'DTD_VMD_MULTI_NONCE','DTD_VMD_MULTI_OUTPUT','DTD_VMD_PACKED_BONES','DTD_VMD_PACKED_FIXTURE',
  'DTD_VMD_FRAME41_SNAPSHOT','DTD_VMD_TAIL_HINT','DTD_VMD_TAPE','DTD_VMD_PACKED_TAPE',
  'DTD_VMD_PACKED_BOUNDARY_TAPE','DTD_VMD_BONE_SNAPSHOT','DTD_VMD_BONE_SNAPSHOT_FIXTURE_SHA256',
@@ -121,12 +122,17 @@ function Invoke-DtdRepresentativeAdmission {
       $env:DTD_VMD_GENERIC_RECEIPT_VMD=$timedVmd
       $env:DTD_VMD_GENERIC_RECEIPT_CASE_SHA256=$pins.timedVmd
       $env:DTD_VMD_GENERIC_RECEIPT_NONCE=$nonce
+      if($RunRootWitness){$env:DTD_VMD_REP_ROOT_WITNESS=Join-Path $d 'vmd-root-witness.bin'}
       $r=Invoke-DtdRepresentativeAdmissionEditor -Context @{
          directory=$d;seed=$seed;pmx=$pmx;vmd=$timedVmd;exe=$exe;mode=$mode;nonce=$nonce
       }
       $route=Scoped $route $true
       $sealed=Get-Item -LiteralPath $route
       if($sealed -isnot [IO.FileInfo] -or $sealed.Length -ne 192){throw 'representative_native_route_missing'}
+      if($RunRootWitness){
+         $witness=Get-Item -LiteralPath (Scoped $env:DTD_VMD_REP_ROOT_WITNESS $true)
+         if($witness -isnot [IO.FileInfo] -or $witness.Length -ne 468){throw 'native_root_witness_missing'}
+      }
       if($r -isnot [Collections.IDictionary] -or $r.reopened_frame -ne 37 -or $r.action.actual_frame -ne 41 -or
          $r.initial_undo -ne $false -or $r.initial_redo -ne $false -or $r.undo_redo_followup -ne $true -or
          $r.action.begin -le $previous -or $r.action.ready -le $r.action.begin -or $r.exit_end -le $r.action.ready -or

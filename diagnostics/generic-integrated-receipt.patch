@@ -53,7 +53,7 @@
          if (std::memcmp(text, kCameraLightName, 13) == 0) {
              MessageBoxA(hwnd, english ? "This motion data if camera/light data !!" : kJpIsCamLight,
                          english ? "load motion data" : kJpTitleMotionLoad, 0);
-@@ -336,8 +358,42 @@
+@@ -336,8 +358,45 @@
              return 0;
          }
      }
@@ -70,6 +70,9 @@
 +    vmd_generic_receipt::Receipt genericReceipt(fileHandle,ver==2&&genericSameModel&&
 +        genericHeaderRead&&genericModelRead&&genericCountRead,boneKeyCount);
 +    genericReceipt.start();
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++    if(vmd_rep_root::requested())vmd_rep_root::begin(genericReceipt.root_candidate(),app,model,s.state.currentFrame);
++#endif
 +#endif
 +    vmd_legacy_generic_snapshot::Reader genericBoneSnapshot(fileHandle,ver==2&&genericSameModel&&
 +        genericHeaderRead&&genericModelRead&&genericCountRead,boneKeyCount,s.state.currentFrame,text);
@@ -96,7 +99,7 @@
  
      // Even if no matching keys are ultimately registered, clearing the
      // allocation marks and updating undo state can modify the model.
-@@ -405,6 +461,21 @@
+@@ -405,6 +464,21 @@
      mdl::BoneClipboardRecord boneRecord{};
      unsigned char boneOk = 1;
      for (unsigned int k = 0; k < boneKeyCount; ++k) {
@@ -118,7 +121,7 @@
          _read(fileHandle, text, 15);
          if (char* nl = std::strchr(text, 10))
              *nl = 0;
-@@ -434,11 +505,19 @@
+@@ -434,11 +508,19 @@
              _read(fileHandle, &scratch, 4);
              boneRecord.interpolation[ch + 12] = static_cast<unsigned char>(scratch);
          }
@@ -138,7 +141,7 @@
      ResetMorphKeyCursor(model);
  
      // morph keys
-@@ -507,7 +586,18 @@
+@@ -507,7 +589,18 @@
              s.LastRegisteredFrame() = modelMax;
      }
  
@@ -407,7 +410,7 @@
 +#endif
 --- /dev/null
 +++ b/include/mikudancestudio/VmdLegacyGenericSnapshotReceipt.hpp
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,134 @@
 +#pragma once
 +#ifdef _WIN32
 +#include <Windows.h>
@@ -435,6 +438,7 @@
 +    wchar_t output_[1024]{};
 +    Wire w_{{'D','T','D','V','G','N','0','1'},{},{},0,0,0,0,0,0,0xffffffffu,0,0,0,0,0,0,-1,-1,-1,-1,-1,0};
 +    bool armed_=false,done_=false;
++    bool rootSealed_=false;
 +    static bool stamp(std::int64_t& value) noexcept {
 +        LARGE_INTEGER q{};
 +        if(!QueryPerformanceCounter(&q)||q.QuadPart<=0)return false;
@@ -515,6 +519,8 @@
 +    ~Receipt(){close();}
 +    void close() noexcept {if(pin_!=INVALID_HANDLE_VALUE)CloseHandle(pin_);pin_=INVALID_HANDLE_VALUE;}
 +    void start() noexcept {if(armed_&&!stamp(w_.qStart))armed_=false;}
++    const Wire* root_candidate() const noexcept {return armed_&&!done_&&w_.qStart?&w_:nullptr;}
++    const Wire* root_sealed() const noexcept {return rootSealed_?&w_:nullptr;}
 +    void prepared() noexcept {if(armed_)w_.postPrepareOffset=_telli64(fd_);}
 +    void committed(bool prepared,bool engaged,unsigned why,unsigned ordinal,unsigned bytes) noexcept {
 +        if(!armed_)return;
@@ -533,7 +539,7 @@
 +        const auto o=CreateFileW(output_,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
 +        if(o==INVALID_HANDLE_VALUE)return;
 +        static constexpr char end[8]={'D','T','D','V','G','E','N','D'};
-+        if(write(o,&w_,sizeof w_)&&FlushFileBuffers(o))(void)write(o,end,sizeof end);
++        rootSealed_=write(o,&w_,sizeof w_)&&FlushFileBuffers(o)&&write(o,end,sizeof end);
 +        CloseHandle(o);
 +    }
 +};

@@ -1,8 +1,8 @@
-name: Public DTD representative model motion route and editor readiness
+name: Public DTD native Root key storage and Undo/Redo
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-vmd-diversity-18k-20261206]
+    branches: [diagnostics/night-vmd-diversity-root-20261206]
 permissions:
   contents: read
 jobs:
@@ -37,7 +37,7 @@ jobs:
             if (Test-Path -LiteralPath $case) { Remove-Item -LiteralPath $case -Recurse -Force }
           }
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedVmdRepresentativeAdmission.ps1','tools/Invoke-DtdRepresentativeAdmission.ps1','tools/Invoke-DtdRepresentativeAdmissionEditor.ps1','tools/Invoke-DtdRepresentativeEditor.ps1','tools/Invoke-DtdRepresentativeAbba.ps1','tools/dtd-core01-owned-save-route.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedVmdRootHistory.ps1','tools/Invoke-DtdRepresentativeAdmission.ps1','tools/Invoke-DtdRepresentativeAdmissionEditor.ps1','tools/Invoke-DtdRepresentativeEditor.ps1','tools/Invoke-DtdRepresentativeAbba.ps1','tools/dtd-core01-owned-save-route.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -61,6 +61,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Qualify actual 18,000-record route then measure visible editor readiness
+      - name: Qualify actual 18,000-record Root storage and Undo/Redo, untimed
         shell: pwsh
-        run: ./tools/Run-OwnedVmdRepresentativeAdmission.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedVmdRootHistory.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

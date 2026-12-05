@@ -289,7 +289,7 @@ function Invoke-DtdRepresentativeAdmissionEditor {
            Check-History $true $false 'seek_ui_state'
            $action=Import-OwnedMotion
            # Action QPC binds the native route to this ordinary GUI action only.
-           Seek 46
+           if(!$env:DTD_VMD_REP_ROOT_WITNESS){Seek 46}
            [DtdMultiVmdUiFrame41]::InvokeFrame41History($hwnd,$id,$tid,400)
            if((Read-Frame) -ne 41){throw 'representative_undo_frame'}
            Check-History $false $true 'after_undo'

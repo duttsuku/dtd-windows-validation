@@ -1,16 +1,17 @@
 --- a/src/model/vmd_load.cpp
 +++ b/src/model/vmd_load.cpp
-@@ -68,6 +68,9 @@
+@@ -68,6 +68,10 @@
  
  #include "mikudancestudio/globals.hpp"
  #include "mikudancestudio/model.hpp"
 +#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
 +#include "mikudancestudio/VmdGenericHistoryTape.hpp"
++#include "mikudancestudio/VmdRootStoredHistory.hpp"
 +#endif
  #include "mikudancestudio/mmd_app.hpp"
  #include "mikudancestudio/ported_funcs.hpp"
  #include "mikudancestudio/panel_controls.hpp"
-@@ -364,6 +367,9 @@
+@@ -364,6 +368,9 @@
      _read(fileHandle, &count, 4);
  #endif
      const unsigned int boneKeyCount = count;
@@ -20,7 +21,7 @@
  #ifdef DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT
      // No original-reader seek or model write occurs during prepare. The
      // only successful original seek happens here before marks/Undo change.
-@@ -518,6 +524,9 @@
+@@ -518,6 +525,9 @@
      genericReceipt.atBoneEnd();
  #endif
  #endif
@@ -30,7 +31,7 @@
      ResetMorphKeyCursor(model);
  
      // morph keys
-@@ -543,11 +552,17 @@
+@@ -543,11 +553,17 @@
      if (s.LastRegisteredFrame() < modelMax)
          s.LastRegisteredFrame() = modelMax;
  
@@ -48,7 +49,7 @@
          ResetDisplayKeyCursor(model);
          unsigned char ikOk = 1;
          for (unsigned int k = 0; k < count; ++k) {
-@@ -584,8 +599,14 @@
+@@ -584,8 +600,17 @@
          modelMax = record.maxFrame;
          if (s.LastRegisteredFrame() < modelMax)
              s.LastRegisteredFrame() = modelMax;
@@ -65,57 +66,66 @@
  #ifdef DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT
  #ifdef DTD_VALIDATION_VMD_GENERIC_RECEIPT
      genericReceipt.publish(genericBoneSnapshot.records());
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++    vmd_rep_root::finish(genericReceipt.root_sealed(),app,model,s.state.currentFrame);
++#endif
 --- a/src/window/command_impl.cpp
 +++ b/src/window/command_impl.cpp
-@@ -32,6 +32,9 @@
+@@ -32,6 +32,10 @@
  
  #include "mikudancestudio/mmd_app.hpp"
  #include "mikudancestudio/model.hpp"
 +#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
 +#include "mikudancestudio/VmdGenericHistoryTape.hpp"
++#include "mikudancestudio/VmdRootStoredHistory.hpp"
 +#endif
  #include "mikudancestudio/ported_funcs.hpp"
  
  namespace mikudancestudio {
-@@ -443,6 +446,10 @@
+@@ -443,6 +447,12 @@
      if (mayHaveModified) {
          app->SceneModified() = 1;       // 0x46C2A0 [0xA1B31]
          app->PhysicsResetPending() = 1; // 0x469B0D [0x9FCC1]
 +#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
 +        vmd_generic_oracle::Tape::action(app,app->SelectedModel(),1,app->state.currentFrame,
 +            app->SceneModified()!=0,app->PhysicsResetPending()!=0);
++        vmd_rep_root::action(app,app->SelectedModel(),1,app->state.currentFrame,
++            app->SceneModified()!=0&&app->PhysicsResetPending()!=0);
 +#endif
      }
  }
  
 --- a/src/window/command_frame_edit.cpp
 +++ b/src/window/command_frame_edit.cpp
-@@ -19,6 +19,9 @@
+@@ -19,6 +19,10 @@
  #include "mikudancestudio/global_key_layout.hpp"
  #include "mikudancestudio/mmd_app.hpp"
  #include "mikudancestudio/ported_funcs.hpp"
 +#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
 +#include "mikudancestudio/VmdGenericHistoryTape.hpp"
++#include "mikudancestudio/VmdRootStoredHistory.hpp"
 +#endif
  #include "mikudancestudio/model.hpp"
  #include "mikudancestudio/panel_controls.hpp"
  #include "frame_clipboard.hpp"
-@@ -519,6 +522,9 @@
+@@ -519,6 +523,10 @@
      mdl::ModelRecord* model = ActiveModel(app);
      mdl::ModelRecord& record = *model;
      UndoModelEdit(model, app->state.currentFrame);
 +#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
 +    vmd_generic_oracle::Tape::action(app,model,2,app->state.currentFrame);
++    vmd_rep_root::action(app,model,2,app->state.currentFrame);
 +#endif
      const std::int32_t cnt = record.UndoCursor();
      if (record.undoRings[0].slots[cnt].operation == mdl::UndoOperation::Empty) {
          EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), FALSE);
-@@ -552,6 +558,9 @@
+@@ -552,6 +560,10 @@
      mdl::ModelRecord* model = ActiveModel(app);
      mdl::ModelRecord& record = *model;
      RedoModelEdit(model, app->state.currentFrame);
 +#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
 +    vmd_generic_oracle::Tape::action(app,model,3,app->state.currentFrame);
++    vmd_rep_root::action(app,model,3,app->state.currentFrame);
 +#endif
      if (record.UndoCursor() == record.LatestUndoCursor()) {
          EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
@@ -479,3 +489,169 @@
 +    }
 +};
 +}
+--- /dev/null
++++ b/include/mikudancestudio/VmdRootStoredHistory.hpp
+@@ -0,0 +1,163 @@
++#pragma once
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++#include <Windows.h>
++#include <bcrypt.h>
++#include <cstdint>
++#include <cstring>
++#include "mikudancestudio/model.hpp"
++#include "mikudancestudio/undo_layout.hpp"
++
++namespace mikudancestudio::vmd_rep_root {
++using U = std::uint32_t;
++constexpr U frames[]={38,42,46,6881,6883,8033};
++constexpr U absent=0xffffffffu;
++constexpr U cap=6000u;
++inline U bits(float v) noexcept { U x=0;std::memcpy(&x,&v,4);return x; }
++#pragma pack(push,1)
++struct Sample { U count,mask,x[6],flag[6]; unsigned char digest[32]; };
++struct Wire {
++    char magic[8],nonce[32];
++    U pid,tid,mode,frame,pre,post,records;
++    std::int64_t hz,q[4];
++    Sample samples[4];
++};
++#pragma pack(pop)
++static_assert(sizeof(Sample)==88 && sizeof(Wire)==460);
++
++inline bool pure_root_shape(const Sample& d,bool imported) noexcept {
++    constexpr U before[]={0x3e000000,0x3f000000,0xbf400000,absent,absent,absent};
++    constexpr U after[]={0x3e000000,0x3fe00000,0xbf900000,0x3fb00000,0xbf000000,0xbfc00000};
++    constexpr U beforeFlags[]={0,0,1,absent,absent,absent};
++    constexpr U afterFlags[]={0,1,0,1,0,0};
++    return d.count==(imported?5993u:3u)&&d.mask==(imported?63u:7u)&&
++        std::memcmp(d.x,imported?after:before,sizeof d.x)==0&&
++        std::memcmp(d.flag,imported?afterFlags:beforeFlags,sizeof d.flag)==0;
++}
++inline bool digest_eq(const Sample& a,const Sample& b) noexcept {
++    return std::memcmp(a.digest,b.digest,32)==0;
++}
++class Sha {
++    BCRYPT_ALG_HANDLE alg_{};
++    BCRYPT_HASH_HANDLE hash_{};
++public:
++    Sha()=default;
++    Sha(const Sha&)=delete;
++    ~Sha(){if(hash_)BCryptDestroyHash(hash_); if(alg_)BCryptCloseAlgorithmProvider(alg_,0);}
++    bool begin() noexcept {
++        return BCryptOpenAlgorithmProvider(&alg_,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0&&
++            BCryptCreateHash(alg_,&hash_,nullptr,0,nullptr,0,0)>=0;
++    }
++    bool add(const void* p,U n) noexcept {
++        return BCryptHashData(hash_,const_cast<PUCHAR>(static_cast<const unsigned char*>(p)),n,0)>=0;
++    }
++    bool finish(unsigned char* d) noexcept {return BCryptFinishHash(hash_,d,32,0)>=0;}
++};
++inline bool exact_model(const mdl::ModelRecord* m) noexcept {
++    if(!m||m->physicsMode!=2||m->loadComplete==0||m->boneCount!=5||m->morphCount!=1||
++       !m->boneTable||!m->boneKeys||!m->morphs||!m->pmxVertices||
++       std::strcmp(m->name,"DTD Sections")||std::strcmp(m->morphs[0].name,"Lift"))return false;
++    constexpr const char* names[]={"Root","Arm","Link","Tip","Goal"};
++    for(U i=0;i<5;++i)if(std::strcmp(m->boneTable[i].name,names[i]))return false;
++    return true;
++}
++inline bool capture(const mdl::ModelRecord* m,Sample& d,bool imported) noexcept {
++    if(!exact_model(m))return false;
++    d={}; for(U i=0;i<6;++i)d.x[i]=d.flag[i]=absent;
++    auto& head=m->boneKeys[0];if(head.frame!=0||head.previous!=0)return false;
++    U idx=head.next,prev=0,last=0;
++    Sha sha;if(!sha.begin())return false;
++    while(idx){
++        if(idx<5||idx>=mdl::kBoneKeyCapacity||d.count>=cap)return false;
++        auto& v=m->boneKeys[idx];
++        if(v.previous!=prev||v.frame<=last||v.physicsDisabled>1)return false;
++        for(U i=0;i<6;++i)if(v.frame==frames[i]){
++            d.mask|=1u<<i;d.x[i]=bits(v.position[0]);d.flag[i]=v.physicsDisabled;
++        }
++        U words[9]{v.frame,bits(v.position[0]),bits(v.position[1]),bits(v.position[2]),
++            bits(v.rotation[0]),bits(v.rotation[1]),bits(v.rotation[2]),bits(v.rotation[3]),v.physicsDisabled};
++        if(!sha.add(words,sizeof words)||!sha.add(v.interpolation,sizeof v.interpolation))return false;
++        ++d.count;prev=idx;idx=v.next;last=v.frame;
++    }
++    return pure_root_shape(d,imported)&&sha.finish(d.digest);
++}
++inline bool stamp(std::int64_t& t) noexcept {
++    LARGE_INTEGER q{};if(!QueryPerformanceCounter(&q)||q.QuadPart<=0)return false;
++    t=q.QuadPart;return true;
++}
++struct State {
++    const void* app=nullptr; mdl::ModelRecord const* model=nullptr;
++    U next=0;
++    wchar_t output[1024]{};
++    Sample finished{};
++    Wire w{};
++};
++inline State& state() noexcept {static thread_local State s;return s;}
++inline bool dos(const wchar_t* p) noexcept {
++    return ((p[0]>=L'A'&&p[0]<=L'Z')||(p[0]>=L'a'&&p[0]<=L'z'))&&p[1]==L':'&&p[2]==L'\\';
++}
++inline bool write(HANDLE h,const void* p,DWORD n) noexcept{
++    DWORD got=0;return WriteFile(h,p,n,&got,nullptr)&&got==n;
++}
++inline bool seal(State& s) noexcept {
++    auto h=CreateFileW(s.output,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++    if(h==INVALID_HANDLE_VALUE)return false;
++    constexpr char trailer[8]={'D','T','D','R','O','E','N','D'};
++    const bool ok=write(h,&s.w,sizeof s.w)&&FlushFileBuffers(h)&&write(h,trailer,8);
++    CloseHandle(h);return ok;
++}
++inline bool live(const State& s,const void* app,const mdl::ModelRecord* m,int frame) noexcept{
++    return s.app==app&&s.model==m&&frame==41&&GetCurrentThreadId()==s.w.tid&&exact_model(m);
++}
++template<class WireReceipt>
++inline void begin(const WireReceipt* r,const void* app,const mdl::ModelRecord* m,int frame) noexcept {
++    // Preflight caller tests env first; no active state or allocation in timed arms.
++    if(!r||r->declared!=18000||r->fileSize!=2060474||r->preOffset!=54||r->requested>1||
++       r->qStart<=0||r->hz<=0||r->tid!=GetCurrentThreadId()||r->pid!=GetCurrentProcessId()||
++       frame!=41||!exact_model(m))return;
++    constexpr unsigned char sha[]={0x73,0x4e,0x5c,0x86,0x5f,0x78,0x2b,0x29,0xfd,0x0c,0x0e,0xc0,0x91,0x36,0xcf,0xbd,
++        0x64,0xfc,0xd9,0x52,0x23,0xd7,0xd9,0x10,0xc7,0x14,0xa7,0x31,0x74,0x57,0xaf,0x61};
++    if(std::memcmp(sha,r->digest,32))return;
++    auto& s=state();if(s.next)return;
++    const auto len=GetEnvironmentVariableW(L"DTD_VMD_REP_ROOT_WITNESS",s.output,1024);
++    if(len<4||len>=1024||!dos(s.output))return;
++    if(GetFileAttributesW(s.output)!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND)return;
++    const U pre=m->UndoCursor();
++    if(pre>=mdl::kUndoHistoryDepth||m->LatestUndoCursor()!=pre||
++       m->undoRings[0].slots[pre].operation!=mdl::UndoOperation::Empty||
++       !capture(m,s.w.samples[0],false)||!stamp(s.w.q[0]))return;
++    s.w.pid=r->pid;s.w.tid=r->tid;s.w.mode=r->requested;s.w.frame=41;s.w.hz=r->hz;
++    s.w.pre=pre;s.w.post=(pre+1)%mdl::kUndoHistoryDepth;
++    std::memcpy(s.w.nonce,r->nonce,32);std::memcpy(s.w.magic,"DTDROR01",8);
++    s.app=app;s.model=m;s.next=1;
++}
++inline bool requested() noexcept {
++    wchar_t initial{};
++    return GetEnvironmentVariableW(L"DTD_VMD_REP_ROOT_WITNESS",&initial,1)>1;
++}
++template<class WireReceipt>
++inline void finish(const WireReceipt* r,const void* a,const mdl::ModelRecord* m,int f) noexcept {
++    if(!requested())return;
++    auto& s=state();if(s.next!=1||!live(s,a,m,f))return;
++    if(!r||std::memcmp(s.w.nonce,r->nonce,32)||r->qEnd<=s.w.q[0]||
++       r->reason!=0||r->decoded!=18000*s.w.mode||r->prepared!=s.w.mode||r->engaged!=s.w.mode||
++       r->boneEnd!=1998054||r->closeOffset!=2060474||m->UndoCursor()!=s.w.post||
++       m->LatestUndoCursor()!=s.w.post){s.next=0;return;}
++    auto& slot=m->undoRings[0].slots[s.w.post];
++    if(slot.operation!=mdl::UndoOperation::BoneKeys||slot.frame!=41||!slot.bonePose||!slot.keySnapshots||
++       slot.recordCount<=0||slot.recordCount>54000||!capture(m,s.finished,true)){s.next=0;return;}
++    s.w.records=slot.recordCount;s.next=2;
++}
++inline void action(const void* a,const mdl::ModelRecord* m,U tag,int f,bool callerFlags=false) noexcept {
++    if(!requested())return;
++    auto& s=state();if(tag<1||tag>3||s.next!=tag+1||!live(s,a,m,f))return;
++    if(m->UndoCursor()!=(tag==2?s.w.pre:s.w.post)||m->LatestUndoCursor()!=s.w.post){s.next=0;return;}
++    const auto& redo=m->undoRings[1].slots[s.w.post];
++    if((tag==1&&!callerFlags)||(tag>1&&(redo.operation!=mdl::UndoOperation::BoneKeys||
++       redo.recordCount!=static_cast<int>(s.w.records)||!redo.keySnapshots))||
++       !capture(m,s.w.samples[tag],tag!=2)||!digest_eq(s.w.samples[tag],tag==2?s.w.samples[0]:s.finished)||
++       !stamp(s.w.q[tag])||s.w.q[tag]<=s.w.q[tag-1]){s.next=0;return;}
++    ++s.next;
++    if(tag==3){(void)seal(s);s.next=0;}
++}
++}
++#endif
