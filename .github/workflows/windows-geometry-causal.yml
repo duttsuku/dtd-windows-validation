@@ -1,4 +1,4 @@
-name: Public DTD geometry load scout
+name: Public DTD triangle submission isolation
 on:
   workflow_dispatch:
     inputs:
@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [diagnostics/geometry-causal-1104c18e]
+    branches: [diagnostics/geometry-triangles-only-20261205]
     paths:
       - .github/workflows/windows-geometry-causal.yml
       - diagnostics/geometry_probe.local.patch
@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   editor:
-    if: github.ref_name == 'diagnostics/geometry-causal-1104c18e'
+    if: github.ref_name == 'diagnostics/geometry-triangles-only-20261205'
     runs-on: windows-2022
     timeout-minutes: 40
     steps:
@@ -89,4 +89,4 @@ jobs:
         env:
           INCLUDE_TRIANGLES: ${{ github.event_name == 'workflow_dispatch' && inputs.include_triangles }}
         run: |
-          ./tools/Invoke-OwnedGeometryMatrix.ps1 -Workspace (Join-Path $env:RUNNER_TEMP 'dtd-geometry-build') -OverlayTools (Join-Path $PWD 'tools') -IncludeTriangles:($env:INCLUDE_TRIANGLES -ceq 'true')
+          ./tools/Invoke-OwnedGeometryMatrix.ps1 -Workspace (Join-Path $env:RUNNER_TEMP 'dtd-geometry-build') -OverlayTools (Join-Path $PWD 'tools') -TriangleOnly

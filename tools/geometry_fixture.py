@@ -16,6 +16,7 @@ COMMENT="DTD-owned CPU fixture"
 MODELS={"A":"geo-base.pmx","V":"geo-vertices.pmx","T":"geo-triangles.pmx","M":"geo-materials.pmx"}
 CORE_ORDER=("A","V","A","M","A")
 EXTENDED_ORDER=("A","V","A","T","A","M","A")
+TRIANGLES_ORDER=("A","T","A")
 
 def pack(fmt,*args):
     return struct.pack("<"+fmt,*args)
@@ -148,7 +149,8 @@ def check_family(models):
     refs=lambda mesh: len({i for face in mesh.triangles for i in face})
     need(all(refs(x)==GRID*GRID for x in (a,v,t,m)),"unique indexed vertices drifted")
 
-def build(out, include_triangles=False):
+def build(out, include_triangles=False, triangles_only=False):
+    include_triangles=include_triangles or triangles_only
     out.mkdir(exist_ok=False)
     assets={k:pmx(k) for k in MODELS}
     models={k:inspect(v) for k,v in assets.items()}
@@ -157,7 +159,7 @@ def build(out, include_triangles=False):
     (out/"shared-loop.vmd").write_bytes(clip)
     for k,b in assets.items():
         (out/MODELS[k]).write_bytes(b)
-    result={"schema":"dtd_geometry_fixture_v1","order":EXTENDED_ORDER if include_triangles else CORE_ORDER,"motion":"shared-loop.vmd",
+    result={"schema":"dtd_geometry_fixture_v1","order":TRIANGLES_ORDER if triangles_only else (EXTENDED_ORDER if include_triangles else CORE_ORDER),"motion":"shared-loop.vmd",
             "vmd":sha256(clip).hexdigest(),"expected_worker_limit_design":4,
             "cases":{k:{"name":MODELS[k],"sha256":sha256(assets[k]).hexdigest(),
                         "vertices":x.vertices,"triangles":len(x.triangles),"unique_references":GRID*GRID,
@@ -170,6 +172,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("out",type=Path)
     p.add_argument("--include-triangles",action="store_true")
+    p.add_argument("--triangles-only",action="store_true")
     a=p.parse_args()
-    print(json.dumps(build(a.out,a.include_triangles)))
+    print(json.dumps(build(a.out,a.include_triangles,a.triangles_only)))
 if __name__=="__main__": main()

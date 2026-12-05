@@ -3,7 +3,8 @@
 param(
  [Parameter(Mandatory)][string]$Workspace,
  [Parameter(Mandatory)][string]$OverlayTools,
- [switch]$IncludeTriangles
+ [switch]$IncludeTriangles,
+ [switch]$TriangleOnly
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -20,13 +21,13 @@ $null=New-Item -ItemType Directory -Path $results
 function Get-Digest([string]$Item) { (Get-FileHash -LiteralPath $Item -Algorithm SHA256).Hash.ToLowerInvariant() }
 try {
  $fixtureArgs=@($fixtures)
- if ($IncludeTriangles) { $fixtureArgs+='--include-triangles' }
+ if ($TriangleOnly) { $fixtureArgs+='--triangles-only' } elseif ($IncludeTriangles) { $fixtureArgs+='--include-triangles' }
  python (Join-Path $PSScriptRoot 'geometry_fixture.py') @fixtureArgs | Out-Null
  $layout=Get-Content -LiteralPath (Join-Path $fixtures 'geometry.json') -Raw | ConvertFrom-Json
  $motion=Join-Path $fixtures $layout.motion
  $n=0
  $wall=[Diagnostics.Stopwatch]::StartNew()
- $order=if ($IncludeTriangles) { @('A','V','A','T','A','M','A') } else { @('A','V','A','M','A') }
+ $order=if ($TriangleOnly) { @('A','T','A') } elseif ($IncludeTriangles) { @('A','V','A','T','A','M','A') } else { @('A','V','A','M','A') }
  if (($layout.order -join '|') -cne ($order -join '|')) { throw 'Fixture manifest is not the selected fixed suite.' }
  foreach ($mode in $order) {
   if ($wall.Elapsed.TotalSeconds -gt 180) { throw 'Geometry matrix startup overhead exceeded its three-minute dispatch budget.' }

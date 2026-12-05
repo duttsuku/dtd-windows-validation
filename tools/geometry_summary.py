@@ -7,6 +7,7 @@ import statistics
 
 CORE_ORDER=["A","V","A","M","A"]
 EXTENDED_ORDER=["A","V","A","T","A","M","A"]
+TRIANGLES_ORDER=["A","T","A"]
 PHASES=["ray-off-stopped","ray-off-play-b"]
 KINDS=["fixed","effect","shadow","outline","projected"]
 
@@ -90,7 +91,7 @@ def analyze_draw(draw,meta,fixture):
 
 def evaluate(manifest, cases):
     order=list(manifest["order"])
-    need(order in (CORE_ORDER,EXTENDED_ORDER) and [c["case"] for c in cases]==order,"not a sealed geometry order")
+    need(order in (CORE_ORDER,EXTENDED_ORDER,TRIANGLES_ORDER) and [c["case"] for c in cases]==order,"not a sealed geometry order")
     need(len({(c["pid"],c["creation_100ns"]) for c in cases})==len(order),"reused launch")
     need(len({c["exe_sha256"] for c in cases})==1,"different EXE")
     need(all(c["vmd_sha256"]==manifest["vmd"] and c["pmx_sha256"]==manifest["cases"][c["case"]]["sha256"]
