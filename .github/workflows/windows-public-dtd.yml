@@ -1,8 +1,8 @@
-name: Public DTD packed VMD valid name boundary restoration
+name: Public DTD exact native VMD bone snapshot A-B-A
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-vmd-boundary-20261205]
+    branches: [diagnostics/night-vmd-snapshot-20261206]
 permissions:
   contents: read
 jobs:
@@ -35,7 +35,7 @@ jobs:
             if (Test-Path -LiteralPath $case) { Remove-Item -LiteralPath $case -Recurse -Force }
           }
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedVmdBoundary.ps1','tools/Import-DtdOwnedVmdBoundary.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedVmdSnapshot.ps1','tools/Import-DtdOwnedVmdOnly.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -43,7 +43,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedVmdProbe -VmdPackedProbe -VmdBoundaryProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedVmdProbe -OwnedVmdSnapshotProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -59,6 +59,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Verify known valid full-name cursor restoration and child state
+      - name: Verify exact graph and full preflight-plus-bone snapshot timing
         shell: pwsh
-        run: ./tools/Run-OwnedVmdBoundary.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedVmdSnapshot.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

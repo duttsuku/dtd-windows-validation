@@ -1,0 +1,488 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -74,6 +74,13 @@
+ #include "mikudancestudio/VmdBoneTape.hpp"
+ #endif
+ #include "mikudancestudio/panel_controls.hpp"
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++#if !defined(DTD_VALIDATION_VMD_BONE_TAPE) || !defined(DTD_VALIDATION_VMD_TAIL_HINT) || defined(DTD_VALIDATION_VMD_PACKED_BONES)
++#error Requires fixed tail and graph tape, standalone snapshot observer.
++#endif
++#include "mikudancestudio/VmdBoneSnapshotTrial.hpp"
++#include "mikudancestudio/VmdBoneSnapshotObserver.hpp"
++#endif
+ #ifdef DTD_VALIDATION_VMD_TAIL_HINT
+ #include "mikudancestudio/VmdTailTrial.hpp"
+ #endif
+@@ -172,7 +179,11 @@
+     vmd_tape::Load vmdBoneTape(fileHandle);
+ #endif
+     // header + model name (the name read overwrites the header buffer)
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++    const bool snapshotHeaderRead=_read(fileHandle, text, 30)==30;
++#else
+     _read(fileHandle, text, 30);
++#endif
+     int ver = 0;
+     unsigned int flavor = 0;
+     int nameLen;
+@@ -190,7 +201,11 @@
+         _close(fileHandle);
+         return 0;
+     }
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++    const bool snapshotNameRead=_read(fileHandle, text, nameLen)==nameLen;
++#else
+     _read(fileHandle, text, nameLen);
++#endif
+ 
+     if (s.CameraMode() != 0) {
+         // ==== camera / light / self-shadow motion =========================
+@@ -327,7 +342,12 @@
+     }
+ 
+     // ==== model motion =====================================================
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++    const bool snapshotNameMatches=std::strcmp(text,model->name)==0;
++    if(!snapshotNameMatches) {
++#else
+     if (std::strcmp(text, model->name) != 0) {
++#endif
+         if (std::memcmp(text, kCameraLightName, 13) == 0) {
+             MessageBoxA(hwnd, english ? "This motion data if camera/light data !!" : kJpIsCamLight,
+                         english ? "load motion data" : kJpTitleMotionLoad, 0);
+@@ -348,10 +368,24 @@
+             return 0;
+         }
+     }
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++    const bool snapshotCountRead=_read(fileHandle, &count, 4)==4;
++#else
+     _read(fileHandle, &count, 4);
++#endif
+     const unsigned int boneKeyCount = count;
+ #ifdef DTD_VALIDATION_VMD_BONE_TAPE
+     vmdBoneTape.count_parsed(boneKeyCount);
++#endif
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++    vmd_snapshot_observer::Tape phase(vmdBoneTape.snapshot_owns(fileHandle),fileHandle,boneKeyCount);
++    // Same fixture as the graph tape; no live general input is eligible in this observer build.
++    const bool snapshotRoute=vmdBoneTape.snapshot_owns(fileHandle)&&ver==2&&snapshotHeaderRead&&
++        snapshotNameRead&&snapshotNameMatches&&snapshotCountRead;
++    phase.start();
++    vmd_bone_snapshot::Reader boneSnapshot(fileHandle,snapshotRoute,boneKeyCount,text);
++    phase.prepared(fileHandle,boneSnapshot.engaged(),boneSnapshot.reason(),boneSnapshot.failed());
++    if(boneSnapshot.failed()) {phase.publish(vmdBoneTape.snapshot_owns(fileHandle));_close(fileHandle);return 0;}
+ #endif
+ 
+     // Even if no matching keys are ultimately registered, clearing the
+@@ -425,9 +459,17 @@
+ #ifdef DTD_VALIDATION_VMD_BONE_TAPE
+     vmdBoneTape.loop_begin();
+ #endif
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++    phase.loop();
++#endif
+     for (unsigned int k = 0; k < boneKeyCount; ++k) {
+ #ifdef DTD_VALIDATION_VMD_BONE_TAPE
+         vmdBoneTape.read_begin(k);
++#endif
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++        const bool packed=boneSnapshot.read(k,text,boneRecord,scratch,word);
++        phase.decoded(packed);
++        if(!packed) {
+ #endif
+         _read(fileHandle, text, 15);
+         if (char* nl = std::strchr(text, 10))
+@@ -458,10 +500,16 @@
+             _read(fileHandle, &scratch, 4);
+             boneRecord.interpolation[ch + 12] = static_cast<unsigned char>(scratch);
+         }
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++        }
++#endif
+ #ifdef DTD_VALIDATION_VMD_BONE_TAPE
+         vmdBoneTape.read_end(k);
+ #endif
+         if (boneOk) {
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++            phase.before(k);
++#endif
+ #ifdef DTD_VALIDATION_VMD_TAIL_HINT
+             if (!RegisterBoneKeyVmdTrial(model,boneRecord,s.state.currentFrame,tailTrial))
+                 boneOk=0;
+@@ -469,8 +517,14 @@
+             if (!RegisterBoneKey(model, boneRecord, s.state.currentFrame, 0))
+                 boneOk = 0;
+ #endif
+-        }
+-    }
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++            phase.after(k,boneOk!=0);
++#endif
++        }
++    }
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++    phase.stop(fileHandle); // Q3 before graph validation/output or sidecar write.
++#endif
+ #ifdef DTD_VALIDATION_VMD_BONE_TAPE
+     if (vmdBoneTape.stop_bones()) {
+ #ifdef DTD_VALIDATION_VMD_TAIL_HINT
+@@ -479,6 +533,9 @@
+         vmdBoneTape.finish(fileHandle,*model,boneOk!=0,0,false);
+ #endif
+     }
++#endif
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++    phase.publish(vmdBoneTape.snapshot_owns(fileHandle));
+ #endif
+     ResetMorphKeyCursor(model);
+ 
+@@ -548,6 +605,9 @@
+             s.LastRegisteredFrame() = modelMax;
+     }
+ 
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++    boneSnapshot.release_at_stock_close();
++#endif
+     _close(fileHandle);
+     PanelPaint(app);      // 0x414610
+     SelectionReeval(app); // 0x430510
+--- a/include/mikudancestudio/VmdBoneTape.hpp
++++ b/include/mikudancestudio/VmdBoneTape.hpp
+@@ -98,6 +98,15 @@
+     ~Load() { if (pin_ != INVALID_HANDLE_VALUE) CloseHandle(pin_); }
+     Load(const Load&)=delete;
+     Load& operator=(const Load&)=delete;
++#ifdef DTD_VALIDATION_VMD_SNAPSHOT_OBSERVER
++    bool snapshot_owns(int fd) const noexcept {
++        if(!armed_) return false;
++        const auto raw=_get_osfhandle(fd);
++        BY_HANDLE_FILE_INFORMATION a{},b{};
++        return raw!=-1&&raw!=-2&&file_info(reinterpret_cast<HANDLE>(raw),a)&&file_info(pin_,b)&&
++            same_file(owned_,a)&&same_file(owned_,b);
++    }
++#endif
+     void count_parsed(unsigned count) noexcept {
+         if (armed_ && (count!=12000 || !read_time(qpc_[1]) || qpc_[1]<qpc_[0])) armed_=false;
+     }
+--- /dev/null
++++ b/include/mikudancestudio/VmdBoneSnapshotTrial.hpp
+@@ -0,0 +1,192 @@
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++namespace mikudancestudio::vmd_bone_snapshot {
++constexpr std::size_t first=54, stride=111, fileCap=16u*1024*1024;
++constexpr unsigned maximum=100000;
++inline std::uint32_t le32(const unsigned char* p) noexcept {
++    return std::uint32_t(p[0])|(std::uint32_t(p[1])<<8)|(std::uint32_t(p[2])<<16)|(std::uint32_t(p[3])<<24);
++}
++inline bool qualify(const unsigned char* data,std::size_t size,unsigned records,
++                    const char* modelPrefix,std::size_t& end) noexcept {
++    static constexpr char magic[]="Vocaloid Motion Data 0002";
++    if (!data || size<first || size>fileCap || records==0 || records>maximum ||
++        std::memcmp(data,magic,sizeof magic)!=0 ||
++        !std::memchr(data+30,0,20) || std::memcmp(data+30,modelPrefix,20)!=0 ||
++        le32(data+50)!=records || records>(size-first)/stride) return false;
++    std::size_t at=first+std::size_t(records)*stride;
++    for(std::size_t i=first;i<at;i+=stride)
++        if(!std::memchr(data+i,0,15) && !std::memchr(data+i,10,15))
++            return false; // whole import stock; preserve inherited text[15+] exactly.
++    auto count=[&](std::uint32_t& value) {
++        if(size-at<4) return false;
++        value=le32(data+at); at+=4; return true;
++    };
++    auto skip=[&](std::uint32_t n,std::size_t width) {
++        if(n>(size-at)/width) return false;
++        at+=std::size_t(n)*width; return true;
++    };
++    std::uint32_t n=0;
++    if(!count(n)||!skip(n,23)) return false;
++    for(int j=0;j<3;++j) if(!count(n)||n!=0) return false;
++    if(!count(n)||n>(size-at)/9) return false;
++    for(std::uint32_t j=0;j<n;++j) {
++        if(!skip(1,5)) return false;
++        std::uint32_t ik=0;
++        if(!count(ik)||ik>10000||!skip(ik,21)) return false;
++    }
++    // The remaining bytes are opaque to the qualifier and stay on the old stream.
++    end=first+std::size_t(records)*stride;
++    return true;
++}
++template<class Record,class CopyName>
++inline void decode(const unsigned char* p,char (&text)[256],Record& out,
++                   unsigned& scratch,unsigned short& word,CopyName&& copyName) noexcept {
++    static_assert(sizeof(out.frame)==4 && sizeof(out.position)==12 &&
++        sizeof(out.rotation)==16 && sizeof(out.interpolation)==16 &&
++        sizeof(scratch)==4 && sizeof(word)==2);
++    std::memcpy(text,p,15);
++    if(char* nl=std::strchr(text,10)) *nl=0;
++    copyName(out.name,text);
++    std::memcpy(&out.frame,p+15,4);
++    std::memcpy(out.position,p+19,12);
++    std::memcpy(out.rotation,p+31,16);
++    for(unsigned ch=0;ch<4;++ch)
++        for(unsigned row=0;row<4;++row)
++            out.interpolation[ch+4*row]=p[47+16*ch+4*row];
++    std::memcpy(&word,p+49,2);out.physicsDisabled=static_cast<unsigned char>(word==3939);
++    std::memcpy(&scratch,p+107,4);
++}
++template<class Position>
++inline int commit(Position& fd,std::size_t end) noexcept {
++    if(fd.tell()!=static_cast<std::int64_t>(first))
++        return fd.seek(first)==first && fd.tell()==first ? 0 : -1;
++    if(fd.seek(end)==static_cast<std::int64_t>(end) && fd.tell()==static_cast<std::int64_t>(end)) return 1;
++    return fd.seek(first)==first && fd.tell()==first ? 0 : -1;
++}
++}
++#ifdef _WIN32
++#include <Windows.h>
++#include <bcrypt.h>
++#include <io.h>
++#include <memory>
++#include <new>
++#include <utility>
++#include <cwchar>
++#include "mikudancestudio/clipboard_layout.hpp"
++#pragma comment(lib,"bcrypt.lib")
++namespace mikudancestudio::vmd_bone_snapshot {
++class Reader {
++    HANDLE pin_=INVALID_HANDLE_VALUE;
++    std::unique_ptr<unsigned char[]> bytes_;
++    int status_=0;
++    unsigned reason_=1;
++    static bool info(HANDLE h,BY_HANDLE_FILE_INFORMATION& f) noexcept {
++        return h && h!=INVALID_HANDLE_VALUE && GetFileType(h)==FILE_TYPE_DISK &&
++            GetFileInformationByHandle(h,&f)!=0 && (f.nFileIndexHigh||f.nFileIndexLow) &&
++            !(f.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
++    }
++    static bool same(const BY_HANDLE_FILE_INFORMATION& a,const BY_HANDLE_FILE_INFORMATION& b) noexcept {
++        return a.dwVolumeSerialNumber==b.dwVolumeSerialNumber && a.nFileIndexHigh==b.nFileIndexHigh &&
++            a.nFileIndexLow==b.nFileIndexLow && a.nFileSizeHigh==b.nFileSizeHigh &&
++            a.nFileSizeLow==b.nFileSizeLow && CompareFileTime(&a.ftLastWriteTime,&b.ftLastWriteTime)==0;
++    }
++    static bool local(HANDLE h) noexcept {
++        wchar_t path[1024]{};
++        auto n=GetFinalPathNameByHandleW(h,path,1024,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
++        if(n<8||n>=1024||path[0]!=L'\\'||path[1]!=L'\\'||path[2]!=L'?'||
++           path[3]!=L'\\'||path[5]!=L':'||path[6]!=L'\\') return false;
++        wchar_t root[]{path[4],L':',L'\\',0};
++        return GetDriveTypeW(root)==DRIVE_FIXED;
++    }
++    static bool expected(unsigned char (&want)[32]) noexcept {
++        wchar_t on[2]{},hex[65]{};
++        if(GetEnvironmentVariableW(L"DTD_VMD_BONE_SNAPSHOT",on,2)!=1 || on[0]!=L'1' ||
++           GetEnvironmentVariableW(L"DTD_VMD_BONE_SNAPSHOT_FIXTURE_SHA256",hex,65)!=64) return false;
++        if(std::wcscmp(hex,L"5996fcc9a75b978863f69a1f8dc8d3e115ed9e35e7470e59a0d6e3f7b3962f5c")!=0)return false;
++        auto nibble=[](wchar_t x) { return x>=L'0'&&x<=L'9'?int(x-L'0'):
++                                           (x>=L'a'&&x<=L'f'?10+int(x-L'a'):-1); };
++        for(unsigned j=0;j<32;++j) {
++            int a=nibble(hex[2*j]),b=nibble(hex[2*j+1]);
++            if(a<0||b<0) return false;
++            want[j]=static_cast<unsigned char>((a<<4)|b);
++        }
++        return true;
++    }
++    static bool auth(unsigned char* bytes,ULONG size,const unsigned char* expected) noexcept {
++        BCRYPT_ALG_HANDLE sha{}; unsigned char got[32]{};
++        if(BCryptOpenAlgorithmProvider(&sha,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0) return false;
++        const auto ok=BCryptHash(sha,nullptr,0,bytes,size,got,sizeof got);
++        BCryptCloseAlgorithmProvider(sha,0);
++        return ok>=0 && std::memcmp(got,expected,sizeof got)==0;
++    }
++    void prepare(int fd,bool v2,unsigned count,const char (&text)[256]) noexcept {
++        unsigned char hash[32]{};
++        if(!v2||!count||count>maximum)return;
++        reason_=7;if(!expected(hash))return;
++        reason_=2;if(_telli64(fd)!=first)return;
++        reason_=3;
++        const auto raw=_get_osfhandle(fd);
++        if(raw==-1||raw==-2) return;
++        const auto original=reinterpret_cast<HANDLE>(raw);
++        BY_HANDLE_FILE_INFORMATION before{},held{},after{},heldAfter{};
++        if(!info(original,before)||!local(original)||before.nFileSizeHigh||
++           before.nFileSizeLow<first||before.nFileSizeLow>fileCap) return;
++        // Same open object, independent cursor; reject existing write/delete-open conflicts.
++        reason_=4;
++        pin_=ReOpenFile(original,GENERIC_READ,FILE_SHARE_READ,FILE_FLAG_SEQUENTIAL_SCAN);
++        if(!info(pin_,held)||!same(before,held)) return;
++        reason_=5;
++        auto buf=std::unique_ptr<unsigned char[]>(new(std::nothrow) unsigned char[before.nFileSizeLow]);
++        if(!buf) return;
++        reason_=6;
++        LARGE_INTEGER zero{};
++        if(!SetFilePointerEx(pin_,zero,nullptr,FILE_BEGIN)) return;
++        DWORD got=0;
++        if(!ReadFile(pin_,buf.get(),before.nFileSizeLow,&got,nullptr)||got!=before.nFileSizeLow) return;
++        std::size_t end=0;
++        reason_=7;if(!auth(buf.get(),got,hash))return;
++        reason_=8;if(!qualify(buf.get(),got,count,text,end))return;
++        reason_=9;if(!info(original,after)||!info(pin_,heldAfter)||!same(before,after)||!same(before,heldAfter))return;
++        struct FilePosition {
++            int fd;
++            std::int64_t tell() const noexcept { return _telli64(fd); }
++            std::int64_t seek(std::size_t at) const noexcept { return _lseeki64(fd,at,SEEK_SET); }
++        } position{fd};
++        status_=commit(position,end);
++        reason_=status_==1?0u:(status_<0?11u:10u);
++        if(status_==1) bytes_=std::move(buf);
++    }
++    void closePin() noexcept {
++        if(pin_!=INVALID_HANDLE_VALUE) CloseHandle(pin_);
++        pin_=INVALID_HANDLE_VALUE;
++    }
++public:
++    Reader(int fd,bool v2,unsigned count,const char (&text)[256]) noexcept {
++        prepare(fd,v2,count,text);
++        if(status_!=1) {
++            if(pin_!=INVALID_HANDLE_VALUE && _telli64(fd)!=first) {
++                status_=_lseeki64(fd,first,SEEK_SET)==first && _telli64(fd)==first ? 0 : -1;
++                reason_=status_<0 ? 11u : 10u;
++            }
++            closePin();
++        }
++    }
++    ~Reader() { closePin(); }
++    void release_at_stock_close() noexcept { closePin(); }
++    Reader(const Reader&)=delete;
++    Reader& operator=(const Reader&)=delete;
++    bool engaged() const noexcept { return status_==1; }
++    unsigned reason() const noexcept { return reason_; }
++    bool failed() const noexcept { return status_<0; }
++    bool read(unsigned k,char (&text)[256],mdl::BoneClipboardRecord& rec,
++              unsigned& scratch,unsigned short& word) noexcept {
++        if(!bytes_) return false;
++        decode(bytes_.get()+first+std::size_t(k)*stride,text,rec,scratch,word,
++               [](auto& dest,const char* src){strcpy_s(dest,src);});
++        return true;
++    }
++};
++}
++#endif
+--- /dev/null
++++ b/include/mikudancestudio/VmdBoneSnapshotObserver.hpp
+@@ -0,0 +1,122 @@
++#pragma once
++#include <cstdint>
++namespace mikudancestudio::vmd_snapshot_observer {
++struct ClockEvidence {
++    std::int64_t q[4]{},regStart{},regSum{},regMax{};
++    unsigned next{},samples{};
++    bool bad=false,active=false;
++    template<class C> void stamp(unsigned slot,C& clock) noexcept {
++        std::int64_t t=0;
++        if(bad || slot>=4 || slot!=next || !clock(t) || t<=0 || (slot&&t<q[slot-1]) ||
++           (slot==3&&(active||t<=q[2]))) { bad=true; return; }
++        q[slot]=t; ++next;
++    }
++    template<class C> void before(unsigned k,C& clock) noexcept {
++        if(k%64u||bad)return;
++        if(next!=3||active||k/64u!=samples||!clock(regStart)||regStart<q[2]) {bad=true;return;}
++        active=true;
++    }
++    template<class C> void after(unsigned k,C& clock) noexcept {
++        if(k%64u||bad)return;
++        std::int64_t t=0;
++        if(!active||k/64u!=samples||!clock(t)||t<regStart||t-regStart>1000000000000LL) {bad=true;return;}
++        const auto d=t-regStart;
++        regSum+=d;if(d>regMax)regMax=d;
++        active=false;++samples;
++    }
++    bool complete(std::int64_t hz) const noexcept {
++        return !bad&&next==4&&!active&&samples==188&&hz>=1000&&hz<=10000000000LL&&
++            q[3]-q[0]<=hz*120&&regMax<=regSum&&regSum<=q[3]-q[2];
++    }
++};
++}
++#ifdef _WIN32
++#include <Windows.h>
++#include <io.h>
++#include <cstring>
++namespace mikudancestudio::vmd_snapshot_observer {
++#pragma pack(push,1)
++struct Wire {
++    char magic[8],nonce[32];
++    std::uint32_t pid,tid,requested,engaged,reason,ordinal,packed,registrarSamples,registrarCalls,knownFixture;
++    std::int64_t hz,q[4],copyBegin,copyEnd,regSum,regMax,preOffset,postPrepareOffset,endOffset;
++};
++#pragma pack(pop)
++static_assert(sizeof(Wire)==176);
++class Tape {
++    struct Clock {
++        bool operator()(std::int64_t& value) noexcept {
++            LARGE_INTEGER q{}; if(!QueryPerformanceCounter(&q)) return false;
++            value=q.QuadPart;return true;
++        }
++    } clock_;
++    ClockEvidence tm_;
++    Wire w_{{'D','T','D','V','S','N','0','1'},{},0,0,0,0,0,0xffffffffu,0,0,0,1,
++        0,{},0,0,0,0,-1,-1,-1};
++    wchar_t out_[1024]{};
++    bool active_=false,sealed_=false;
++    static bool emit(HANDLE h,const void* p,DWORD size) noexcept {
++        DWORD got=0;return WriteFile(h,p,size,&got,nullptr)&&got==size;
++    }
++    void note(unsigned code) noexcept {if(!w_.reason)w_.reason=code;}
++public:
++    Tape(bool known,int fd,unsigned records) noexcept {
++        if(!known||records!=12000u)return;
++        wchar_t nonce[33]{},request[2]{};
++        if(GetEnvironmentVariableW(L"DTD_VMD_TAPE_NONCE",nonce,33)!=32)return;
++        const auto n=GetEnvironmentVariableW(L"DTD_VMD_SNAPSHOT_OBSERVER_OUTPUT",out_,1024);
++        if(n<4||n>=1024||out_[0]==L'\\'||out_[1]!=L':'||out_[2]!=L'\\'||
++           GetFileAttributesW(out_)!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND) return;
++        bool nonzero=false;
++        for(unsigned i=0;i<32;++i){
++            if(!((nonce[i]>=L'0'&&nonce[i]<=L'9')||(nonce[i]>=L'a'&&nonce[i]<=L'f')))return;
++            w_.nonce[i]=static_cast<char>(nonce[i]);nonzero|=nonce[i]!=L'0';
++        }
++        if(!nonzero)return;
++        const auto mode=GetEnvironmentVariableW(L"DTD_VMD_BONE_SNAPSHOT",request,2);
++        if(mode!=1||(request[0]!=L'0'&&request[0]!=L'1'))return;
++        w_.requested=request[0]==L'1';
++        w_.pid=GetCurrentProcessId();w_.tid=GetCurrentThreadId();
++        LARGE_INTEGER hz{};if(!QueryPerformanceFrequency(&hz)||hz.QuadPart<=0)return;
++        w_.hz=hz.QuadPart;w_.preOffset=_telli64(fd);
++        active_=true;
++    }
++    void start() noexcept {if(active_)tm_.stamp(0,clock_);}
++    void prepared(int fd,bool engaged,unsigned reason,bool fatal) noexcept {
++        if(!active_)return;
++        tm_.stamp(1,clock_);w_.postPrepareOffset=_telli64(fd);
++        w_.engaged=engaged;
++        if(w_.requested&&!engaged)note(reason?reason:1u);
++        if(fatal)note(11);
++        if(w_.preOffset!=54||w_.postPrepareOffset!=(engaged?1332054:54))note(2);
++        if(!w_.requested&&engaged)note(1);
++    }
++    void loop() noexcept {if(active_)tm_.stamp(2,clock_);}
++    void decoded(bool packed) noexcept {if(active_&&packed)++w_.packed;}
++    void before(unsigned k) noexcept {if(active_)tm_.before(k,clock_);}
++    void after(unsigned k,bool success) noexcept {
++        if(!active_)return;
++        tm_.after(k,clock_);
++        if(success)++w_.registrarCalls;
++    }
++    void stop(int fd) noexcept {
++        if(!active_)return;
++        tm_.stamp(3,clock_);w_.endOffset=_telli64(fd);
++        if(!tm_.complete(w_.hz)||w_.endOffset!=1332054||w_.registrarCalls!=12000||
++           w_.packed!=(w_.engaged?12000u:0u))note(12);
++    }
++    void publish(bool stillOwned) noexcept {
++        if(!active_||sealed_||!stillOwned)return;
++        sealed_=true;
++        std::memcpy(w_.q,tm_.q,sizeof w_.q);
++        w_.registrarSamples=tm_.samples;
++        w_.regSum=tm_.regSum;w_.regMax=tm_.regMax;
++        const auto out=CreateFileW(out_,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++        if(out==INVALID_HANDLE_VALUE)return;
++        static constexpr char seal[8]={'D','T','D','V','S','E','N','D'};
++        if(emit(out,&w_,sizeof w_)&&FlushFileBuffers(out)) (void)emit(out,seal,sizeof seal);
++        CloseHandle(out);
++    }
++};
++}
++#endif
