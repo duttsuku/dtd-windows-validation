@@ -7,6 +7,7 @@ param(
  [switch]$EmptyTrace,
  [string]$PoseDirectory,
  [switch]$ResidualScout,
+ [switch]$OwnedUvEdit,
  [switch]$PoseCycles,
  [switch]$OneWorkerControl,
  [switch]$PmxLocalComparison,
@@ -27,6 +28,9 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Win
 $root=(Resolve-Path -LiteralPath $Workspace).Path
 $exe=Join-Path $root 'source/out/ci/build/Release/MikuDanceStudio.exe'
 
+if ($OwnedUvEdit -and (!$ResidualScout -or !$PoseDirectory -or !$PmxCpuOnly -or !$CpuGrid -or !$CpuMotion -or
+    $env:DTD_PMX_UV_TAPE -cne '1' -or $EmptyTrace -or $VisualOnly -or $DirectStartup -or $OneWorkerControl -or $VerifyPmxMarker -or
+    $PmxLocalMode -cne 'default')) { throw 'UV semantic test requires its isolated verified fixture.' }
 if ($ResidualScout -and (!$PoseDirectory -or $PoseCycles -or $OneWorkerControl -or $VerifyPmxMarker)) { throw 'Residual capture needs fresh isolated sampling and unchanged worker mode.' }
 $poseWindow=$null
 $posePath=$null
@@ -161,6 +165,7 @@ if ($CpuGrid) {
   $expectedOut=Join-Path $poseDir.FullName 'uv-load.bin'
   $owned=Get-Item -LiteralPath $model
   $motion=Get-Item -LiteralPath $CpuMotion
+  if ($OwnedUvEdit -and $owned.Name -cne 'uv-tiny.pmx') { throw 'Expected only the owned tiny edit fixture.' }
   $digests=@{
     'uv-dense.pmx'='7772fd1f9697e6f007d52c26e5b17d5182bf24f3840e113b3e77ce7c39cd972d'
     'uv-tiny.pmx'='0773fa52679a4ad33e5fd3d30c38ab82c252f0cccf1c3c3994744761c0df2c5c'
@@ -488,7 +493,7 @@ $pmxMarkerDir=$null
 $pmxMarkerPath=$null
 function Start-DtdMatchedChild {
  param([switch]$Direct,[switch]$CpuCase,[switch]$One,[string]$Marker,[string]$Mode='default',[switch]$PoseChild)
- $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER','DTD_OWNED_PIPELINE_TAPE','DTD_VALIDATION_PUMP_TRACE_FILE','DTD_VALIDATION_PUMP_DETAIL','DTD_OWNED_ADAPTER_TAPE')
+ $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER','DTD_OWNED_PIPELINE_TAPE','DTD_VALIDATION_PUMP_TRACE_FILE','DTD_VALIDATION_PUMP_DETAIL','DTD_OWNED_ADAPTER_TAPE','DTD_OWNED_UV_EDIT_DIR')
  $saved=@{}
  foreach ($n in $names) { $saved[$n]=[Environment]::GetEnvironmentVariable($n,'Process') }
  try {
@@ -501,6 +506,7 @@ function Start-DtdMatchedChild {
     $env:DTD_OWNED_PIPELINE_TAPE=$posePath
     $env:DTD_VALIDATION_PUMP_TRACE_FILE=Join-Path (Split-Path -Parent $posePath) 'pump.csv'
    $env:DTD_VALIDATION_PUMP_DETAIL='1'
+   if ($OwnedUvEdit) { $env:DTD_OWNED_UV_EDIT_DIR=$poseDir.FullName }
    if ($env:DTD_DIRECT_THREAD_PROBE -ceq '1') { $env:DTD_OWNED_ADAPTER_TAPE=Join-Path (Split-Path -Parent $posePath) 'adapter.csv' }
    } else { $env:DTD_VALIDATION_POSE_TRACE_FILE=$posePath }
    if ($PoseCycles) { $env:DTD_VALIDATION_POSE_CYCLES='1' }
@@ -1034,6 +1040,12 @@ try {
   return
  }
  $hits=0
+ $uvPixel=$null
+ $uvConfigured=$false
+ if ($OwnedUvEdit) {
+  if (!('DtdUvEditUi' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'DtdUvEditUi.cs') }
+  . (Join-Path $PSScriptRoot 'Invoke-OwnedUvEdit.ps1')
+ }
  $viewportAttempts=0
  $viewportNote="not observed"
  for ($attempt=0; $attempt -lt 6 -and $hits -lt 120; ++$attempt) {
@@ -1054,6 +1066,10 @@ try {
    continue
   }
   $null=[DtdPublicWindow]::SetForegroundWindow($hwnd)
+  if ($OwnedUvEdit) {
+   if ([DtdUvEditUi]::GetForegroundWindow() -ne $hwnd) { continue }
+   if (!$uvConfigured) { [DtdUvEditUi]::Configure($hwnd,[uint32]$app.Id,0); $uvConfigured=$true }
+  }
   $dim=[DtdPublicWindow+R]::new()
   $pt=[DtdPublicWindow+P]::new()
   if (![DtdPublicWindow]::GetClientRect($hwnd,[ref]$dim)) {
@@ -1075,16 +1091,30 @@ try {
   $size=[Drawing.Size]::new([int]($w*.42),[int]($h*.46))
   $image=[Drawing.Bitmap]::new($size.Width,$size.Height)
   $canvas=[Drawing.Graphics]::FromImage($image)
+  $uvDigest=if ($OwnedUvEdit) { [IO.MemoryStream]::new() } else { $null }
   try {
    $canvas.CopyFromScreen($x,$y,0,0,$size)
    $hits=0
    for ($i=0; $i -lt $size.Width; $i+=3) {
     for ($j=0; $j -lt $size.Height; $j+=3) {
      $p=$image.GetPixel($i,$j)
-     if ($p.G -gt 105 -and ($p.G-$p.R) -gt 80 -and ($p.G-$p.B) -gt 48) { $hits++ }
+     $green=($p.G -gt 105 -and ($p.G-$p.R) -gt 80 -and ($p.G-$p.B) -gt 48)
+     if ($green) { $hits++ }
+     if ($uvDigest) {
+        $uvDigest.WriteByte([byte][int]$green)
+        if ($green) { $uvDigest.WriteByte($p.R);$uvDigest.WriteByte($p.G);$uvDigest.WriteByte($p.B) }
+     }
     }
    }
-  } finally { $canvas.Dispose(); $image.Dispose() }
+   if ($uvDigest -and $hits -ge 120) {
+     $null=[DtdUvEditUi]::Verify($hwnd,[uint32]$app.Id)
+     $uvPixel=@{width=$size.Width;height=$size.Height;hits=$hits;
+       mask_rgb_sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($uvDigest.ToArray())).ToLowerInvariant()}
+   }
+  } finally {
+    if ($uvDigest) { $uvDigest.Dispose() }
+    $canvas.Dispose(); $image.Dispose()
+  }
  }
  if ($viewportAttempts -eq 0) {
   $windowState=[DtdPublicWindow]::DescribeEditorWindows([uint32]$app.Id)
@@ -1092,6 +1122,13 @@ try {
  }
  if ($hits -lt 120) { throw 'Owned colored PMX was not verified on screen.' }
  Write-Host "PASS: visible DTD and owned model pixels (sampled pixels=$hits)"
+ if ($OwnedUvEdit) {
+   if (!$uvPixel) { throw 'Expected owned initial green PMX witness.' }
+   $poseWindow=Invoke-DtdOwnedUvEdit -Editor $app -EditorHwnd $hwnd -CaptureDirectory $poseDir.FullName -Frame 0
+   $poseWindow['window_tid']=$poseWindow.ui_tid
+   $poseWindow['initial_pixels']=$uvPixel
+   return # Existing finally seals verified graceful exit and writes window.json.
+ }
  if ($PoseDirectory -and !$CpuGrid) {
   $poseWindow=Measure-EmptyDtd $app $hwnd
   return

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedUvProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedUvProbe,[switch]$OwnedUvEditProbe)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -45,6 +45,7 @@ if ($ResidualProbe) {
         git -C $Source apply $diag
     }
 }
+if ($OwnedUvEditProbe -and !$OwnedUvProbe) { throw 'UV edit probe requires the known owned loader observer.' }
 if ($OwnedUvProbe) {
     if (!$ResidualProbe) { throw 'Owned UV probe requires separate hosted observation configuration.' }
     foreach ($name in 'uv-first-additional-morph.patch','uv-tape.patch') {
@@ -54,6 +55,10 @@ if ($OwnedUvProbe) {
     }
     Copy-Item -LiteralPath (Join-Path $Root 'diagnostics/PmxUvTape.hpp') -Destination (Join-Path $Source 'include/mikudancestudio/PmxUvTape.hpp')
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_PMX_UV_FIRST_MORPH=1 DTD_VALIDATION_PMX_UV_TAPE=1)"
+}
+if ($OwnedUvEditProbe) {
+    python (Join-Path $Root 'diagnostics/install_owned_uv_edit.py') $Source
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_UV_EDIT_PROBE=1)"
 }
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
