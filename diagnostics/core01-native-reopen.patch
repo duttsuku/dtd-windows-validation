@@ -1,0 +1,355 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -373,6 +373,14 @@
+     ${CMAKE_CURRENT_SOURCE_DIR}/include          # d3dx_api.hpp (typed forwarding to PE imports)
+ )
+ target_compile_definitions(MMEffect PUBLIC MIKUDANCESTUDIO_MME_EMBEDDED=1)
++option(DTD_OWNED_CORE01_REOPEN "Build the held synthetic CORE01 native reopen observer" OFF)
++if(DTD_OWNED_CORE01_REOPEN)
++    if(NOT DTD_PUBLIC_VALIDATION OR BUILD_TESTING OR MIKUDANCESTUDIO_DIAG)
++        message(FATAL_ERROR "CORE01 diagnostics require isolated public validation, not product/test builds")
++    endif()
++    target_compile_definitions(MMEffect PRIVATE DTD_OWNED_CORE01_REOPEN=1)
++    target_compile_definitions(mikudancestudio_core PRIVATE DTD_OWNED_CORE01_REOPEN=1)
++endif()
+ target_link_libraries(MMEffect PUBLIC D3DXRuntime)
+ target_link_libraries(MMEffect PRIVATE
+     user32       # Windows, menus and messages
+--- /dev/null
++++ b/include/mikudancestudio/owned_core01_reopen.hpp
+@@ -0,0 +1,130 @@
++#pragma once
++#ifdef DTD_OWNED_CORE01_REOPEN
++#include <Windows.h>
++#include <cstdio>
++#include <cwchar>
++
++namespace mikudancestudio::core01_reopen {
++struct Row {
++    unsigned begin{}, model{}, enabled{}, assignment{}, live{}, otherLive{}, subset{}, defaultFx{};
++    unsigned mainCallbacks{}, authoredWalks{}, authoredOk{}, authoredFail{}, defaultOk{}, defaultFail{};
++};
++struct State {
++    bool setup{}, enabled{}, failed{}, pending{}, active{}, sealed{};
++    unsigned notified{}, consumed{}, lane{}, outcome{}, attempted{};
++    wchar_t model[MAX_PATH]{}, projects[2][MAX_PATH]{}, sides[2][MAX_PATH]{}, output[MAX_PATH]{}, nonce[33]{};
++    char fx[MAX_PATH]{};
++    FILETIME birth{};
++    HWND editor{};
++    DWORD tid{};
++    const void* record{};
++    Row row{};
++};
++inline thread_local State s;
++template<class C> bool Same(const C* a,const C* b) {
++    if (!a||!b) return false;
++    while (*a&&*b) {
++        if ((*a=='/'?'\\':*a)!=(*b=='/'?'\\':*b)) return false;
++        ++a;++b;
++    }
++    return *a==*b;
++}
++inline bool Hex(wchar_t c){return (c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f');}
++inline void Setup(){
++    s.setup=true;
++    wchar_t root[205]{},fx[MAX_PATH]{};
++    const DWORD n=GetEnvironmentVariableW(L"DTD_CORE01_REOPEN_ROOT",root,205);
++    if(n<55||n>=205||root[1]!=L':'||root[2]!=L'\\'||
++       GetEnvironmentVariableW(L"DTD_CORE01_REOPEN_NONCE",s.nonce,33)!=32)return;
++    constexpr wchar_t tag[]=L"\\core01-native-pair-";
++    constexpr size_t taglen=(sizeof(tag)/sizeof(tag[0]))-1;
++    if(n<32+taglen||std::wcsncmp(root+n-32-taglen,tag,taglen)!=0)return;
++    for(unsigned i=0;i<n;++i)if(root[i]<32||root[i]>126)return;
++    for(unsigned i=0;i!=32;++i)if(!Hex(s.nonce[i])||!Hex(root[n-32+i]))return;
++    if(swprintf_s(s.model,MAX_PATH,L"%ls\\model\\UvColorProbe.pmx",root)<=0 ||
++       swprintf_s(fx,MAX_PATH,L"%ls\\effect\\UvColorProbe.fx",root)<=0 ||
++       swprintf_s(s.projects[0],MAX_PATH,L"%ls\\project\\positive.pmm",root)<=0 ||
++       swprintf_s(s.projects[1],MAX_PATH,L"%ls\\control\\positive.pmm",root)<=0 ||
++       swprintf_s(s.sides[0],MAX_PATH,L"%ls\\project\\positive.emm",root)<=0 ||
++       swprintf_s(s.sides[1],MAX_PATH,L"%ls\\control\\positive.emm",root)<=0 ||
++       swprintf_s(s.output,MAX_PATH,L"%ls\\renders\\native-%ls.json",root,s.nonce)<=0)return;
++    for(unsigned i=0;fx[i];++i)s.fx[i]=static_cast<char>(fx[i]);
++    FILETIME unused[3]{};
++    if(!GetProcessTimes(GetCurrentProcess(),&s.birth,&unused[0],&unused[1],&unused[2]))return;
++    s.tid=GetCurrentThreadId();
++    s.enabled=true;
++}
++inline unsigned Lane(const wchar_t* path){
++    if(Same(path,s.projects[0]))return 1;
++    if(Same(path,s.projects[1]))return 2;
++    return 0;
++}
++inline void Notify(const wchar_t* path){
++    if(!s.setup)Setup();
++    if(!s.enabled||s.failed)return;
++    unsigned lane=Lane(path);
++    if(!lane||s.notified||s.sealed){s.failed=true;return;}
++    s.notified=1;s.lane=lane;
++}
++inline void Auto(const wchar_t* path,const wchar_t* side,unsigned status){
++    if(!path||!s.enabled||s.failed)return;
++    if(s.notified!=1||Lane(path)!=s.lane||s.consumed||s.sealed||
++       !Same(side,s.sides[s.lane-1])||(status!=1&&status!=2)){s.failed=true;return;}
++    s.consumed=1;s.outcome=status;s.pending=true;
++}
++inline void Start(HWND editor,int frame,bool playing){
++    s.active=false;
++    if(!s.enabled||s.failed||s.sealed||!s.pending)return;
++    DWORD pid{};
++    DWORD tid=GetWindowThreadProcessId(editor,&pid);
++    if(frame||playing||tid!=s.tid||tid!=GetCurrentThreadId()||pid!=GetCurrentProcessId()||
++       !editor||(s.editor&&s.editor!=editor)){s.failed=true;return;}
++    if(++s.attempted>8){s.failed=true;return;}
++    s.editor=editor;s.row={};s.active=true;
++}
++inline Row* Current(){return s.active&&!s.failed&&!s.sealed?&s.row:nullptr;}
++inline void Started(){if(auto* r=Current())r->begin=1;}
++inline void Bump(unsigned& n){if(n>=128)s.failed=true;else ++n;}
++inline bool Model(const wchar_t* path){return Current()&&Same(path,s.model);}
++inline bool Effect(const char* path){return Current()&&Same(path,s.fx);}
++struct DrawScope {
++    bool set{};
++    DrawScope(const void* p,bool exact){
++        if(exact)if(auto* r=Current()){
++            if(s.record){s.failed=true;return;}
++            s.record=p;set=true;Bump(r->authoredWalks);
++        }
++    }
++    ~DrawScope(){if(set)s.record=nullptr;}
++    DrawScope(const DrawScope&)=delete;
++};
++inline void Dip(const void* p,bool ok,unsigned count){
++    if(auto* r=Current())if(p&&p==s.record&&count)Bump(ok?r->authoredOk:r->authoredFail);
++}
++inline void DefaultDip(bool ok){if(auto* r=Current())Bump(ok?r->defaultOk:r->defaultFail);}
++inline void Finish(HWND editor,int frame,bool playing,bool endOk){
++    auto* r=Current();
++    if(!r)return;
++    s.active=false;
++    DWORD pid{};
++    DWORD tid=GetWindowThreadProcessId(editor,&pid);
++    if(editor!=s.editor||tid!=s.tid||tid!=GetCurrentThreadId()||pid!=GetCurrentProcessId()||
++       frame||playing||s.record){s.failed=true;return;}
++    if(!r->begin||!endOk||!r->model||!r->mainCallbacks)return;
++    // Receipt is observation only: neither project lane nor sidecar status substitutes for live/draw proof.
++    FILE* out{};
++    if(_wfopen_s(&out,s.output,L"wbx")!=0||!out){s.failed=true;return;}
++    const unsigned long long birth=(static_cast<unsigned long long>(s.birth.dwHighDateTime)<<32)|s.birth.dwLowDateTime;
++    const int n=std::fprintf(out,
++        "{\"schema\":1,\"nonce\":\"%ls\",\"lane\":%u,\"outcome\":%u,\"pid\":%lu,\"tid\":%lu,\"birth\":%llu,"
++        "\"notified\":%u,\"consumed\":%u,\"enabled\":%u,\"model\":%u,\"assignment\":%u,\"live\":%u,\"other_live\":%u,"
++        "\"subset\":%u,\"default_fx\":%u,\"main_callbacks\":%u,\"authored_walks\":%u,\"authored_ok\":%u,\"authored_fail\":%u,"
++        "\"default_ok\":%u,\"default_fail\":%u,\"frame\":0,\"stopped\":1,\"closed_scene\":1}\n",
++        s.nonce,s.lane,s.outcome,GetCurrentProcessId(),s.tid,birth,s.notified,s.consumed,r->enabled,r->model,
++        r->assignment,r->live,r->otherLive,r->subset,r->defaultFx,r->mainCallbacks,r->authoredWalks,r->authoredOk,
++        r->authoredFail,r->defaultOk,r->defaultFail);
++    if(std::fclose(out)!=0||n<=0){DeleteFileW(s.output);s.failed=true;return;}
++    s.sealed=true;
++}
++} // namespace mikudancestudio::core01_reopen
++#endif
+--- a/src/render/frame_scene.cpp
++++ b/src/render/frame_scene.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include "mikudancestudio/screen_vertex.hpp"
+ #include "mikudancestudio/mme_bridge.hpp"
++#include "mikudancestudio/owned_core01_reopen.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/model.hpp"
+@@ -306,6 +307,9 @@
+ } // namespace
+ 
+ void RenderFrameScene(MMDApp* app) {
++#ifdef DTD_OWNED_CORE01_REOPEN
++    core01_reopen::Start(static_cast<HWND>(app->Hwnd()),app->CurrentFrame(),app->PlaybackActive()!=0);
++#endif
+     D3DRenderer* sub = app->Renderer();
+     if (sub == nullptr)
+         return;
+@@ -346,6 +350,9 @@
+     app->state.renderPassCount = 1;
+     if (FAILED(mme::BeginScene(app, device)))
+         return;
++#ifdef DTD_OWNED_CORE01_REOPEN
++    core01_reopen::Started();
++#endif
+ 
+     const bool effectRenderer = UseEffectModelRenderer(app);
+     if (effectRenderer)
+@@ -411,7 +418,13 @@
+     DrawTextOverlay(app, device);
+     DrawLineOverlay(app, sub, device);
+     DrawSpriteOverlay(app, device);
++#ifdef DTD_OWNED_CORE01_REOPEN
++    const HRESULT observedSceneEnd=mme::EndScene(app, device);
++    core01_reopen::Finish(static_cast<HWND>(app->Hwnd()),app->CurrentFrame(),app->PlaybackActive()!=0,
++        observedSceneEnd==D3D_OK);
++#else
+     mme::EndScene(app, device);
++#endif
+     DumpAccessoryScreenTexture(app, device);
+ }
+ 
+--- a/third_party/mmeffect/src/mme_host.cpp
++++ b/third_party/mmeffect/src/mme_host.cpp
+@@ -8,6 +8,7 @@
+ // PMM tracking and texture records) unchanged into exports the host can call directly. State capture still uses
+ // device-state inspection + Exp* host queries, matching the original.
+ #include "mme_host_api.h"
++#include "mikudancestudio/owned_core01_reopen.hpp"
+ 
+ #include <cstdio>
+ #include <cstring>
+@@ -169,6 +170,9 @@
+         return;
+     g_mmh.loadedPMMFile = path;
+     g_mmh.loadedPmmFlag = true;
++#ifdef DTD_OWNED_CORE01_REOPEN
++    mikudancestudio::core01_reopen::Notify(path);
++#endif
+ }
+ 
+ void __cdecl MmeHostNotifyPmmSaved(const wchar_t* path)
+--- a/third_party/mmeffect/src/mmeffect/callbacks.cpp
++++ b/third_party/mmeffect/src/mmeffect/callbacks.cpp
+@@ -39,6 +39,7 @@
+ #include "model_data.h"
+ #include "pass_planner.h"
+ #include "render_snapshot.h"
++#include "mikudancestudio/owned_core01_reopen.hpp"
+ #include "sas_exec.h"     // SasExecuteTechnique + the host geometry-draw record
+ 
+ namespace {
+@@ -211,6 +212,37 @@
+             // FUN_18005a740: Begin / BeginPass / the recorded DIP / EndPass /
+             // End, SetTechnique already ran in the walk).
+             bool drewThroughEffect = false;
++#ifdef DTD_OWNED_CORE01_REOPEN
++            namespace coretrace=mikudancestudio::core01_reopen;
++            auto* reopenRow=coretrace::Current();
++            const bool ownedMain=reopenRow && (drawType==1||drawType==2) && snap.subset_index==0 &&
++                !MmeInOffscreenRenderTurn() && ctx->models.size()==1 && ctx->models[0]==model &&
++                model->kind()==1 && model->materialCount()==1 &&
++                coretrace::Model(model->displayFilename().c_str()) && primitiveCount>0;
++            bool pureDefault=false;
++            if(ownedMain) {
++                const auto* active=MmeActiveModelBinding(model);
++                const bool hasMapping=!model->effectFile().empty();
++                const bool hasBinding=active&&(active->effect||active->sas||!active->effectPath.empty());
++                const bool exactLive=active&&active->effect&&active->sas&&coretrace::Effect(active->effectPath.c_str());
++                const unsigned assignment=hasMapping?(coretrace::Effect(model->effectFile().c_str())?1u:2u):0u;
++                const unsigned subset=!model->subsetEffects().empty();
++                const unsigned defaultFx=!MmeEmmDefaultEffect().empty();
++                const unsigned otherLive=hasBinding&&!exactLive;
++                if(reopenRow->model && (reopenRow->assignment!=assignment || reopenRow->live!=exactLive ||
++                   reopenRow->otherLive!=otherLive || reopenRow->subset!=subset || reopenRow->defaultFx!=defaultFx))
++                   coretrace::s.failed=true;
++                reopenRow->model=1;
++                reopenRow->enabled=ctx->effectEnabled!=0;
++                reopenRow->assignment=assignment;
++                reopenRow->live=exactLive;
++                reopenRow->otherLive=otherLive;
++                reopenRow->subset=subset;
++                reopenRow->defaultFx=defaultFx;
++                coretrace::Bump(reopenRow->mainCallbacks);
++                pureDefault=!hasMapping&&!hasBinding&&!reopenRow->subset&&!reopenRow->defaultFx;
++            }
++#endif
+             if (drawType == 1 || drawType == 2 || drawType == 3 ||
+                 drawType == 4 || drawType == 5) {
+                 // Resolve the active turn's explicit DefaultEffect row.
+@@ -289,6 +321,13 @@
+                         drawRecord.vertexCount = vertexCount;
+                         drawRecord.startIndex = startIndex;
+                         drawRecord.primitiveCount = primitiveCount;
++#ifdef DTD_OWNED_CORE01_REOPEN
++                        const auto& observedTechnique=binding->sas->techniques[techIndex].name;
++                        coretrace::DrawScope observed(&drawRecord,ownedMain && !offscreenWindow &&
++                            reopenRow->assignment==1 && reopenRow->live && !reopenRow->subset && !reopenRow->defaultFx &&
++                            coretrace::Effect(binding->effectPath.c_str()) &&
++                            (observedTechnique=="ProbeObject"||observedTechnique=="ProbeShadowedObject"));
++#endif
+                         SasSetHostDrawRecord(&drawRecord);
+                         SasExecuteTechnique(binding->sas, device, techIndex,
+                                             snap.subset_index);
+@@ -307,10 +346,18 @@
+                 // is what the original does and what keeps the viewport from
+                 // going blank while effects are enabled.
+                 if (device != nullptr) {
++#ifdef DTD_OWNED_CORE01_REOPEN
++                    const HRESULT observedDefaultHr=device->DrawIndexedPrimitive(
++                        static_cast<D3DPRIMITIVETYPE>(type),
++                        baseVertexIndex, minVertexIndex, vertexCount,
++                        startIndex, primitiveCount);
++                    if(pureDefault)coretrace::DefaultDip(observedDefaultHr==D3D_OK);
++#else
+                     device->DrawIndexedPrimitive(
+                         static_cast<D3DPRIMITIVETYPE>(type),
+                         baseVertexIndex, minVertexIndex, vertexCount,
+                         startIndex, primitiveCount);
++#endif
+                 }
+             }
+         }
+--- a/third_party/mmeffect/src/mmeffect/emm_manager.cpp
++++ b/third_party/mmeffect/src/mmeffect/emm_manager.cpp
+@@ -1,5 +1,7 @@
+ // emm_manager.cpp - see emm_manager.h for the byte-verified format contract.
+ #include "emm_manager.h"
++#include "mikudancestudio/owned_core01_reopen.hpp"
++#include <cerrno>
+ 
+ #include <algorithm>
+ #include <cctype>
+@@ -2043,9 +2045,29 @@
+ void MmeAutoLoadEmmForPmm(const wchar_t* pmmPath)
+ {
+     const std::wstring path = NativeEmmPath(pmmPath);
++#ifdef DTD_OWNED_CORE01_REOPEN
++    if (path.empty()) return;
++    const errno_t accessResult = _waccess_s(path.c_str(), 4);
++    if (accessResult != 0) {
++        if(!mikudancestudio::core01_reopen::s.enabled)return;
++        const int savedErrno = errno;
++        const DWORD savedError = GetLastError();
++        const DWORD attr = GetFileAttributesW(path.c_str());
++        const DWORD attrError = GetLastError();
++        mikudancestudio::core01_reopen::Auto(pmmPath,path.c_str(),
++            accessResult == ENOENT && attr == INVALID_FILE_ATTRIBUTES && attrError == ERROR_FILE_NOT_FOUND ? 2u : 0u);
++        SetLastError(savedError);
++        errno = savedErrno;
++        return;
++    }
++    MmeLogWrite(("AutoLoading: " + EmmPathLabel(path.c_str()) + "\n\n").c_str(), 0);
++    const bool loaded = MmeEmmLoadNative(path.c_str());
++    mikudancestudio::core01_reopen::Auto(pmmPath,path.c_str(),loaded?1u:0u);
++#else
+     if (path.empty() || _waccess_s(path.c_str(), 4) != 0) return;
+     MmeLogWrite(("AutoLoading: " + EmmPathLabel(path.c_str()) + "\n\n").c_str(), 0);
+     MmeEmmLoadNative(path.c_str());
++#endif
+ }
+ 
+ bool MmeBuildEmmPathForPmm(const char* pmmAnsi, std::string* out)
+--- a/third_party/mmeffect/src/mmeffect/pass_planner.cpp
++++ b/third_party/mmeffect/src/mmeffect/pass_planner.cpp
+@@ -19,6 +19,7 @@
+ #include "mme_log.h"
+ #include "mme_util.h"
+ #include "model_data.h"
++#include "mikudancestudio/owned_core01_reopen.hpp"
+ #include "sas_interpreter.h"   // [PHASE3 wiring] host callbacks
+ #include "sas_exec.h"          // [PHASE3 wiring] SasEffect full definition
+ 
+@@ -335,6 +336,9 @@
+         static_cast<D3DPRIMITIVETYPE>(rec->primitiveType),
+         rec->baseVertexIndex, rec->minVertexIndex, rec->vertexCount,
+         rec->startIndex, rec->primitiveCount);
++#ifdef DTD_OWNED_CORE01_REOPEN
++    mikudancestudio::core01_reopen::Dip(rec,hr==D3D_OK,rec->primitiveCount);
++#endif
+     if (FAILED(hr)) {
+         return hr;   // no EndPass/End after a failed draw, like the original
+     }
