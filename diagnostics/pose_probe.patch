@@ -1,0 +1,271 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -232,6 +232,11 @@
+ # contains none of that code.  Turn ON only while running A/B sessions:
+ #   cmake -B build-x64/diag -DMIKUDANCESTUDIO_DIAG=ON ..
+ # ---------------------------------------------------------------------------
++option(DTD_VALIDATION_POSE_PROBE "Enable private pose timing instrumentation" OFF)
++if (DTD_VALIDATION_POSE_PROBE)
++    target_compile_definitions(mikudancestudio_core PUBLIC DTD_VALIDATION_POSE_PROBE=1 PRIVATE DTD_VALIDATION_POSE_ORDER_DIAG=1)
++endif()
++
+ option(MIKUDANCESTUDIO_DIAG
+        "Compile the porting-era diagnostics probes (MIKUDANCESTUDIO_* env dumps/traces)" OFF)
+ if (MIKUDANCESTUDIO_DIAG)
+--- a/src/main/winmain.cpp
++++ b/src/main/winmain.cpp
+@@ -24,6 +24,9 @@
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mme_host_api.h"
++#ifdef DTD_VALIDATION_POSE_PROBE
++#include "../app/pose_probe.hpp"
++#endif
+ 
+ // GetCommandLineW includes argv[0], unlike the ANSI WinMain argument.
+ static const wchar_t* StartupArguments(const wchar_t* line)
+@@ -87,6 +90,9 @@
+     DWORD statsT0 = timeGetTime();
+     std::uint64_t statsLoops = 0, statsMsgs = 0, statsPumps = 0;
+     double statsSleepMs = 0.0, statsPumpMs = 0.0;
++#endif
++#ifdef DTD_VALIDATION_POSE_PROBE
++    dtd_pose_probe::Arm();
+ #endif
+     while (msg.message != WM_QUIT) { // 18
+         if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
+@@ -165,6 +171,9 @@
+         std::fclose(pumpStats);
+ #endif
+ 
++#ifdef DTD_VALIDATION_POSE_PROBE
++    dtd_pose_probe::Finish();
++#endif
+     if (g_Block != nullptr) {
+         MMDApp* victim = g_Block;
+         ShutdownCleanup(g_Block); // 0x462C40
+--- a/src/physics/physics_frame.cpp
++++ b/src/physics/physics_frame.cpp
+@@ -87,6 +87,9 @@
+ #include "mikudancestudio/d3dx_api.hpp"
+ #include "mikudancestudio/physics_world.hpp"
+ 
++#if defined(DTD_VALIDATION_POSE_ORDER_DIAG) && defined(_M_X64)
++#include <array>
++#endif
+ #include <cmath>
+ #include <cstdint>
+ #include <cstdio>
+@@ -100,6 +103,9 @@
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "../app/frame_state_dump.hpp"
++#ifdef DTD_VALIDATION_POSE_PROBE
++#include "../app/pose_probe.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ 
+@@ -651,6 +657,53 @@
+ // One shared Bullet world steps at a fixed 1/60 with a 10-substep cap;
+ // kinematic bodies are pushed from the bones before the step and the
+ // dynamic result is read back after the settle iterations.
++#if defined(DTD_VALIDATION_POSE_ORDER_DIAG) && defined(_M_X64)
++namespace {
++
++// Validation-only. A dedicated disposable runner must attest the owned
++// scene, mode and output. Do not enable this in a distributed build.
++bool ValidationStablePoseOrderRequested() {
++    static const bool enabled = [] {
++        char value[16]{};
++        const DWORD length = GetEnvironmentVariableA("DTD_VALIDATION_POSE_ORDER", value,
++                                                     static_cast<DWORD>(sizeof value));
++        return length == 6 && std::strcmp(value, "stable") == 0;
++    }();
++    return enabled;
++}
++
++template<class Visit>
++void VisitValidationPoseOrder(mdl::ModelRecord* const* models, Visit visit) {
++    static_assert(kModelSlotCount==255, "review pose-order storage and bounds");
++    constexpr std::size_t count=static_cast<std::size_t>(kModelSlotCount);
++    constexpr std::uint16_t invalid=static_cast<std::uint16_t>(count);
++    std::array<std::uint16_t,count> keys{};
++    std::array<std::uint16_t,count+1> starts{};
++    std::array<std::uint16_t,count> orderedSlots{};
++    for (std::size_t slot=0;slot<count;++slot) {
++        const auto* model=models[slot];
++        const auto key=model ? static_cast<std::uint16_t>(model->comboSelIndex2) : invalid;
++        keys[slot]=key;
++        if (key<invalid)
++            ++starts[static_cast<std::size_t>(key)+1];
++    }
++    for (std::size_t key=0;key<count;++key)
++        starts[key+1]+=starts[key];
++    const auto active=starts[count];
++    for (std::size_t slot=0;slot<count;++slot) {
++        const auto key=keys[slot];
++        if (key<invalid)
++            orderedSlots[starts[key]++]=static_cast<std::uint16_t>(slot);
++    }
++    // Do not alter the physical slots or freeze model transforms. The caller
++    // must keep key and membership invariant during this one traversal;
++    // changes between passes are handled by rebuilding this local array.
++    for (std::size_t i=0;i<active;++i)
++        visit(models[orderedSlots[i]]);
++}
++} // namespace
++#endif
++
+ void PhysicsFrame(MMDApp* app, unsigned char selActive) {
+     auto& s = *app;
+     // ---- gate A: the shared message-seen / pump counter ------------------
+@@ -894,15 +947,36 @@
+     // x64 pump sub_7FF7CB4474F0: both pose passes run order and slot walks
+     // to 255 (pass 1: cmp rbx/edi, 0FFh at 0x7FF7CB44C69A/0x7FF7CB44C6DD;
+     // pass 2: 0x7FF7CB44C89A/0x7FF7CB44C8CE; comboSelIndex2 = model+0x3109).
++#ifdef DTD_VALIDATION_POSE_PROBE
++    {
++    dtd_pose_probe::Scope poseProbe0(0, s.PlaybackActive() != 0);
++#endif
++#if defined(DTD_VALIDATION_POSE_ORDER_DIAG) && defined(_M_X64)
++    if (ValidationStablePoseOrderRequested()) {
++        VisitValidationPoseOrder(models, [&](mdl::ModelRecord* model) {
++#ifdef DTD_VALIDATION_POSE_PROBE
++            if (poseProbe0.active) ++poseProbe0.models;
++#endif
++            ModelApplyMorphs(model);
++            SetPhysicsMode(model, 0, models, posePassMode);
++        });
++    } else
++#endif
+     for (int order = 0; order < kModelSlotCount; ++order) {
+         for (int j = 0; j < kModelSlotCount; ++j) {
+             mdl::ModelRecord* model = models[j];
+             if (model != nullptr && model->comboSelIndex2 == order) {
++#ifdef DTD_VALIDATION_POSE_PROBE
++                if (poseProbe0.active) ++poseProbe0.models;
++#endif
+                 ModelApplyMorphs(model); // 0x46FCB1
+                 SetPhysicsMode(model, 0, models, posePassMode);
+             }
+         }
+     }
++#ifdef DTD_VALIDATION_POSE_PROBE
++    }
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+     if (captureStages)
+         DumpFrameEntryState(app, "physics_pose0.json", false);
+@@ -1037,15 +1111,36 @@
+     // 0x7FF7CB44C85F..0x7FF7CB44C8D4, morph call / SetPhysicsMode twin at
+     // 0x7FF7CB44C8A8/0x7FF7CB44C8C7).  x64 keeps this pass INSIDE gate B -
+     // it is skipped while the accessory-edit dialog holds physics.
++#ifdef DTD_VALIDATION_POSE_PROBE
++    {
++    dtd_pose_probe::Scope poseProbe1(1, s.PlaybackActive() != 0);
++#endif
++#if defined(DTD_VALIDATION_POSE_ORDER_DIAG) && defined(_M_X64)
++    if (ValidationStablePoseOrderRequested()) {
++        VisitValidationPoseOrder(models, [&](mdl::ModelRecord* model) {
++#ifdef DTD_VALIDATION_POSE_PROBE
++            if (poseProbe1.active) ++poseProbe1.models;
++#endif
++            ModelApplyMorphs(model);
++            SetPhysicsMode(model, 1, models, count);
++        });
++    } else
++#endif
+     for (int order = 0; order < kModelSlotCount; ++order) {
+         for (int j = 0; j < kModelSlotCount; ++j) {
+             mdl::ModelRecord* model = models[j];
+             if (model != nullptr && model->comboSelIndex2 == order) {
++#ifdef DTD_VALIDATION_POSE_PROBE
++                if (poseProbe1.active) ++poseProbe1.models;
++#endif
+                 ModelApplyMorphs(model); // 0x46FE93
+                 SetPhysicsMode(model, 1, models, count);
+             }
+         }
+     }
++#ifdef DTD_VALIDATION_POSE_PROBE
++    }
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+     if (zeroLocalTimeAfterLoad) {
+         static_cast<PhysicsWorld*>(world)->ClearSubstepRemainder();
+--- /dev/null
++++ b/src/app/pose_probe.hpp
+@@ -0,0 +1,72 @@
++#pragma once
++#include <Windows.h>
++#include <cstddef>
++#include <cstdio>
++#include <cwchar>
++
++namespace dtd_pose_probe {
++struct Row {
++    LONGLONG begin{}, end{};
++    ULONG64 cycleBegin{}, cycleEnd{};
++    unsigned phase{}, models{};
++    bool playing{}, cyclesValid{};
++};
++inline constexpr std::size_t kCapacity=32768;
++inline Row rows[kCapacity]{};
++inline wchar_t path[MAX_PATH]{};
++inline std::size_t written{};
++inline bool armed{}, incomplete{}, cycles{};
++inline LARGE_INTEGER frequency{};
++inline DWORD tid{};
++inline void Arm() noexcept {
++    const DWORD n=GetEnvironmentVariableW(L"DTD_VALIDATION_POSE_TRACE_FILE",path,MAX_PATH);
++    wchar_t mode[2]{};
++    cycles=GetEnvironmentVariableW(L"DTD_VALIDATION_POSE_CYCLES",mode,2)==1 && mode[0]==L'1';
++    if(n!=0 && n<MAX_PATH && QueryPerformanceFrequency(&frequency) && frequency.QuadPart>0) {
++        tid=GetCurrentThreadId();
++        armed=true;
++    }
++}
++struct Scope {
++    unsigned phase{},models{};
++    bool playing{},active{},cycleOK{};
++    LARGE_INTEGER begin{};
++    ULONG64 c0{};
++    Scope(unsigned p,bool play) noexcept :phase(p),playing(play) {
++        if(!armed || incomplete) return;
++        if(written==kCapacity || GetCurrentThreadId()!=tid) { incomplete=true; return; }
++        cycleOK=cycles && QueryThreadCycleTime(GetCurrentThread(),&c0);
++        active=QueryPerformanceCounter(&begin)!=0;
++        if(!active) incomplete=true;
++    }
++    Scope(const Scope&)=delete;
++    Scope& operator=(const Scope&)=delete;
++    ~Scope() {
++        if(!active) return;
++        LARGE_INTEGER end{};
++        ULONG64 c1{};
++        const bool qpcOK=QueryPerformanceCounter(&end)!=0;
++        const bool good=cycleOK && QueryThreadCycleTime(GetCurrentThread(),&c1) && c1>=c0;
++        if(!qpcOK || end.QuadPart<begin.QuadPart || written==kCapacity) { incomplete=true; return; }
++        rows[written++]={begin.QuadPart,end.QuadPart,c0,good?c1:0,phase,models,playing,good};
++    }
++};
++inline void Finish() noexcept {
++    if(!armed) return;
++    armed=false;
++    std::FILE* f=nullptr;
++    // Exclusive create: a stale or forged output must not be overwritten.
++    if(_wfopen_s(&f,path,L"wx")!=0 || !f) return;
++    bool ok=std::fwprintf(f,L"pose_v1,%lu,%lu,%lld,%u,%u,%zu\n",
++        static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(tid),
++        static_cast<long long>(frequency.QuadPart),incomplete?1u:0u,cycles?1u:0u,written)>=0;
++    for(std::size_t i=0;i<written && ok;++i) {
++        const Row& r=rows[i];
++        ok=std::fwprintf(f,L"%zu,%u,%u,%u,%lld,%lld,%u,%llu,%llu\n",i,r.phase,r.playing?1u:0u,r.models,
++            static_cast<long long>(r.begin),static_cast<long long>(r.end),r.cyclesValid?1u:0u,
++            static_cast<unsigned long long>(r.cycleBegin),static_cast<unsigned long long>(r.cycleEnd))>=0;
++    }
++    if(ok) std::fwprintf(f,L"end,%zu\n",written);
++    std::fclose(f);
++}
++} // namespace dtd_pose_probe

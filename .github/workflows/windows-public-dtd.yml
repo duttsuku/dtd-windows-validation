@@ -1,8 +1,8 @@
-name: Public DTD PMX CPU-only scout
+name: Public DTD stopped pose cost scout
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/pmx-cpu-scout-20261205]
+    branches: [diagnostics/pose-cost-scout-20261205]
 permissions:
   contents: read
 jobs:
@@ -22,18 +22,19 @@ jobs:
       - name: Check ETW loss parser
         shell: pwsh
         run: ./tools/Test-EtwTraceLoss.ps1
-      - name: Check native PowerShell syntax
+      - name: Verify pose recorder wire and native PowerShell syntax
         shell: pwsh
         run: |
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1') {
+          python ./tools/pose_parse.py --self-test
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-PoseScout.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
             if ($errors.Count) { throw ("Invalid script syntax in " + $path + ": " + ($errors -join "; ")) }
           }
-      - name: Construct and compile public DTD
+      - name: Compile standalone pose observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -PmxObservedTeam -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -PoseProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -49,6 +50,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Open DTD and display an owned model
+      - name: Observe two stopped pose passes in empty and owned one-model controls
         shell: pwsh
-        run: ./tools/Smoke-PublicDTD.ps1 -PmxLocalComparison -PmxQuickAba -PmxCpuOnly -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-PoseScout.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

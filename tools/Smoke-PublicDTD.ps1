@@ -5,6 +5,8 @@ param(
  [switch]$DirectStartup,
  [switch]$VisualOnly,
  [switch]$EmptyTrace,
+ [string]$PoseDirectory,
+ [switch]$PoseCycles,
  [switch]$OneWorkerControl,
  [switch]$PmxLocalComparison,
  [switch]$PmxQuickAba,
@@ -23,6 +25,26 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Win
 . (Join-Path $PSScriptRoot 'EtwTraceLoss.ps1')
 $root=(Resolve-Path -LiteralPath $Workspace).Path
 $exe=Join-Path $root 'source/out/ci/build/Release/MikuDanceStudio.exe'
+
+$poseWindow=$null
+$posePath=$null
+$poseMeta=$null
+if ($PoseDirectory) {
+ if ((([bool]$EmptyTrace) -eq ([bool]$VisualOnly)) -or $CpuGrid -or $PmxLocalComparison -or $DirectStartup) {
+  throw 'Pose capture requires exactly one independent empty or one-owned-model case.'
+ }
+ $poseDir=Get-Item -LiteralPath $PoseDirectory
+ $runner=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar
+ if ($poseDir -isnot [IO.DirectoryInfo] -or $poseDir.LinkType -or
+     !$poseDir.FullName.StartsWith($runner,[StringComparison]::OrdinalIgnoreCase) -or
+     @(Get-ChildItem -LiteralPath $poseDir.FullName -Force).Count -ne 0) {
+  throw 'Expected an empty owned pose-capture directory under the disposable runner.'
+ }
+ $posePath=Join-Path $poseDir.FullName 'pose.csv'
+ $poseMeta=Join-Path $poseDir.FullName 'window.json'
+ if ($posePath.Length -ge 240) { throw 'Pose capture path is too long.' }
+ $PmxCpuOnly=$true
+}
 if ([bool]$CpuGrid -ne [bool]$CpuMotion) { throw 'Specify both CPU fixtures or neither.' }
 if ($OneWorkerControl -and !$CpuGrid) { throw 'The one-worker control requires the generated CPU model.' }
 if ($PmxQuickAba -and !$PmxLocalComparison) { throw 'Quick A/B/A is a local PMX suite option.' }
@@ -201,6 +223,32 @@ public static class DtdPublicWindow {
    if (mode == UInt32.MaxValue || mme == UInt32.MaxValue || (mode & 8)!=0) return false;
    if ((mme & 8)==0) return true;
    return setMmeOff && PostMessage(editor,0x0111,new IntPtr(40006),IntPtr.Zero);
+ }
+
+ public static bool PostPoseClose(IntPtr editor,uint pid) {
+   return EditorThread(editor,pid)!=0 && FindEditor(pid)==editor &&
+          PostMessage(editor,0x0010,IntPtr.Zero,IntPtr.Zero);
+ }
+ public static bool ConfirmOwnedPoseQuit(IntPtr editor,uint pid) {
+   if (FindEditor(pid)!=editor) return false;
+   IntPtr matched=IntPtr.Zero, button=IntPtr.Zero; int matches=0;
+   EnumWindows((h, unused) => {
+     uint owner;
+     GetWindowThreadProcessId(h,out owner);
+     if (owner!=pid || GetWindow(h,4)!=editor || !IsWindowVisible(h) || ClassName(h)!="#32770") return true;
+     var title=new StringBuilder(32);
+     GetWindowText(h,title,title.Capacity);
+     string name=title.ToString();
+     if (name=="quit") {
+       if (!HasStaticText(h,"There is a change point not preserved.\n\nDo you realy quit?")) return true;
+     } else if (name=="\u7D42\u4E86") {
+       if (!HasStaticText(h,"\u4FDD\u5B58\u3057\u3066\u3044\u306A\u3044\u5909\u66F4\u70B9\u304C\u3042\u308A\u307E\u3059\n\n\u7D42\u4E86\u3057\u3066\u3088\u308D\u3057\u3044\u3067\u3059\u304B\uFF1F")) return true;
+     } else return true;
+     var ok=GetDlgItem(h,1);
+     if (ok==IntPtr.Zero || GetDlgItem(h,2)==IntPtr.Zero || !IsWindowEnabled(ok)) return true;
+     ++matches; matched=h; button=ok; return true;
+   },IntPtr.Zero);
+   return matches==1 && PostMessage(matched,0x0111,new IntPtr(1),button);
  }
  public static bool OpenModelPicker(IntPtr editor, uint pid) {
    IntPtr button = GetDlgItem(editor, 435);
@@ -404,13 +452,19 @@ public static class DtdPublicWindow {
 $pmxMarkerDir=$null
 $pmxMarkerPath=$null
 function Start-DtdMatchedChild {
- param([switch]$Direct,[switch]$CpuCase,[switch]$One,[string]$Marker,[string]$Mode='default')
- $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE')
+ param([switch]$Direct,[switch]$CpuCase,[switch]$One,[string]$Marker,[string]$Mode='default',[switch]$PoseChild)
+ $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER')
  $saved=@{}
  foreach ($n in $names) { $saved[$n]=[Environment]::GetEnvironmentVariable($n,'Process') }
  try {
   foreach ($n in $names) { Remove-Item -LiteralPath ("Env:"+$n) -ErrorAction SilentlyContinue }
   if ($CpuCase -and $One) { $env:OMP_NUM_THREADS='1' }
+  if ($PoseChild) {
+   if ($null -ne [Environment]::GetEnvironmentVariable('DTD_VALIDATION_POSE_ORDER','Process')) { throw 'Baseline pose scout inherited a candidate order mode.' }
+   if (!$posePath -or (Test-Path -LiteralPath $posePath)) { throw 'Expected a fresh owned pose path.' }
+   $env:DTD_VALIDATION_POSE_TRACE_FILE=$posePath
+   if ($PoseCycles) { $env:DTD_VALIDATION_POSE_CYCLES='1' }
+  }
   if ($Marker) {
    $env:DTD_VALIDATION_PMX_MARKER=$Marker
    $env:DTD_VALIDATION_PMX_FIXTURE=$model
@@ -434,6 +488,28 @@ function Start-DtdMatchedChild {
  }
 }
 
+
+function Finish-OwnedPoseChild {
+ param($Process,[IntPtr]$Editor,[hashtable]$Window)
+ if ($Process.HasExited -or $Process.Id -ne $Window.pid -or
+     $Process.StartTime.ToFileTimeUtc() -ne $Window.process_created_100ns -or
+     [DtdPublicWindow]::EditorThread($Editor,[uint32]$Process.Id) -ne $Window.window_tid -or
+     ![DtdPublicWindow]::PostPoseClose($Editor,[uint32]$Process.Id)) {
+  throw 'Cannot close verified pose editor; no accepted capture.'
+ }
+ $until=[Diagnostics.Stopwatch]::StartNew()
+ $confirmed=$false
+ while (!$Process.WaitForExit(100)) {
+  if ($until.Elapsed.TotalSeconds -ge 12) { throw 'Graceful pose capture did not finish; no accepted capture.' }
+  if (!$confirmed) { $confirmed=[DtdPublicWindow]::ConfirmOwnedPoseQuit($Editor,[uint32]$Process.Id) }
+ }
+ $f=Get-Item -LiteralPath $posePath
+ if ($Process.ExitCode -ne 0 -or $f -isnot [IO.FileInfo] -or $f.LinkType -or $f.Length -le 0 -or $f.Length -gt 5000000) {
+  throw 'Pose output missing/invalid or child did not exit normally.'
+ }
+ # Footer, marker PID and exact bounds are checked by pose_parse.py before use.
+ $Window | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath $poseMeta -Encoding utf8
+}
 $app=$null
 # On this disposable runner, emit only the matching owned process's crash summary.
 function Write-OwnedEditorCrashSummary {
@@ -749,7 +825,7 @@ function Measure-EmptyDtd($process,[IntPtr]$editor) {
  $uiSeconds=($threads | Where-Object { $_.Tid -eq $tid } | Measure-Object -Sum Total).Sum
  $seenSeconds=($threads | Measure-Object -Sum Total).Sum
  Write-Host ('Empty control: logical_cpu={0:F3}; ui_share={1}; thread_coverage={2}.' -f ($used*$rate/($q1-$q0)),$(if ($used -gt 0) {[Math]::Round($uiSeconds/$used,3)} else {'n/a'}),$(if ($used -gt 0) {[Math]::Round($seenSeconds/$used,3)} else {'n/a'}))
- @{ label='ray-off-stopped'; pid=$pidValue; window_tid=$tid; inner_begin=$q0; inner_end=$q1; frequency=$rate; threads=$threads; process_cpu=$used }
+ @{ label='ray-off-stopped'; pid=$pidValue; process_created_100ns=$lifetime; window_tid=$tid; inner_begin=$q0; inner_end=$q1; frequency=$rate; threads=$threads; process_cpu=$used }
 }
 $traceState=$null
 $traceOwn=$false
@@ -790,7 +866,7 @@ try {
   $null=New-Item -ItemType Directory -Path $pmxMarkerDir -ErrorAction Stop
   $pmxMarkerPath=Join-Path $pmxMarkerDir 'team.json'
  }
- $app=Start-DtdMatchedChild -Direct:$DirectStartup -CpuCase:([bool]$CpuGrid) -One:$OneWorkerControl -Marker $pmxMarkerPath -Mode $PmxLocalMode
+ $app=Start-DtdMatchedChild -Direct:$DirectStartup -CpuCase:([bool]$CpuGrid) -One:$OneWorkerControl -Marker $pmxMarkerPath -Mode $PmxLocalMode -PoseChild:([bool]$PoseDirectory)
  $limit=[Diagnostics.Stopwatch]::StartNew()
  $confirmed=$false
  $audioNotice=$false
@@ -878,6 +954,7 @@ try {
    $marks+=Add-DtdTraceMark $traceState 2
   }
   $emptyWindows=@(Measure-EmptyDtd $app $hwnd)
+  if ($PoseDirectory) { $poseWindow=$emptyWindows[0] }
   if ($traceOwn) {
    $marks+=Add-DtdTraceMark $traceState 3
    Start-Sleep -Milliseconds 200
@@ -950,6 +1027,10 @@ try {
  }
  if ($hits -lt 120) { throw 'Owned colored PMX was not verified on screen.' }
  Write-Host "PASS: visible DTD and owned model pixels (sampled pixels=$hits)"
+ if ($PoseDirectory) {
+  $poseWindow=Measure-EmptyDtd $app $hwnd
+  return
+ }
  if ($CpuGrid) {
    if ($VerifyPmxMarker) {
     $markerClock=[Diagnostics.Stopwatch]::StartNew()
@@ -1047,7 +1128,13 @@ try {
   }
  } finally {
   try {
-   if ($app -and !$app.HasExited) {
+   if ($PoseDirectory -and $poseWindow) {
+    try { Finish-OwnedPoseChild -Process $app -Editor $hwnd -Window $poseWindow }
+    finally {
+     # Timeout/crash cleanup is never accepted as a diagnostic capture.
+     if (!$app.HasExited) { $app.Kill(); $null=$app.WaitForExit(3000) }
+    }
+   } elseif ($app -and !$app.HasExited) {
     $null=$app.CloseMainWindow()
     if (!$app.WaitForExit(2000)) {
      Stop-Process -Id $app.Id -Force
