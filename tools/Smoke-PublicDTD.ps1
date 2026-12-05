@@ -47,7 +47,7 @@ if ($PoseDirectory) {
  if ($posePath.Length -ge 240) { throw 'Pose capture path is too long.' }
  $PmxCpuOnly=$true
 }
-if ([bool]$CpuGrid -ne [bool]$CpuMotion) { throw 'Specify both CPU fixtures or neither.' }
+if (($env:DTD_OWNED_UV_COLOR_SCOPE -cne '1') -and ([bool]$CpuGrid -ne [bool]$CpuMotion)) { throw 'Specify both CPU fixtures or neither.' }
 if ($OneWorkerControl -and !$CpuGrid) { throw 'The one-worker control requires the generated CPU model.' }
 if ($PmxQuickAba -and !$PmxLocalComparison) { throw 'Quick A/B/A is a local PMX suite option.' }
 if ($PmxLocalComparison -and ($CpuGrid -or $VisualOnly -or $EmptyTrace)) { throw 'Select the comparison suite or a single case, not both.' }
@@ -155,7 +155,14 @@ if ($CpuGrid) {
  $fixtureComment='DTD-owned CPU fixture'
  $model=(Get-Item -LiteralPath $CpuGrid).FullName
  $expected=@('grid-16256.pmx','grid-16384.pmx','grid-24576.pmx' | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $root "public-cpu-fixture/$_")) })
- if ($model -cnotin $expected) { throw 'Expected one of the two generated CPU scenes.' }
+ if ($env:DTD_OWNED_UV_COLOR_SCOPE -ceq '1') {
+  if (!$ResidualScout -or !$PmxCpuOnly -or !$PoseDirectory -or $VerifyPmxMarker -or $OneWorkerControl -or $CpuMotion -or
+      $model -cne (Join-Path $root 'model/UvColorProbe.pmx') -or
+      (Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash.ToLowerInvariant() -cne '5d586c951e75c80fde661719efaf75ac139323cfcf5cc44664f291e41ca619c9') {
+    throw 'Separate owned UV color scope invalid.'
+  }
+  $fixtureComment='Source-owned diagnostic only'
+ } else { if ($model -cnotin $expected) { throw 'Expected one of the two generated CPU scenes.' } }
  if ($VerifyPmxMarker) {
   $expectedGrid=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/grid-24576.pmx'))
   $expectedMotion=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/shared-loop.vmd'))
@@ -479,7 +486,7 @@ function Start-DtdMatchedChild {
    if ($ResidualScout) {
     $env:DTD_OWNED_PIPELINE_TAPE=$posePath
     $env:DTD_VALIDATION_PUMP_TRACE_FILE=Join-Path (Split-Path -Parent $posePath) 'pump.csv'
-   $env:DTD_VALIDATION_PUMP_DETAIL='1'
+   $env:DTD_VALIDATION_PUMP_DETAIL=if ($env:DTD_OWNED_UV_COLOR_SCOPE -ceq '1') {'0'} else {'1'}
    if ($env:DTD_DIRECT_THREAD_PROBE -ceq '1') { $env:DTD_OWNED_ADAPTER_TAPE=Join-Path (Split-Path -Parent $posePath) 'adapter.csv' }
    } else { $env:DTD_VALIDATION_POSE_TRACE_FILE=$posePath }
    if ($PoseCycles) { $env:DTD_VALIDATION_POSE_CYCLES='1' }
@@ -1075,6 +1082,15 @@ try {
   $poseWindow=Measure-EmptyDtd $app $hwnd
   return
  }
+ if ($CpuGrid -and $env:DTD_OWNED_UV_COLOR_SCOPE -ceq '1') {
+   if (!('UvColorNative' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'UvColorNative.cs') }
+   . (Join-Path $PSScriptRoot 'Invoke-OwnedUvColorCompatibility.ps1')
+   $pin=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+   Invoke-OwnedUvColorCompatibility -App $app -OwnedCase $root -Exe $exe -ExeSha256 $pin
+   $poseWindow=@{pid=$app.Id;window_tid=[DtdPublicWindow]::EditorThread($hwnd,[uint32]$app.Id);
+       process_created_100ns=$app.StartTime.ToFileTimeUtc();owned_uv_color_completed=$true}
+   return
+ }
  if ($CpuGrid) {
    if ($VerifyPmxMarker) {
     $markerClock=[Diagnostics.Stopwatch]::StartNew()
@@ -1202,4 +1218,3 @@ try {
   }
  }
 }
-
