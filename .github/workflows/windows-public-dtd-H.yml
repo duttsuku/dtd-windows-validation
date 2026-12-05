@@ -1,8 +1,8 @@
-name: Public DTD owned first-texture-slot shadow evidence
+name: Public DTD stock texture publication and observed lifetime
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-texture-shadow-20261206]
+    branches: [diagnostics/night-texture-publication-20261206]
 permissions:
   contents: read
 jobs:
@@ -59,6 +59,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Verify hypothetical first-slot hints while always binding the stock result
+      - name: Verify actual stock publications before a clean unchanged draw scope
         shell: pwsh
         run: ./tools/Run-OwnedTextureShadow.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

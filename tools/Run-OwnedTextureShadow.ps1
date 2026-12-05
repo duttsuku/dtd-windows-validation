@@ -11,6 +11,8 @@ $null=New-Item -ItemType Directory -Path $caseRoot
 $locks=[Collections.Generic.List[IO.FileStream]]::new()
 $priorMode=[Environment]::GetEnvironmentVariable('DTD_OWNED_TEXTURE_LOOKUP_MODE','Process')
 $priorOut=[Environment]::GetEnvironmentVariable('DTD_OWNED_TEXTURE_LOOKUP_OUT','Process')
+$priorProvenance=[Environment]::GetEnvironmentVariable('DTD_OWNED_TEXTURE_PROVENANCE','Process')
+$priorRoot=[Environment]::GetEnvironmentVariable('DTD_OWNED_TEXTURE_PROVENANCE_ROOT','Process')
 function Hold-OwnedBytes($path,[string]$want) {
     $f=Get-Item -LiteralPath $path
     if ($f -isnot [IO.FileInfo] -or $f.LinkType -or $f.Length -lt 1) { throw 'Unexpected file kind.' }
@@ -38,6 +40,8 @@ try {
     $case=Join-Path $caseRoot 'late-owned-shadow'
     $null=New-Item -ItemType Directory -Path $case
     $env:DTD_OWNED_TEXTURE_LOOKUP_MODE='H'
+    $env:DTD_OWNED_TEXTURE_PROVENANCE='1'
+    $env:DTD_OWNED_TEXTURE_PROVENANCE_ROOT=(Get-Item -LiteralPath $fixture).FullName
     $env:DTD_OWNED_TEXTURE_LOOKUP_OUT=Join-Path $case 'lookup.json'
     & "$PSScriptRoot/Smoke-PublicDTD-H.ps1" -Workspace $w -PoseDirectory $case -ResidualScout -PmxCpuOnly -CpuGrid $late -CpuMotion 'owned-texture-scout-no-motion'
     $n=Get-Content -LiteralPath $env:DTD_OWNED_TEXTURE_LOOKUP_OUT -Raw | ConvertFrom-Json
@@ -62,7 +66,43 @@ try {
       hypothetical_matches=$h.exact;checked_stock_only=$true;would_hit=$h.would_hit;
       scope='Same owned eligible fixed scene only. No hit supplied to any D3D call, no timing, not proof against other callbacks or product safety.'} |
       ConvertTo-Json -Compress | Write-Host
+    $native=$n
+    $p=$native.provenance
+    $pub=$native.publication
+    if ($native.mode -cne 'H' -or $native.warm -ne 4 -or $native.draws -ne 16 -or
+        $native.errors -ne 0 -or $native.cycles -ne 0 -or !$native.shadow.stock_only -or
+        $native.shadow.would_hit -lt 1 -or $native.shadow.would_hit -ne $native.shadow.exact -or
+        $native.shadow.mismatch -ne 0 -or $native.shadow.callback_conflict -ne 0) {
+        throw 'Owned publication H structural admission failed.'
+    }
+    if ($p.windows -ne 16 -or $p.clean -ne 16 -or $p.reasons.Count -ne 5 -or
+        $p.writer_begins.Count -ne 5 -or $p.writer_ends.Count -ne 5) {
+        throw 'Owned H publication epoch/depth shape was not clean.'
+    }
+    foreach ($i in 0..4) {
+        $before=$p.writer_begins[$i]; $after=$p.writer_ends[$i]
+        if ($p.reasons[$i] -ne 0 -or $before -lt 0 -or $before -ne $after) {
+            throw 'Owned H publication writer or render provenance did not balance.'
+        }
+    }
+    if ($p.writer_begins[0] -ne 1 -or $p.writer_begins[1] -lt 480 -or
+        $p.writer_begins[2] -ne 0 -or $p.writer_begins[3] -ne 0 -or $p.writer_begins[4] -ne 0) {
+        throw 'Owned H publication lifetime was not the single initialization without reload/reset.'
+    }
+    if ($pub.root_configured -ne $true -or $pub.confirm -ne $true -or
+        $pub.owned.Count -ne 2 -or $pub.owned[0] -ne 48 -or $pub.owned[1] -ne 48 -or
+        $pub.references.Count -ne 2 -or $pub.references[0] -ne 192 -or $pub.references[1] -ne 192 -or
+        $pub.duplicate -ne 0 -or $pub.failed -ne 0 -or $pub.malformed -ne 0 -or
+        $pub.other_published -lt 0 -or $pub.other_failed -ne 0) {
+        throw 'Owned H first-name publication was partial, conflicting, or had a producer error.'
+    }
+    [ordered]@{status='owned_stock_publication_before_clean_H';own_main=48;own_toon=48;
+        matched_references_each=192;other_published=$pub.other_published;clean_draws=16;
+        qualification='Positive producer evidence before a clean observed window in the same process; stock only, no in-window mutation, reload, speed, or lock-safety claim.'} |
+        ConvertTo-Json -Depth 4 -Compress | Write-Host
 } finally {
+    [Environment]::SetEnvironmentVariable('DTD_OWNED_TEXTURE_PROVENANCE_ROOT',$priorRoot,'Process')
+    [Environment]::SetEnvironmentVariable('DTD_OWNED_TEXTURE_PROVENANCE',$priorProvenance,'Process')
     [Environment]::SetEnvironmentVariable('DTD_OWNED_TEXTURE_LOOKUP_OUT',$priorOut,'Process')
     [Environment]::SetEnvironmentVariable('DTD_OWNED_TEXTURE_LOOKUP_MODE',$priorMode,'Process')
     foreach ($l in $locks) { $l.Dispose() }

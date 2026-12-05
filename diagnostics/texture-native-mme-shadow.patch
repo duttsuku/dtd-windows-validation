@@ -1,6 +1,374 @@
+--- /dev/null
++++ b/include/mikudancestudio/owned_texture_provenance.hpp
+@@ -0,0 +1,188 @@
++#pragma once
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++#include <Windows.h>
++#include <atomic>
++#include <cstdint>
++#include <cwchar>
++
++namespace mikudancestudio::owned_texture_provenance {
++enum Writer : unsigned { Init, Append, Reload, Dispose, Reset, WriterCount };
++enum Reason : unsigned { Owner, Entry, Mutation, Reentry, Lifetime, ReasonCount };
++struct State {
++    std::atomic<unsigned long long> epoch{}, reentry{};
++    std::atomic<unsigned> writerDepth{}, begin[WriterCount]{}, end[WriterCount]{}, wrongThread{};
++    std::atomic<DWORD> owner{};
++};
++inline State state;
++inline thread_local unsigned sceneDepth{}, modelDepth{};
++inline bool Enabled() {
++    static const bool enabled = [] {
++        char mode[2]{}, arm[2]{};
++        return GetEnvironmentVariableA("DTD_OWNED_TEXTURE_LOOKUP_MODE",mode,2)==1 && mode[0]=='H' &&
++               GetEnvironmentVariableA("DTD_OWNED_TEXTURE_PROVENANCE",arm,2)==1 && arm[0]=='1';
++    }();
++    return enabled;
++}
++struct Publication {
++    std::atomic<unsigned long long> seen[2]{std::atomic<unsigned long long>{0},std::atomic<unsigned long long>{0}};
++    std::atomic<unsigned> published[2]{std::atomic<unsigned>{0},std::atomic<unsigned>{0}};
++    std::atomic<unsigned> referenced[2]{std::atomic<unsigned>{0},std::atomic<unsigned>{0}};
++    std::atomic<unsigned> duplicate{0}, failed{0}, malformed{0}, otherPublished{0}, otherFailed{0};
++    std::atomic<const void*> renderer{nullptr};
++    std::atomic<HWND> window{nullptr};
++};
++inline Publication publication;
++struct PublicationRoot {
++    wchar_t path[1024]{};
++    unsigned length{};
++};
++inline const PublicationRoot& OwnedRoot() {
++    static const PublicationRoot root=[] {
++        PublicationRoot cfg;
++        DWORD n=GetEnvironmentVariableW(L"DTD_OWNED_TEXTURE_PROVENANCE_ROOT",cfg.path,1024);
++        if(n<=3 || n>=1024 || cfg.path[1]!=L':' || (cfg.path[2]!=L'\\' && cfg.path[2]!=L'/'))
++            return PublicationRoot{};
++        while(n>3 && (cfg.path[n-1]==L'\\' || cfg.path[n-1]==L'/')) --n;
++        cfg.length=n;
++        return cfg;
++    }();
++    return root;
++}
++inline wchar_t Slash(wchar_t c){return c==L'\\'?L'/':c;}
++inline int OwnedAsset(const wchar_t* path) {
++    const auto& root=OwnedRoot();
++    if(!path || !root.length) return -1;
++    for(unsigned n=0;n<root.length;++n)
++        if(!path[n] || Slash(path[n])!=Slash(root.path[n])) return -1;
++    const wchar_t* t=path+root.length;
++    if(Slash(*t)!=L'/') return -1;
++    ++t;
++    constexpr wchar_t folder[]=L"tex/";
++    for(unsigned n=0;n<4;++n)
++        if(!t[n] || Slash(t[n])!=folder[n]) return -1;
++    t+=4;
++    constexpr wchar_t prefix[]=L"lookup-prefix-owned-";
++    if(std::wcsncmp(t,prefix,sizeof(prefix)/sizeof(wchar_t)-1)!=0) return -1;
++    t+=sizeof(prefix)/sizeof(wchar_t)-1;
++    unsigned index=0;
++    for(unsigned n=0;n<3;++n) {
++        if(t[n]<L'0' || t[n]>L'9') return -2;
++        index=index*10+static_cast<unsigned>(t[n]-L'0');
++    }
++    if(index>=48) return -2;
++    if(std::wcscmp(t+3,L"-main.bmp")==0) return static_cast<int>(index*2);
++    if(std::wcscmp(t+3,L"-toon.bmp")==0) return static_cast<int>(index*2+1);
++    return -2;
++}
++enum PublicationKind : unsigned { Published, Referenced, Failed };
++inline void TexturePublication(const wchar_t* path,PublicationKind kind,bool good,
++                               const void* renderer,HWND window) {
++    if(!Enabled()) return;
++    const int slot=OwnedAsset(path);
++    if(slot==-2) {++publication.malformed;return;}
++    if(slot<0) {
++        if(kind==Published && good) ++publication.otherPublished;
++        if(kind==Failed || !good) ++publication.otherFailed;
++        return;
++    }
++    DWORD pid{};
++    const DWORD tid=GetWindowThreadProcessId(window,&pid);
++    if(kind==Failed || !good || renderer==nullptr || tid==0 || tid!=GetCurrentThreadId() ||
++       pid!=GetCurrentProcessId()){++publication.failed;return;}
++    DWORD unowned=0;
++    state.owner.compare_exchange_strong(unowned,tid);
++    const void* noRenderer=nullptr;
++    publication.renderer.compare_exchange_strong(noRenderer,renderer);
++    HWND noWindow=nullptr;
++    publication.window.compare_exchange_strong(noWindow,window);
++    if(state.owner.load()!=tid || publication.renderer.load()!=renderer || publication.window.load()!=window) {
++        ++publication.failed;
++        return;
++    }
++    const unsigned role=static_cast<unsigned>(slot)%2;
++    const auto bit=1ull<<(static_cast<unsigned>(slot)/2);
++    if(kind==Published) {
++        if(publication.seen[role].fetch_or(bit)&bit) ++publication.duplicate;
++        ++publication.published[role];
++    } else {
++        if((publication.seen[role].load()&bit)==0) ++publication.failed;
++        ++publication.referenced[role];
++    }
++}
++inline bool CompletePublication(HWND window,const void* renderer) {
++    constexpr auto full=(1ull<<48)-1;
++    return OwnedRoot().length!=0 && window!=nullptr && renderer!=nullptr &&
++        publication.renderer.load()==renderer && publication.window.load()==window &&
++        publication.seen[0].load()==full && publication.seen[1].load()==full &&
++        publication.published[0].load()==48 && publication.published[1].load()==48 &&
++        publication.referenced[0].load()==192 && publication.referenced[1].load()==192 &&
++        !publication.duplicate.load() && !publication.failed.load() && !publication.malformed.load();
++}
++inline void ObserveThread() {
++    const DWORD want=state.owner.load();
++    if(want!=0 && want!=GetCurrentThreadId()) ++state.wrongThread;
++}
++struct WriterScope {
++    Writer which;
++    bool on;
++    explicit WriterScope(Writer w):which(w),on(Enabled()) {
++        if(!on) return;
++        ++state.writerDepth;
++        ++state.epoch;
++        ++state.begin[which];
++        ObserveThread();
++    }
++    ~WriterScope() {
++        if(!on) return;
++        ++state.end[which];
++        ++state.epoch;
++        --state.writerDepth;
++    }
++    WriterScope(const WriterScope&)=delete;
++    WriterScope& operator=(const WriterScope&)=delete;
++};
++struct RenderScope {
++    unsigned& d;
++    bool on;
++    explicit RenderScope(unsigned& depth):d(depth),on(Enabled()) {
++        if(!on) return;
++        if(++d!=1) ++state.reentry;
++        ObserveThread();
++    }
++    ~RenderScope(){if(on)--d;}
++    RenderScope(const RenderScope&)=delete;
++    RenderScope& operator=(const RenderScope&)=delete;
++};
++struct Witness {
++    HWND window{};
++    const void* renderer{};
++    const void* device{};
++    unsigned long long epoch{}, reentry{};
++    bool arming{}, ownerValid{}, entryValid{};
++    bool writerActive{};
++    void arm(HWND hwnd,const void* r,const void* d) {
++        arming=Enabled();
++        if(!arming) return;
++        window=hwnd;renderer=r;device=d;
++        DWORD pid{};
++        const DWORD tid=GetWindowThreadProcessId(hwnd,&pid);
++        DWORD old=0;
++        if(tid!=0 && pid==GetCurrentProcessId() && tid==GetCurrentThreadId())
++            state.owner.compare_exchange_strong(old,tid);
++        ownerValid=tid!=0 && pid==GetCurrentProcessId() && tid==GetCurrentThreadId() &&
++                   state.owner.load()==tid && state.wrongThread.load()==0;
++        entryValid=sceneDepth==1 && modelDepth==1;
++        writerActive=state.writerDepth.load()!=0;
++        epoch=state.epoch.load();
++        reentry=state.reentry.load();
++    }
++    unsigned mask(HWND hwnd,const void* r,const void* d) const {
++        return (!ownerValid || hwnd==nullptr || hwnd!=window || state.wrongThread.load() ? 1u<<Owner : 0u) |
++          (!entryValid || sceneDepth!=1 || modelDepth!=1 ? 1u<<Entry : 0u) |
++          (writerActive || state.writerDepth.load()!=0 || epoch!=state.epoch.load() ? 1u<<Mutation : 0u) |
++          (reentry!=state.reentry.load() ? 1u<<Reentry : 0u) |
++          (r==nullptr || d==nullptr || r!=renderer || d!=device ? 1u<<Lifetime : 0u);
++    }
++};
++} // namespace mikudancestudio::owned_texture_provenance
++#endif
+--- a/src/app/late_ports.cpp
++++ b/src/app/late_ports.cpp
+@@ -2,6 +2,7 @@
+ // Original addresses below identify the behavior reconstructed in each body.
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/owned_texture_provenance.hpp"
+ #include <Windows.h>
+ #include <d3d9.h>
+ #include <mmsystem.h> // timeEndPeriod
+@@ -129,6 +130,9 @@
+ // and the anisotropic filters, which the d3d9 call-trace A/B surfaced as
+ // the missing STENCILFUNC/REF/PASS trios on the port side.
+ void RendererInit(D3DRenderer* r) {
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++    owned_texture_provenance::WriterScope provenance(owned_texture_provenance::Init);
++#endif
+     r->d3d9 = nullptr;
+     r->device = nullptr;
+     r->lineVertexBuffer = nullptr;
+--- a/src/model/path_resolve.cpp
++++ b/src/model/path_resolve.cpp
+@@ -31,6 +31,7 @@
+ // =========================================================================//
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/owned_texture_provenance.hpp"
+ #include <Windows.h>
+ 
+ #include <cstdint>
+@@ -176,6 +177,9 @@
+ }
+ 
+ int LoadTextureShared(D3DRenderer* renderer, wchar_t* path) { // 0x407490
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++    owned_texture_provenance::WriterScope provenance(owned_texture_provenance::Append);
++#endif
+     if (path[0] == L'\0')
+         return 0;
+     D3DRenderer* r = renderer;
+@@ -194,16 +198,25 @@
+         wchar_t* nm = static_cast<wchar_t*>(r->resourcePool[used].heapBuffer);
+         if (nm == nullptr)
+             break;
+-        if (wcscmp(nm, path) == 0)
++        if (wcscmp(nm, path) == 0) {
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++            owned_texture_provenance::TexturePublication(path,owned_texture_provenance::Referenced,
++                                                           r->resourcePool[used].comObject!=nullptr,r,r->hwnd);
++#endif
+             return 1;
++        }
+         ++used;
+     }
+     // Pool exhausted: the original fell through and wrote entry[10000],
+     // spilling name/texture pointers into localeTable[0..2] (the entries
+     // right behind the pool).  10000 distinct textures are unreachable in
+     // practice; refuse the cache instead of corrupting the locale pointers.
+-    if (used >= 10000)
++    if (used >= 10000) {
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++        owned_texture_provenance::TexturePublication(path,owned_texture_provenance::Failed,false,r,r->hwnd);
++#endif
+         return 0;
++    }
+     // The RGB sample occupies the low three bytes of this entry's tag.
+     // Do not retain the original x86 wrapper-relative +0xC/+0xE offsets:
+     // x64 pointer widening would otherwise overwrite the next cache entry.
+@@ -229,11 +242,20 @@
+                                                D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault,
+                                                kD3dxDefault, 0, &info, nullptr, entryTex))) {
+         *entryTex = nullptr;
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++        owned_texture_provenance::TexturePublication(path,owned_texture_provenance::Failed,false,r,r->hwnd);
++#endif
+         return 0;
+     }
+     const size_t plen = wcslen(path) + 1;
+     *entryName = static_cast<wchar_t*>(malloc(2 * plen));
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++    const auto copyRc=wcscpy_s(*entryName, plen, path);
++    owned_texture_provenance::TexturePublication(path,owned_texture_provenance::Published,
++        copyRc==0 && *entryName && *entryTex && wcscmp(*entryName,path)==0,r,r->hwnd);
++#else
+     wcscpy_s(*entryName, plen, path);
++#endif
+ 
+     // Embedded MMEffect: register new textures by path (corresponding to original
+     // D3DXCreateTextureFromFileExW hook records; bare toonNN.bmp aliases are
+--- a/src/window/enhance_model_io.cpp
++++ b/src/window/enhance_model_io.cpp
+@@ -12,6 +12,7 @@
+ // =========================================================================//
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/owned_texture_provenance.hpp"
+ #include <Windows.h>
+ #include <commdlg.h>
+ #include <d3d9.h>
+@@ -516,6 +517,9 @@
+ // to reload keep a null texture with zeroed colour.
+ // ===========================================================================
+ void ReloadTextureCache(D3DRenderer* renderer) {
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++    owned_texture_provenance::WriterScope provenance(owned_texture_provenance::Reload);
++#endif
+ 
+     IDirect3DDevice9* device = renderer->device;
+     auto* d3dx = &d3dx::Get();
+--- a/src/app/shutdown_cleanup.cpp
++++ b/src/app/shutdown_cleanup.cpp
+@@ -57,6 +57,7 @@
+ // =========================================================================//
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/owned_texture_provenance.hpp"
+ #include <Windows.h>
+ #include <objbase.h> // CoUninitialize
+ #include <dshow.h>   // IMediaControl/IMediaEvent complete types
+@@ -178,6 +179,9 @@
+ //     destroy the NVAPI stereo handle stored at +120020 (0x4CB4F0).
+ // =========================================================================//
+ void DisposeRenderSubsystem(D3DRenderer* sub) {
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++    owned_texture_provenance::WriterScope provenance(owned_texture_provenance::Dispose);
++#endif
+     ReleaseSlot(sub->effect);              // +120160  0x406BF8
+     ReleaseSlot(sub->shadowSurface);       // +120144
+     ReleaseSlot(sub->hdrTexture);          // +120136
+--- a/src/render/device_reset.cpp
++++ b/src/render/device_reset.cpp
+@@ -19,6 +19,7 @@
+ // ===========================================================================
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/owned_texture_provenance.hpp"
+ #include "mikudancestudio/menu_commands.h"
+ #include <Windows.h>
+ #include <d3d9.h>
+@@ -44,6 +45,9 @@
+ } // namespace
+ 
+ void PostDeviceReset(MMDApp* app) {
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++    owned_texture_provenance::WriterScope provenance(owned_texture_provenance::Reset);
++#endif
+     ReleaseSubSlot(app->CaptureTexture());       // 0x440DC8
+     ReleaseSubSlot(app->AviBackgroundTexture()); // 0x440DE0
+     ReleaseSubSlot(app->AviBackgroundSurface()); // 0x440DF8
+--- a/src/render/frame_scene.cpp
++++ b/src/render/frame_scene.cpp
+@@ -8,6 +8,7 @@
+ // ===========================================================================
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/owned_texture_provenance.hpp"
+ #include <Windows.h>
+ #include <d3d9.h>
+ 
+@@ -305,6 +306,9 @@
+ } // namespace
+ 
+ void RenderFrameScene(MMDApp* app) {
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++    owned_texture_provenance::RenderScope provenance(owned_texture_provenance::sceneDepth);
++#endif
+     D3DRenderer* sub = app->Renderer();
+     if (sub == nullptr)
+         return;
 --- a/src/render/model_renderers.cpp
 +++ b/src/render/model_renderers.cpp
-@@ -271,6 +271,240 @@
+@@ -17,6 +17,7 @@
+ 
+ #include "fx_slots.hpp"
+ #include "model_materials.hpp"
++#include "mikudancestudio/owned_texture_provenance.hpp"
+ #include "mikudancestudio/d3dx_api.hpp"
+ #include "mikudancestudio/mme_bridge.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+@@ -271,6 +272,278 @@
      return nullptr;
  }
  
@@ -71,6 +439,8 @@
 +
 +struct TextureLookupScout {
 +    TextureHintShadow shadow{};
++    owned_texture_provenance::Witness witness{};
++    unsigned provenanceWindows{}, provenanceClean{}, provenanceReasons[owned_texture_provenance::ReasonCount]{};
 +    struct Bin {
 +        unsigned long long calls{}, compares{};
 +        unsigned maxCompared{};
@@ -133,8 +503,11 @@
 +        ++s.warm;
 +        return nullptr;
 +    }
-+    if (s.mode == 'H')
++    if (s.mode == 'H') {
 +        s.shadow.begin();
++        auto* const r = app->Renderer();
++        s.witness.arm(static_cast<HWND>(app->Hwnd()), r, r ? r->device : nullptr);
++    }
 +    ++s.visits[route][readback | (builtinShadow ? 0x20u : 0u)];
 +    if (s.mode == 'T' && !QueryThreadCycleTime(GetCurrentThread(), &s.sampleBegin)) {
 +        ++s.errors;
@@ -143,11 +516,20 @@
 +    return &s;
 +}
 +
-+void EndTextureScout(TextureLookupScout* s) {
++void EndTextureScout(MMDApp* app, TextureLookupScout* s) {
 +    if (s == nullptr)
 +        return;
-+    if (s->mode == 'H')
++    if (s->mode == 'H') {
 +        s->shadow.close();
++        if (s->witness.arming) {
++            auto* const r=app->Renderer();
++            const unsigned mask=s->witness.mask(static_cast<HWND>(app->Hwnd()),r,r ? r->device : nullptr);
++            ++s->provenanceWindows;
++            if (!mask) ++s->provenanceClean;
++            for (unsigned k=0;k<owned_texture_provenance::ReasonCount;++k)
++                if (mask & (1u<<k)) ++s->provenanceReasons[k];
++        }
++    }
 +    if (s->mode == 'T') {
 +        unsigned long long end{};
 +        if (!s->sampleBegin || !QueryThreadCycleTime(GetCurrentThread(), &end) ||
@@ -191,9 +573,33 @@
 +        const auto& h = s->shadow;
 +        ok = std::fprintf(f, "],\"shadow\":{\"would_hit\":%u,\"exact\":%u,\"mismatch\":%u,"
 +                             "\"not_seeded\":%u,\"callback_conflict\":%u,\"bounded_key_skip\":%u,"
-+                             "\"stock_only\":true},\"complete\":true}\n",
++                             "\"stock_only\":true},\"provenance\":{\"windows\":%u,\"clean\":%u,"
++                             "\"reasons\":[%u,%u,%u,%u,%u],"
++                             "\"writer_begins\":[%u,%u,%u,%u,%u],"
++                             "\"writer_ends\":[%u,%u,%u,%u,%u]},\"publication\":{"
++                             "\"root_configured\":%s,\"confirm\":%s,\"owned\":[%u,%u],"
++                             "\"references\":[%u,%u],\"duplicate\":%u,\"failed\":%u,\"malformed\":%u,"
++                             "\"other_published\":%u,\"other_failed\":%u},\"complete\":true}\n",
 +                         h.wouldHit, h.exact, h.mismatch, h.noSeed, h.callbackConflict,
-+                         h.capacityOrKeyLimit);
++                         h.capacityOrKeyLimit,s->provenanceWindows,s->provenanceClean,
++                         s->provenanceReasons[0],s->provenanceReasons[1],s->provenanceReasons[2],
++                         s->provenanceReasons[3],s->provenanceReasons[4],
++                         owned_texture_provenance::state.begin[0].load(),owned_texture_provenance::state.begin[1].load(),
++                         owned_texture_provenance::state.begin[2].load(),owned_texture_provenance::state.begin[3].load(),
++                         owned_texture_provenance::state.begin[4].load(),owned_texture_provenance::state.end[0].load(),
++                         owned_texture_provenance::state.end[1].load(),owned_texture_provenance::state.end[2].load(),
++                         owned_texture_provenance::state.end[3].load(),owned_texture_provenance::state.end[4].load(),
++                         owned_texture_provenance::OwnedRoot().length ? "true" : "false",
++                         owned_texture_provenance::CompletePublication(static_cast<HWND>(app->Hwnd()),app->Renderer()) ? "true" : "false",
++                         owned_texture_provenance::publication.published[0].load(),
++                         owned_texture_provenance::publication.published[1].load(),
++                         owned_texture_provenance::publication.referenced[0].load(),
++                         owned_texture_provenance::publication.referenced[1].load(),
++                         owned_texture_provenance::publication.duplicate.load(),
++                         owned_texture_provenance::publication.failed.load(),
++                         owned_texture_provenance::publication.malformed.load(),
++                         owned_texture_provenance::publication.otherPublished.load(),
++                         owned_texture_provenance::publication.otherFailed.load());
 +    } else if (ok >= 0) {
 +        ok = std::fputs("],\"complete\":true}\n", f);
 +    }
@@ -241,7 +647,7 @@
  void CachedTextureColor(D3DRenderer* sub, const wchar_t* path, float out[4]) {
      out[0] = out[1] = out[2] = out[3] = 1.0f;
      if (path == nullptr || path[0] == L'\0')
-@@ -321,7 +555,7 @@
+@@ -321,7 +594,7 @@
  }
  
  IDirect3DTexture9* ToonTexture(MMDApp* app, D3DRenderer* sub, const mdl::ModelRecord* model,
@@ -250,7 +656,7 @@
      // 0x491E8B..0x492163: toonReference == -1 -> shared table slot 0; a
      // model whose indexed toon file name IS "toonNN.bmp" -> slot N+1; any
      // other name resolves the texture itself (PMX: the material toon path
-@@ -338,7 +572,7 @@
+@@ -338,7 +611,7 @@
      }
      if (model->physicsMode == 2) {
          // PMX custom toon (0x4920D7): cached texture for material+0x4C0.
@@ -259,7 +665,7 @@
      }
      if (index >= 0 && index < 10) {
          // PMD custom toon (0x492111..0x492157): model directory + the
-@@ -442,7 +676,7 @@
+@@ -442,7 +715,7 @@
  
  void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* device,
                               const mdl::ModelRecord* model,
@@ -268,7 +674,7 @@
      const wchar_t* mainPath = record.texturePath;
      const wchar_t* spherePath = record.spherePath;
      DisableSphereTextureStage(device);
-@@ -461,7 +695,7 @@
+@@ -461,7 +734,7 @@
              device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
              device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
              device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
@@ -277,7 +683,7 @@
              // PMX sphere map on stage 2: 0x491530..0x4916B3
              const unsigned char sphereMode = record.sphereMode;
              if (spherePath[0] != L'\0' && sphereMode != 0) {
-@@ -487,7 +721,7 @@
+@@ -487,7 +760,7 @@
                  default:
                      break; // 0x491558 default: bind only, no stage change
                  }
@@ -286,7 +692,7 @@
              }
          } else if (spherePath[0] != L'\0' && record.sphereMode != 0) {
              // PMX sphere map promoted to stage 1: 0x4916DC..0x491835
-@@ -514,7 +748,7 @@
+@@ -514,7 +787,7 @@
              default:
                  break;
              }
@@ -295,7 +701,7 @@
          } else {
              device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
          }
-@@ -571,7 +805,7 @@
+@@ -571,7 +844,7 @@
      device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0x10000);
      device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
      device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
@@ -304,7 +710,17 @@
  }
  
  // Loop-tail stage-1 reset for ".sp*" main paths: 0x4925CE..0x4925E5.
-@@ -784,6 +1018,9 @@
+@@ -773,6 +1046,9 @@
+ } // namespace
+ 
+ void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model, bool effectPass, bool shadowOnly) {
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++    owned_texture_provenance::RenderScope provenance(owned_texture_provenance::modelDepth);
++#endif
+     if (model == nullptr || model->loadComplete == 0)
+         return;
+     mdl::ModelRecord& state = *model;
+@@ -784,6 +1060,9 @@
      auto* indices = model->indexBuffer;
      if (device == nullptr || materials == nullptr || vertices == nullptr || indices == nullptr)
          return;
@@ -314,7 +730,7 @@
  
      DWORD fvf;
      UINT stride;
-@@ -842,7 +1079,7 @@
+@@ -842,7 +1121,7 @@
                  device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
                  device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
                  device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
@@ -323,12 +739,12 @@
                  device->SetFVF(fvf);
                  bool stateDumped = false;
                  const auto issueDraw = [&]() {
-@@ -949,6 +1186,9 @@
+@@ -949,6 +1228,9 @@
      // 0x4925FD..0x49261D: terminate the fixed-function texture cascade at
      // stage 1 before outlines, accessories, or the next model are submitted.
      device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
 +#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
-+    EndTextureScout(scout);
++    EndTextureScout(app, scout);
 +#endif
  }
  
