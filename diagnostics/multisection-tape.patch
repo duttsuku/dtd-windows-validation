@@ -20,17 +20,18 @@
      // bone keys
      mdl::BoneClipboardRecord boneRecord{};
      unsigned char boneOk = 1;
-@@ -530,6 +536,9 @@
+@@ -530,6 +536,10 @@
      packedEvidence.finish(boneOk!=0,packedBoneReader.packed_records(),packedBoneReader.complete(),
                            tailTrial.tape_hits(),tailTrial.tape_admitted());
  #endif
 +#if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
 +    multisectionTape.mark(1,boneOk!=0);
++    const bool multiPackedCompleteAtBoneEnd=packedBoneReader.complete();
 +#endif
      ResetMorphKeyCursor(model);
  
      // morph keys
-@@ -555,11 +564,17 @@
+@@ -555,11 +565,17 @@
      if (s.LastRegisteredFrame() < modelMax)
          s.LastRegisteredFrame() = modelMax;
  
@@ -48,7 +49,7 @@
          ResetDisplayKeyCursor(model);
          unsigned char ikOk = 1;
          for (unsigned int k = 0; k < count; ++k) {
-@@ -596,8 +611,15 @@
+@@ -596,8 +612,15 @@
          modelMax = record.maxFrame;
          if (s.LastRegisteredFrame() < modelMax)
              s.LastRegisteredFrame() = modelMax;
@@ -61,7 +62,7 @@
 +
 +#if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
 +    multisectionTape.finish(model,s.state.currentFrame,packedBoneReader.packed_records(),
-+                            packedBoneReader.complete());
++                            multiPackedCompleteAtBoneEnd);
 +#endif
      _close(fileHandle);
      PanelPaint(app);      // 0x414610
