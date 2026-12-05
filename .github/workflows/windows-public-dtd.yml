@@ -1,76 +1,31 @@
-name: Public DTD owned stopped-module profile
+name: Public DTD synthetic xperf marker calibration
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/owned-stop-modules-20261205]
+    branches: [diagnostics/xperf-marker-calibration-20261205]
 permissions:
   contents: read
 jobs:
-  editor:
+  marker-format:
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Install pinned validation dependencies
-        shell: pwsh
-        run: python -m pip install --disable-pip-version-check -r requirements-windows.txt
-      - name: Check CPU attribution logic
-        shell: pwsh
-        run: python -m unittest discover -s tools -p 'test_*.py' -v
-      - name: Check ETW loss parser
-        shell: pwsh
-        run: ./tools/Test-EtwTraceLoss.ps1
-      - name: Verify residual parser and native PowerShell syntax
-        shell: pwsh
-        run: |
-          python ./tools/pump_parse.py --self-test
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-ResidualScout.ps1') {
-            $tokens=$null
-            $errors=$null
-            $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
-            if ($errors.Count) { throw ("Invalid script syntax in " + $path + ": " + ($errors -join "; ")) }
-          }
-      - name: Compile bounded native ETW tooling
+      - name: Compile owned ETW controls and check PowerShell syntax
         shell: pwsh
         run: |
           $tokens=$null
           $errors=$null
-          $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath 'tools/Run-OwnedWorkerEtw.ps1').Path,[ref]$tokens,[ref]$errors)
-          if ($errors.Count) { throw ('ETW launcher syntax: '+($errors -join "; ")) }
-          $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath 'diagnostics/OwnedWorkerTrace.ps1').Path,[ref]$tokens,[ref]$errors)
-          if ($errors.Count) { throw ('ETW controller syntax: '+($errors -join "; ")) }
-          foreach ($path in 'diagnostics/CoarseOwnedProfile.ps1','tools/Invoke-PublicDtdCpuAba.ps1') {
-            $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
-            if ($errors.Count) { throw ('Coarse module parser integration syntax invalid: '+$path) }
-          }
-          python -m unittest discover -s diagnostics -p 'test_coarse_xperf_profile.py'
-          Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path './tools/Calibrate-OwnedXperfMarks.ps1').Path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw 'Marker calibration script has invalid syntax.' }
           $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs=(& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
           if (!$vs) { throw 'MSVC not found.' }
           $dev=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
-          & cmd.exe /d /c ('call "{0}" && cl /nologo /std:c++17 /EHsc diagnostics/snapshot_owned_etl.cpp bcrypt.lib && cl /nologo /std:c++17 /EHsc diagnostics/verify_kernel_session.cpp advapi32.lib && cl /nologo /std:c++17 /EHsc diagnostics/export_owned_kernel_rows.cpp advapi32.lib tdh.lib && cl /nologo /std:c++17 /EHsc diagnostics/read_owned_etl_loss.cpp advapi32.lib' -f $dev)
-          if ($LASTEXITCODE -ne 0) { throw 'Owned native ETW tooling build failed.' }
-      - name: Compile standalone residual observer
+          & cmd.exe /d /c ('call "{0}" && cl /nologo /std:c++17 /EHsc diagnostics/snapshot_owned_etl.cpp bcrypt.lib && cl /nologo /std:c++17 /EHsc diagnostics/verify_kernel_session.cpp advapi32.lib && cl /nologo /std:c++17 /EHsc diagnostics/read_owned_etl_loss.cpp advapi32.lib' -f $dev)
+          if ($LASTEXITCODE -ne 0) { throw 'Owned control compilation failed.' }
+      - name: Check marker visibility on a synthetic interval without DTD
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
-      - name: Install Microsoft DirectX legacy runtime for this test only
-        shell: pwsh
-        run: |
-          $dx = Join-Path $env:RUNNER_TEMP 'directx_Jun2010_redist.exe'
-          $unpack = Join-Path $env:RUNNER_TEMP 'directx_Jun2010'
-          $null = New-Item -ItemType Directory -Path $unpack
-          Invoke-WebRequest -Uri 'https://download.microsoft.com/download/8/4/a/84a35bf1-dafe-4ae8-82af-ad2ae20b6b14/directx_Jun2010_redist.exe' -OutFile $dx -TimeoutSec 90
-          $sign = Get-AuthenticodeSignature -LiteralPath $dx
-          if ($sign.Status -ne 'Valid' -or $sign.SignerCertificate.Subject -notmatch 'Microsoft Corporation') {
-              throw 'The legacy Microsoft runtime signature was not validated.'
-          }
-          $p = Start-Process -FilePath $dx -ArgumentList "/Q /T:$unpack" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
-          $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Verify owned DTD ETW capture and private worker-row export
-        shell: pwsh
-        run: ./tools/Run-OwnedWorkerEtw.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Calibrate-OwnedXperfMarks.ps1
