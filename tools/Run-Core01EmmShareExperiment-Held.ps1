@@ -8,13 +8,25 @@ if(!$EnableHeldShareFalsification -or !$IsWindows -or ![Environment]::Is64BitPro
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or !$env:RUNNER_TEMP -or
     $MyInvocation.InvocationName -eq '.'){throw 'core01_share_explicit_hosted_only'}
 if(Get-ChildItem Env:|Where-Object Name -like 'DTD_*'){throw 'core01_share_inherited_diagnostic'}
-$temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\'
+$retainedTemp=Get-Item -LiteralPath $env:RUNNER_TEMP -Force -ErrorAction Stop
+if($retainedTemp -isnot [IO.DirectoryInfo] -or (($retainedTemp.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)){
+    throw 'core01_share_temp_boundary'
+}
+$boundary=$retainedTemp.FullName.TrimEnd('\')
+$temp=$boundary+'\'
 $w=(Resolve-Path -LiteralPath $Workspace).Path
 if(!$w.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase)){throw 'core01_share_build_scope'}
 $from=Join-Path $w 'source/out/ci/build/Release'
 $released=Get-Item -LiteralPath $from
-for($p=$released;$null -ne $p;$p=$p.Parent){
-    if(!$p.PSIsContainer -or $p.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'core01_share_release_chain'}
+for($p=$released;;$p=$p.Parent){
+    if($p -isnot [IO.DirectoryInfo] -or (($p.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)){
+        throw 'core01_share_release_chain'
+    }
+    $current=$p.FullName.TrimEnd('\')
+    if($current.Equals($boundary,[StringComparison]::OrdinalIgnoreCase)){break}
+    if(!$current.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -or $null -eq $p.Parent){
+        throw 'core01_share_release_chain'
+    }
 }
 if(Get-ChildItem -LiteralPath $from -Recurse -Force|Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint}|Select-Object -First 1){
     throw 'core01_share_release_payload'

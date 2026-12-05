@@ -7,15 +7,25 @@ function Assert-Core01LockRoot([string]$OwnedRoot) {
      $env:DTD_CORE01_HELD_EMM_SHARE -cne 'approved_after_native_positive'){
     throw 'core01_share_host_scope'
   }
-  $temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\'
+  $retainedTemp=Get-Item -LiteralPath $env:RUNNER_TEMP -Force -ErrorAction Stop
+  if($retainedTemp -isnot [IO.DirectoryInfo] -or (($retainedTemp.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)){
+      throw 'core01_share_root_boundary'
+  }
+  $boundary=$retainedTemp.FullName.TrimEnd('\')
+  $temp=$boundary+'\'
   $root=[IO.Path]::GetFullPath($OwnedRoot).TrimEnd('\')
   if(!$root.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -or $root.Length -ge 193 -or
      $root -cnotmatch '^[A-Za-z]:\\[ -~]+\\core01-emm-lock-[a-f0-9]{32}$'){
     throw 'core01_share_root'
   }
-  for($p=Get-Item -LiteralPath $root -Force -ErrorAction Stop;$null -ne $p;$p=$p.Parent){
-    if(!$p.PSIsContainer -or ($p.Attributes -band [IO.FileAttributes]::ReparsePoint)){
-      throw 'core01_share_root_chain'
+  for($p=Get-Item -LiteralPath $root -Force -ErrorAction Stop;;$p=$p.Parent){
+    if($p -isnot [IO.DirectoryInfo] -or (($p.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)){
+        throw 'core01_share_root_chain'
+    }
+    $current=$p.FullName.TrimEnd('\')
+    if($current.Equals($boundary,[StringComparison]::OrdinalIgnoreCase)){break}
+    if(!$current.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -or $null -eq $p.Parent){
+        throw 'core01_share_root_chain'
     }
   }
   return $root
