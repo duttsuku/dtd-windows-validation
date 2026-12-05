@@ -16,9 +16,13 @@ FOOTER=re.compile(r"end,(\d+),(\d+),(\d+),(\d+)")
 LABELS=("ray-off-play-a","ray-off-stopped","ray-off-play-b")
 
 
+class OwnedGateReason(ValueError):
+    pass
+
+
 def need(ok, message):
     if not ok:
-        raise ValueError(message)
+        raise OwnedGateReason(message)
 
 
 def gate_replay(raw, match, phases, mode):
@@ -123,12 +127,26 @@ def main():
     parser.add_argument("owned_run_root",type=Path)
     a=parser.parse_args()
     try:
-        results=[case(a.owned_run_root/f"case-{i}", mode) for i,mode in enumerate(("submit","omit","submit"),1)]
+        results=[]
+        reasons=[]
+        for i,mode in enumerate(("submit","omit","submit"),1):
+            try:
+                results.append(case(a.owned_run_root/f"case-{i}",mode))
+                reasons.append("qualified")
+            except OwnedGateReason as e:
+                reasons.append(str(e))
+            except (OSError,KeyError,TypeError,ValueError,OverflowError,AttributeError):
+                reasons.append("dependent namespace rejected")
+        if len(results)!=3:
+            print("DTD_OWNED_DRAW_GATE "+json.dumps({"status":"unqualified","case_gate":reasons},separators=(",",":")))
+            return
         rows, generations, guids=zip(*results)
         need(len(set(generations))==3 and len(set(guids))==1,"process reuse or adapter changed")
         need(all(row["adapter_startup"]==rows[0]["adapter_startup"] for row in rows),"adapter context changed")
         need(len({p["direct_route"] for r in rows for p in r["phases"].values()})==1,"draw route mismatched across cases")
         print(json.dumps({"qualification":"owned fixed-color draw suppression, not rendering parity, actual display or production improvement. Start module is not execution attribution.","cases":rows},indent=2,allow_nan=False))
+    except OwnedGateReason as e:
+        print("DTD_OWNED_DRAW_GATE "+json.dumps({"status":"unqualified_combined","reason":str(e)},separators=(",",":")))
     except (OSError,KeyError,TypeError,ValueError,OverflowError,AttributeError) as exc:
         # Do not expose runner-local input paths or raw tape/IDs from exceptions.
         parser.exit(2,"owned render-submission comparison rejected; no aggregate exported.\n")
