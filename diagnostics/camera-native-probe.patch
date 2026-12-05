@@ -1,0 +1,352 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -70,6 +70,7 @@
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
++#include "mikudancestudio/camera_import_probe.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+
+ namespace mikudancestudio {
+@@ -205,6 +206,10 @@
+             _close(fileHandle);
+             return 0;
+         }
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++        camera_import_probe::Session cameraProbe(s);
++        cameraProbe.open(fileName,fileHandle,static_cast<unsigned>(ver),count);
++#endif
+         if (ver == 1) {
+             unsigned char ok = 1;
+             for (unsigned int k = 0; k < count; ++k) {
+@@ -239,32 +244,59 @@
+         } else {
+             unsigned char ok = 1;
+             for (unsigned int k = 0; k < count; ++k) {
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++                const auto cameraReadStart=cameraProbe.stamp();
++                const auto cameraRead=[&](void* dst,unsigned n) {return cameraProbe.read(fileHandle,dst,n,true);};
++#endif
+                 mdl::CameraClipboardRecord rec{};
+                 rec.parentModel = -1;
+                 rec.parentBone = 0;
+-                _read(fileHandle, &rec.frame, 4);
+-                _read(fileHandle, &rec.distance, 4);
+-                _read(fileHandle, &rec.eye[0], 4);
+-                _read(fileHandle, &rec.eye[1], 4);
+-                _read(fileHandle, &rec.eye[2], 4);
+-                _read(fileHandle, &rec.target[0], 4);
+-                _read(fileHandle, &rec.target[1], 4);
+-                _read(fileHandle, &rec.target[2], 4);
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++#define DTD_CAMERA_RECORD_READ(dst,n) cameraRead(dst,n)
++#else
++#define DTD_CAMERA_RECORD_READ(dst,n) _read(fileHandle,dst,n)
++#endif
++                DTD_CAMERA_RECORD_READ(&rec.frame, 4);
++                DTD_CAMERA_RECORD_READ(&rec.distance, 4);
++                DTD_CAMERA_RECORD_READ(&rec.eye[0], 4);
++                DTD_CAMERA_RECORD_READ(&rec.eye[1], 4);
++                DTD_CAMERA_RECORD_READ(&rec.eye[2], 4);
++                DTD_CAMERA_RECORD_READ(&rec.target[0], 4);
++                DTD_CAMERA_RECORD_READ(&rec.target[1], 4);
++                DTD_CAMERA_RECORD_READ(&rec.target[2], 4);
+                 for (int c = 0; c < 6; ++c) { // interleaved curve bytes
+-                    _read(fileHandle, &rec.interpolation[c], 1);
+-                    _read(fileHandle, &rec.interpolation[12 + c], 1);
+-                    _read(fileHandle, &rec.interpolation[6 + c], 1);
+-                    _read(fileHandle, &rec.interpolation[18 + c], 1);
++                    DTD_CAMERA_RECORD_READ(&rec.interpolation[c], 1);
++                    DTD_CAMERA_RECORD_READ(&rec.interpolation[12 + c], 1);
++                    DTD_CAMERA_RECORD_READ(&rec.interpolation[6 + c], 1);
++                    DTD_CAMERA_RECORD_READ(&rec.interpolation[18 + c], 1);
+                 }
+-                _read(fileHandle, &rec.fov, 4); // fov
+-                _read(fileHandle, &rec.perspective, 1);
++                DTD_CAMERA_RECORD_READ(&rec.fov, 4); // fov
++                DTD_CAMERA_RECORD_READ(&rec.perspective, 1);
+                 rec.perspective = static_cast<unsigned char>(rec.perspective != 0);
++#undef DTD_CAMERA_RECORD_READ
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++                cameraProbe.readComplete(cameraReadStart,rec.frame,k);
++                if (cameraProbe.active()) {
++                    if (ok) {
++                        const auto t=cameraProbe.stamp();
++                        const bool accepted=camera_import_probe::RegisterProfiled(app,rec,cameraProbe.scans)!=0;
++                        cameraProbe.registered(t,accepted);
++                        if(!accepted)ok=0;
++                    }
++                } else
++#endif
+                 if (ok && !RegisterCameraKey(app, rec))
+                     ok = 0;
+             }
+         }
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++        const auto cameraCleanupStart=cameraProbe.stamp();
++#define DTD_CAMERA_TAIL_READ(dst,n) cameraProbe.read(fileHandle,dst,n,false)
++#else
++#define DTD_CAMERA_TAIL_READ(dst,n) _read(fileHandle,dst,n)
++#endif
+         // light keys
+-        _read(fileHandle, &count, 4);
++        DTD_CAMERA_TAIL_READ(&count, 4);
+         unsigned char lightOk = 1;
+         for (unsigned int k = 0; k < count; ++k) {
+             mdl::LightClipboardRecord rec{};
+@@ -280,7 +312,7 @@
+         }
+         // self-shadow keys (ver 2 only)
+         unsigned char shadowOk = 1;
+-        if (flavor == 2 && _read(fileHandle, &count, 4) > 0) {
++        if (flavor == 2 && DTD_CAMERA_TAIL_READ(&count, 4) > 0) {
+             for (unsigned int m = 0; m < count; ++m) {
+                 mdl::ShadowClipboardRecord rec{};
+                 _read(fileHandle, &rec.frame, 4);
+@@ -290,6 +322,7 @@
+                     shadowOk = 0;
+             }
+         }
++#undef DTD_CAMERA_TAIL_READ
+         _close(fileHandle);
+         PanelPaint(app);
+         SelectionReeval(app);
+@@ -297,6 +330,9 @@
+         RefreshLightPanel(app);
+         RefreshSelfShadowPanel(app);
+         ApplyGravityTrack(app);
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++        cameraProbe.finish(cameraCleanupStart);
++#endif
+         // x64 @0x7FF7CB48E7ED chains: `call sub_7FF7CB47D320` then jumps
+         // straight to the common epilogue, returning its eax (key field /
+         // trailing EnableWindow BOOL).  The port's ApplyGravityTrack
+--- a/src/model/global_key_registration.cpp
++++ b/src/model/global_key_registration.cpp
+@@ -11,6 +11,7 @@
+ #include "mikudancestudio/global_key_layout.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
++#include "mikudancestudio/camera_import_probe.hpp"
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+
+@@ -34,7 +35,11 @@
+ template <typename Key, typename Source, typename Fill>
+ static int InsertGlobalFrame(MMDApp* app, Key* table, std::uint32_t relativeFrame,
+                              const Source& source, Fill fill,
+-                             int advertisedCapacity = mdl::kTimelineKeyCapacity) {
++                             int advertisedCapacity = mdl::kTimelineKeyCapacity
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++                             ,camera_import_probe::Scans* observed=nullptr
++#endif
++                             ) {
+     if (table == nullptr) {
+         return 0;
+     }
+@@ -49,6 +54,9 @@
+         if (next == 0)
+             break;
+         index = next;
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++        if(observed)++observed->links;
++#endif
+     }
+
+     Key& current = table[index];
+@@ -60,6 +68,9 @@
+     std::uint32_t freeIndex = 1;
+     while (freeIndex < static_cast<int>(mdl::kTimelineKeyCapacity) && table[freeIndex].frame != 0) {
+         ++freeIndex;
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++        if(observed)++observed->occupied;
++#endif
+     }
+     if (freeIndex >= static_cast<int>(mdl::kTimelineKeyCapacity)) {
+         char message[0x100];
+@@ -146,6 +157,14 @@
+     return InsertGlobalFrame(app, app->CameraKeys(), source.frame, source, FillCameraFrame,
+                              overflowAdvertised);
+ }
++
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++int camera_import_probe::RegisterProfiled(MMDApp* app,const mdl::CameraClipboardRecord& source,
++                                          camera_import_probe::Scans& scans) {
++    return InsertGlobalFrame(app,app->CameraKeys(),source.frame,source,FillCameraFrame,
++                             static_cast<int>(mdl::kTimelineKeyCapacity),&scans);
++}
++#endif
+
+ int RegisterLightKey(MMDApp* app, const mdl::LightClipboardRecord& source) { // VA 0x00411900
+     return InsertGlobalFrame(app, app->LightKeys(), source.frame, source, FillLightFrame);
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -225,6 +225,11 @@
+     target_link_libraries(mikudancestudio_core PRIVATE mikudancestudio_math)
+ endif()
+
++option(DTD_VALIDATION_CAMERA_IMPORT_PROBE "Owned camera registration/decode timing only" OFF)
++if(DTD_VALIDATION_CAMERA_IMPORT_PROBE)
++    target_compile_definitions(mikudancestudio_core PRIVATE DTD_OWNED_CAMERA_IMPORT_PROBE=1)
++endif()
++
+ # ---------------------------------------------------------------------------
+ # Porting-era diagnostics.  The MIKUDANCESTUDIO_* environment probes
+ # (state dumps, A/B traces, canaries) are comparison tooling against the
+--- /dev/null
++++ b/include/mikudancestudio/camera_import_probe.hpp
+@@ -0,0 +1,154 @@
++#pragma once
++#ifdef DTD_OWNED_CAMERA_IMPORT_PROBE
++#include <Windows.h>
++#include <cstdio>
++#include <cstring>
++#include <cwchar>
++#include <cstdint>
++#include <io.h>
++#include "mikudancestudio/global_key_layout.hpp"
++#include "mikudancestudio/mmd_app.hpp"
++
++namespace mikudancestudio::camera_import_probe {
++struct Scans {std::uint64_t links=0,occupied=0;};
++inline std::uint64_t now() noexcept {
++    LARGE_INTEGER q{};
++    return QueryPerformanceCounter(&q)&&q.QuadPart>0?static_cast<std::uint64_t>(q.QuadPart):0;
++}
++struct Hash {
++    std::uint64_t value=14695981039346656037ull;
++    template<class T> void add(const T& field) noexcept {
++        auto* bytes=reinterpret_cast<const unsigned char*>(&field);
++        for(std::size_t i=0;i<sizeof field;++i) {value^=bytes[i];value*=1099511628211ull;}
++    }
++};
++inline void hashKey(Hash& h,const mdl::CameraKey& k) noexcept {
++    h.add(k.frame);h.add(k.distance);h.add(k.eye);h.add(k.target);h.add(k.interpolation);
++    h.add(k.fov);h.add(k.perspective);h.add(k.selected);h.add(k.parentModel);h.add(k.parentBone);
++}
++class Session {
++    FILE* out_=nullptr;
++    MMDApp& app_;
++    DWORD tid_=0;
++    unsigned keys_=0;
++    bool descending_=false,bad_=false;
++    std::uint64_t hz_=0;
++    std::uint64_t readTicks_=0,regTicks_=0,cleanupTicks_=0,entered_=0;
++    std::uint64_t headBefore_=0,viewBefore_=0;
++    unsigned readCalls_=0,bytes_=0,accepted_=0,cleanupReadCalls_=0;
++public:
++    Scans scans{};
++    explicit Session(MMDApp& app):app_(app){}
++    Session(const Session&)=delete;
++    ~Session(){if(out_)std::fclose(out_);}
++    bool active()const noexcept{return out_!=nullptr;}
++    bool frozen()const noexcept {
++        const HMENU menu=GetMenu(static_cast<HWND>(app_.Hwnd()));
++        const UINT normal=menu ? GetMenuState(menu,299,MF_BYCOMMAND) : UINT(-1);
++        return normal!=UINT(-1) && (normal&MF_CHECKED)==0 &&
++            app_.CameraMode()!=0 && app_.CurrentFrame()==0 && app_.PlaybackActive()==0;
++    }
++    std::uint64_t view() noexcept {
++        Hash h;
++        for(unsigned i=0;i<3;++i)h.add(app_.CameraPosition()[i]);
++        h.add(app_.CameraPitch());h.add(app_.CameraYaw());h.add(app_.CameraRoll());
++        h.add(app_.CameraDistance());h.add(app_.CameraFov());h.add(app_.CameraPerspective());
++        h.add(app_.CameraParentModel());h.add(app_.CameraParentBone());
++        return h.value;
++    }
++    void open(const wchar_t* path,int fd,unsigned ver,unsigned count) noexcept {
++        wchar_t logfile[1024]{},root[1024]{},actual[1024]{},canonical[1024]{},runner[32]{},hosted[32]{};
++        const DWORD n=GetEnvironmentVariableW(L"DTD_OWNED_CAMERA_IMPORT_TAPE",logfile,1024);
++        if(!n||n>=1024)return;
++        const DWORD r=GetEnvironmentVariableW(L"RUNNER_TEMP",root,1024);
++        if(!r||r>=1022||ver!=2||(count!=2000&&count!=4000&&count!=8000)||
++           GetEnvironmentVariableW(L"GITHUB_ACTIONS",runner,32)!=4||wcscmp(runner,L"true")!=0||
++           GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||wcscmp(hosted,L"github-hosted")!=0)
++            return;
++        if(root[r-1]!=L'\\'){root[r]=L'\\';root[r+1]=0;}
++        const DWORD x=GetFullPathNameW(path,1024,actual,nullptr);
++        const DWORD y=GetFullPathNameW(logfile,1024,canonical,nullptr);
++        if(!x||x>=1024||!y||y>=1024||_wcsicmp(path,actual)!=0||_wcsicmp(logfile,canonical)!=0||
++           _wcsnicmp(actual,root,wcslen(root))||_wcsnicmp(canonical,root,wcslen(root)))
++            return;
++        wchar_t asc[48]{},desc[48]{};
++        if(swprintf_s(asc,48,L"camera-%u-asc.vmd",count)<=0||
++           swprintf_s(desc,48,L"camera-%u-desc.vmd",count)<=0)return;
++        const auto* a=wcsrchr(actual,L'\\');const auto* b=wcsrchr(canonical,L'\\');
++        if(!a||!b||wcscmp(b+1,L"camera-import.json")!=0)return;
++        if(wcscmp(a+1,asc)==0)descending_=false;
++        else if(wcscmp(a+1,desc)==0)descending_=true;
++        else return;
++        DWORD pid=0;
++        const auto tid=GetWindowThreadProcessId(static_cast<HWND>(app_.Hwnd()),&pid);
++        if(!tid||tid!=GetCurrentThreadId()||pid!=GetCurrentProcessId()||!frozen()||
++           _telli64(fd)!=62||_filelengthi64(fd)!=74ll+61ll*count)
++            return;
++        auto* table=app_.CameraKeys();
++        if(!table||table[0].frame||table[0].previous||table[0].next)return;
++        for(unsigned i=1;i<mdl::kTimelineKeyCapacity;++i)
++            if(table[i].frame||table[i].next||table[i].previous)return;
++        LARGE_INTEGER q{};
++        if(!QueryPerformanceFrequency(&q)||q.QuadPart<=0||_wfopen_s(&out_,canonical,L"wbx")!=0||!out_)return;
++        tid_=tid;keys_=count;hz_=static_cast<std::uint64_t>(q.QuadPart);
++        Hash head;hashKey(head,table[0]);headBefore_=head.value;viewBefore_=view();entered_=now();
++    }
++    int read(int fd,void* dest,unsigned bytes,bool cameraRecord) noexcept {
++        const int n=_read(fd,dest,bytes);
++        if(out_) {
++            if(n<0||static_cast<unsigned>(n)!=bytes)bad_=true;
++            if(cameraRecord){++readCalls_;if(n>=0)bytes_+=static_cast<unsigned>(n);}
++            else ++cleanupReadCalls_;
++        }
++        return n;
++    }
++    std::uint64_t stamp()const noexcept{return out_?now():0;}
++    void span(std::uint64_t a,std::uint64_t& total)noexcept{
++        const auto b=now();
++        if(!a||b<a)bad_=true;else total+=b-a;
++    }
++    void readComplete(std::uint64_t a,std::uint32_t frame,unsigned i)noexcept{
++        if(!out_)return;
++        span(a,readTicks_);
++        if(frame!=(descending_?keys_-i:i+1))bad_=true;
++    }
++    void registered(std::uint64_t a,bool ok)noexcept{
++        if(!out_)return;
++        span(a,regTicks_);
++        if(ok)++accepted_;else bad_=true;
++    }
++    void finish(std::uint64_t cleanupStart)noexcept{
++        if(!out_)return;
++        span(cleanupStart,cleanupTicks_);
++        const auto end=now();
++        Hash camera;Hash head;
++        auto* table=app_.CameraKeys();
++        if(!table){bad_=true;}else{
++            hashKey(head,table[0]);
++            unsigned prev=0,at=table[0].next;
++            for(unsigned f=1;f<=keys_;++f) {
++                if(at>=mdl::kTimelineKeyCapacity||at!=(descending_?keys_+1-f:f)||
++                   table[at].frame!=f||table[at].previous!=prev) {bad_=true;break;}
++                hashKey(camera,table[at]);prev=at;at=table[at].next;
++            }
++            if(at)bad_=true;
++        }
++        if(!entered_||end<entered_||!frozen()||tid_!=GetCurrentThreadId()||headBefore_!=head.value||
++           viewBefore_!=view()||keys_!=accepted_||bytes_!=61*keys_||readCalls_!=34*keys_||
++           cleanupReadCalls_!=2)bad_=true;
++        std::fprintf(out_,"{\"schema\":1,\"status\":\"%s\",\"pid\":%lu,\"ui_tid\":%lu,\"count\":%u,"
++            "\"direction\":\"%s\",\"qpc_frequency\":%llu,\"read_decode_qpc\":%llu,\"registration_qpc\":%llu,"
++            "\"cleanup_qpc\":%llu,\"whole_qpc\":%llu,\"chain_hops\":%llu,\"occupied_free_checks\":%llu,"
++            "\"read_calls\":%u,\"record_bytes\":%u,\"logical_camera_hash\":\"%016llx\"}\n",
++            bad_?"rejected":"ok",static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(tid_),
++            keys_,descending_?"descending":"ascending",static_cast<unsigned long long>(hz_),
++            static_cast<unsigned long long>(readTicks_),static_cast<unsigned long long>(regTicks_),
++            static_cast<unsigned long long>(cleanupTicks_),static_cast<unsigned long long>(end>=entered_?end-entered_:0),
++            static_cast<unsigned long long>(scans.links),static_cast<unsigned long long>(scans.occupied),
++            readCalls_,bytes_,static_cast<unsigned long long>(camera.value));
++        std::fflush(out_);
++    }
++};
++int RegisterProfiled(MMDApp*,const mdl::CameraClipboardRecord&,Scans&);
++}
++#endif
