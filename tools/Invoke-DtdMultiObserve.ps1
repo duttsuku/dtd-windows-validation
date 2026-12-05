@@ -83,17 +83,27 @@ function Invoke-DtdMultiObserve {
                    else {[DtdCpuWindow]::FindMotionPicker($hwnd,$id)}
                 if($p -ne [IntPtr]::Zero -and $p -ne $expected){throw 'Owned picker replaced.'}
                 if($p -eq [IntPtr]::Zero) {
-                    if($model -and !$fixtureInfo.confirmed -and
-                       ([DtdPublicWindow]::ConfirmFixtureDialog($id,'DTD-owned geometry and handoff fixture') -or [DtdPublicWindow]::ConfirmFixtureDialog($id,'DTD-owned diagnostic'))) {
-                        $fixtureInfo.confirmed=$true
-                        Start-Sleep -Milliseconds 30
-                        continue
+                    if ($model) {
+                        if (!$fixtureInfo.confirmed) {
+                            if ([DtdPublicWindow]::ConfirmFixtureDialog($id,'DTD-owned geometry and handoff fixture') -or
+                                [DtdPublicWindow]::ConfirmFixtureDialog($id,'DTD-owned diagnostic')) { $fixtureInfo.confirmed=$true }
+                            # Picker disappearance may precede the model dialog, and this can be briefly
+                            # visible before its static text children are constructed. No other dialog is clicked.
+                            Start-Sleep -Milliseconds 35
+                            continue
+                        }
+                        if ([DtdMultiVmdUi]::NoOwnedModal($hwnd,$id) -and [DtdMultiVmdUi]::EditorForeground($hwnd)) {
+                            Assert-Editor
+                            try { [DtdMultiVmdUi]::VerifySelectedGrid($hwnd,$id,$tid); return } catch [System.Management.Automation.MethodInvocationException] {}
+                        }
+                    } else {
+                        if(![DtdMultiVmdUi]::NoOwnedModal($hwnd,$id)){throw 'Unexpected import modal.'}
+                        if([DtdMultiVmdUi]::EditorForeground($hwnd)){Assert-Editor;return}
                     }
-                    if(![DtdMultiVmdUi]::NoOwnedModal($hwnd,$id)){throw 'Unexpected import modal.'}
-                    if([DtdMultiVmdUi]::EditorForeground($hwnd)){Assert-Editor;return}
                 }
                 Start-Sleep -Milliseconds 20
             } until($clock.ElapsedMilliseconds -ge 10000)
+            if ($model -and !$fixtureInfo.confirmed) { throw 'Exact fixture information did not complete before timeout.' }
             throw 'Owned editor did not complete picker action.'
         }
         function Assert-Model {
