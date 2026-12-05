@@ -162,25 +162,54 @@ public static class Core01ReadOnlyMenu {
         }
         Start-Sleep -Milliseconds 30
       } while($watch.ElapsedMilliseconds -lt 12000)
-      function Verify-Actor {
+      function Verify-Identity([string]$Step) {
         $App.Refresh()
-        if($App.HasExited -or $App.StartTime.ToFileTimeUtc() -ne $birth -or $App.MainModule.FileName -ine $Exe -or
-           !$thread -or $App.MainWindowHandle -ne $h -or [DtdPublicWindow]::FindEditor($id) -ne $h -or
-           [Core01OwnedNative]::Thread($h,$id) -ne $thread -or ![DtdMultiVmdUiFrame41]::EditorForeground($h) -or
-           ![DtdMultiVmdUiFrame41]::NoOwnedModal($h,$id) -or [DtdCpuWindow]::PlayState($h)){
-          throw 'core01_actor_changed'
+        if($App.HasExited){throw "core01_actor/$Phase/$Step/process_exit"}
+        if($App.StartTime.ToFileTimeUtc() -ne $birth){throw "core01_actor/$Phase/$Step/process_birth"}
+        if($App.MainModule.FileName -ine $Exe){throw "core01_actor/$Phase/$Step/process_exe"}
+        # Process.MainWindowHandle is an owner/visibility heuristic, not identity.
+        # Keep both native checks plus the original, fixed HWND/TID and launch fingerprint.
+        if(!$thread -or $h -eq [IntPtr]::Zero -or [DtdPublicWindow]::FindEditor($id) -ne $h){
+          throw "core01_actor/$Phase/$Step/editor_hwnd"
         }
+        if([Core01OwnedNative]::Thread($h,$id) -ne $thread){throw "core01_actor/$Phase/$Step/editor_tid"}
       }
-      Verify-Actor
+      function Readiness {
+        if(![DtdMultiVmdUiFrame41]::NoOwnedModal($h,$id)){return 'owned_modal'}
+        if(![DtdPublicWindow]::IsWindowEnabled($h)){return 'disabled'}
+        if(![DtdMultiVmdUiFrame41]::EditorForeground($h)){return 'foreground'}
+        return 'ready'
+      }
+      function Verify-Actor([string]$Step) {
+        Verify-Identity $Step
+        $state=Readiness
+        if($state -cne 'ready'){throw "core01_actor/$Phase/$Step/$state"}
+        if([DtdCpuWindow]::PlayState($h)){throw "core01_actor/$Phase/$Step/playback"}
+      }
+      function Wait-AfterExport([string]$Label) {
+        $step="after_export_$Label"
+        $settle=[Diagnostics.Stopwatch]::StartNew()
+        do {
+          Verify-Identity $step
+          $state=Readiness
+          if($state -ceq 'ready'){Verify-Actor $step;return}
+          # The exact picker driver already posted IDOK and waited for its picker to vanish.
+          # Its close is asynchronous; observe only. Never activate a window or acknowledge a modal.
+          Start-Sleep -Milliseconds 25
+        } while($settle.ElapsedMilliseconds -lt 1800)
+        throw "core01_actor/$Phase/$step/$state"
+      }
+      Verify-Actor 'startup'
       $ui=[UvColorNative]::new($h,$id)
       function Snap([string]$Label){
-        Verify-Actor
+        Verify-Actor "before_export_$Label"
         $p=Join-Path $renders "$Label.png"
         Assert-Absent $p
         $ui.Export($p)
+        Wait-AfterExport $Label
         $watch.Restart()
         while($watch.ElapsedMilliseconds -lt 10000){
-          Verify-Actor
+          Verify-Actor "png_wait_$Label"
           if(Test-Path -LiteralPath $p -PathType Leaf){
             Assert-Owned $p $false
             try {
@@ -222,18 +251,18 @@ public static class Core01ReadOnlyMenu {
           Start-Sleep -Milliseconds 30
         }while($watch.ElapsedMilliseconds -lt 10000)
         if(!$ok){throw 'core01_fixture_info_not_seen'}
-        Verify-Actor
+        Verify-Actor 'after_model_info'
         $ui.Model()
         Snap 'unmapped'
         $ui.Map($fx,$false)
         Snap 'mapped'
-        Verify-Actor
+        Verify-Actor 'before_save'
         if(![Core01ReadOnlyMenu]::Checked($h)){throw 'core01_autosave_changed'}
         Invoke-OwnedCore01FreshProjectPicker -App $App -Editor $h -Thread $thread -OwnedRoot $root -Project $project -Save
         $watch.Restart()
         $pair=$null
         do {
-          Verify-Actor
+          Verify-Actor 'await_autosave'
           if((Test-Path -LiteralPath $project -PathType Leaf) -and (Test-Path -LiteralPath $emm -PathType Leaf)){
             try {$pair=@((Get-ClosedSha $project 128 16777216),(Get-ClosedSha $emm 20 32768));break}
             catch [IO.IOException] {}
@@ -245,12 +274,12 @@ public static class Core01ReadOnlyMenu {
         $target=if($Phase -eq 'positive'){$project}else{$negative}
         if($Phase -eq 'negative'){Assert-Absent $negativeEmm}
         Invoke-OwnedCore01FreshProjectPicker -App $App -Editor $h -Thread $thread -OwnedRoot $root -Project $target
-        Verify-Actor
+        Verify-Actor 'after_open'
         $ui.Model() # verifies/selects the exact loaded scene model; never maps or loads it here.
         if($Phase -eq 'positive'){Snap 'reopened'}else{Snap 'negative'}
       }
 
-      Verify-Actor
+      Verify-Actor 'before_close'
       if(![DtdPublicWindow]::PostPoseClose($h,$id)){throw 'core01_graceful_close_not_posted'}
       # No Save/discard confirmation is posted: an unexpected modal is a HOLD.
       if(!$App.WaitForExit(12000) -or $App.ExitCode -ne 0){throw 'core01_no_graceful_exit'}
