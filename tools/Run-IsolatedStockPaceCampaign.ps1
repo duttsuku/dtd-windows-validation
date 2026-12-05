@@ -65,12 +65,24 @@ try {
     }
     & (Join-Path $src 'Run-OwnedPacingSupervisor.ps1') @argsStable
     $aggregate=Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
-    if($aggregate.status -cne 'owned_stock_pacing_qpc_only_qualified' -or !$aggregate.hosted_only -or
-       $null -ne $aggregate.actual_display_fps -or $null -ne $aggregate.scheduler_wait_split -or
-       $aggregate.arms.Count -ne 6){
+    $states=@('owned_stock_pacing_qpc_only_qualified','owned_stock_pacing_common_baseline_only',
+              'owned_stock_pacing_not_qualified')
+    if($aggregate.status -cnotin $states -or $aggregate.hosted_only -cne $true -or
+       $null -ne $aggregate.actual_display_fps -or $null -ne $aggregate.scheduler_wait_split){
+        throw 'owned_pacing_preflight_aggregate_shape'
+    }
+    $tagged=@($aggregate.reasons)
+    foreach($reason in $tagged){
+        if($reason -isnot [string] -or $reason -cnotmatch '^(arm0[1-6]_[a-z0-9_]{1,55}|(small|deep)_[a-z_]+|campaign_already_failed_strict_receipt)$'){
+            throw 'owned_pacing_preflight_aggregate_reason'
+        }
+    }
+    if($aggregate.status -ceq $states[0] -and ($aggregate.arms.Count -ne 6 -or $tagged.Count -ne 0)){
         throw 'owned_pacing_preflight_incomplete_aggregate'
     }
     Write-Host ($aggregate|ConvertTo-Json -Depth 14 -Compress)
+    if($aggregate.status -ceq $states[2]){throw 'owned_pacing_preflight_no_qualified_controls'}
+
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -540,8 +540,43 @@ try {
  } finally {$n.Dispose()}
  Require ((Test-Path -LiteralPath $normalized -PathType Leaf) -and
           (Get-Item -LiteralPath $normalized).Length -ge 20 -and (Get-Item -LiteralPath $normalized).Length -lt 200000)
- # Root-pinned normalizer is responsible for aggregate schema; never emit receipt or raw child bytes.
- $null=(Get-Content -LiteralPath $normalized -Raw | ConvertFrom-Json)
+ # Process success means only that the exact pinned normalizer sealed a report.
+ # The outer campaign checks/report its typed status; no child streams or raw inputs pass through.
+ $script:pacingCheckpoint='validate-aggregate-envelope'
+ RequireNoReparse $normalized $stage
+ $sealed=Get-Content -LiteralPath $normalized -Raw | ConvertFrom-Json -AsHashtable
+ Require ($sealed -is [Collections.IDictionary]) 'aggregate-dictionary'
+ $allowed=@('status','hosted_only','actual_display_fps','scheduler_wait_split',
+            'reasons','arms','common_off_baselines')
+ foreach($key in $sealed.Keys){Require ($key -cin $allowed) 'aggregate-fields'}
+ foreach($key in @('status','hosted_only','actual_display_fps','scheduler_wait_split','reasons')){
+   Require ($sealed.Contains($key)) 'aggregate-mandatory-fields'
+ }
+ $status=$sealed['status']
+ Require ($status -is [string] -and $status -cin @('owned_stock_pacing_qpc_only_qualified',
+          'owned_stock_pacing_common_baseline_only','owned_stock_pacing_not_qualified') -and
+          $sealed['hosted_only'] -is [bool] -and $sealed['hosted_only'] -ceq $true -and
+          $null -eq $sealed['actual_display_fps'] -and $null -eq $sealed['scheduler_wait_split']) 'aggregate-status'
+ $reasons=$sealed['reasons']
+ Require ($reasons -is [array] -and $reasons.Count -le 64) 'aggregate-reasons'
+ foreach($reason in $reasons){
+   Require ($reason -is [string] -and $reason -cmatch '\A[a-z][a-z0-9_:-]{0,95}\z') 'aggregate-reason-token'
+ }
+ $hasArms=$sealed.Contains('arms')
+ $hasBaselines=$sealed.Contains('common_off_baselines')
+ if($status -ceq 'owned_stock_pacing_qpc_only_qualified'){
+   Require ($hasArms -and $sealed['arms'] -is [array] -and $sealed['arms'].Count -eq 6 -and
+            $reasons.Count -eq 0) 'aggregate-qualified-shape'
+ } elseif($status -ceq 'owned_stock_pacing_common_baseline_only'){
+   Require (!$hasArms -and $hasBaselines -and $reasons.Count -gt 0) 'aggregate-baseline-shape'
+ } else {
+   Require (!$hasArms -and !$hasBaselines -and $reasons.Count -gt 0) 'aggregate-not-qualified-shape'
+ }
+ if($hasBaselines){
+   $baselines=$sealed['common_off_baselines']
+   Require (($baselines -is [array] -or $baselines -is [Collections.IDictionary]) -and
+            $baselines.Count -gt 0 -and $baselines.Count -le 2) 'aggregate-baseline-count'
+ }
  [IO.File]::Copy($normalized,$SummaryPath,$false)
  $published=$true
  $ok=$true

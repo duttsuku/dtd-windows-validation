@@ -14,15 +14,15 @@ def set_up(root):
     arms=[]
     for i,(role,mode) in enumerate(ORDER,1):
         d=file(i);d.mkdir()
-        t=1000+20000*i;n=800
+        t=1000+50000*i;n=800
         p,tid,birth=10+i,11+i,100000+i
         a={"ordinal":i,"folder":d.name,"role":role,"mode":mode,
            "pid":p,"ui_tid":tid,"birth_filetime":birth,"hwnd":100+i,
            "width":400,"height":500,"raw_branch":1,"normal_exit":True,
            "pe_sha256":"a"*64,"pmx_sha256":PMX[role],"motion_sha256":MOTION,
            "owned_asset_hashes_verified":True,"ordinary_single_play":True,"forced_kill":False,
-           "play_post_qpc":t-1,"quiet_begin_qpc":t-1,"quiet_end_qpc":t+20*n+5,
-           "stop_post_qpc":t+20*n+6,"viewport_guard":"fixture","visual_verified":True}
+           "play_post_qpc":t-1,"quiet_begin_qpc":t-1,"quiet_end_qpc":t+42005,
+           "stop_post_qpc":t+42006,"viewport_guard":{k:{"client_width":800,"client_height":560,"x":8,"y":8,"centroid_x_milli":x} for k,x in (("pose0",90000),("pose1350",92100),("reset0",90000))},"visual_verified":True}
         arms.append(a)
         v,tris=(64,98) if role=="small" else (16384,32258)
         raw=[f"DTD_PACING_COMMON_V1,{p},{tid},{birth},1000,{n},8192,0,0",",".join(COLS)]
@@ -53,5 +53,15 @@ class Campaign(unittest.TestCase):
                 self.assertEqual([a["api_present_hz"] for a in z["arms"]],[50]*6)
                 self.assertIsNone(z["actual_display_fps"])
                 self.assertEqual(z["arms"][1]["v2_wall_phases"]["slow_median_ms"]["sleep_wall_excess"],1)
+            (p/"arm-02/v2.csv").write_text("broken")
+            mixed=qualify(p,meta)
+            self.assertEqual(mixed["status"],"owned_stock_pacing_common_baseline_only")
+            self.assertNotIn("arms",mixed)
+            self.assertEqual(set(mixed["common_off_baselines"]),{"small","deep"})
+            (p/"arm-01/common.csv").write_text("broken")
+            mixed=qualify(p,meta)
+            self.assertEqual(set(mixed["common_off_baselines"]),{"deep"})
+            (p/"arm-04/common.csv").write_text("broken")
+            self.assertEqual(qualify(p,meta)["status"],"owned_stock_pacing_not_qualified")
             meta["arms"][1]["birth_filetime"]=meta["arms"][0]["birth_filetime"]
             with self.assertRaises(Invalid):qualify(p,meta)
