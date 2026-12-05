@@ -1,0 +1,24 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -73,6 +73,9 @@
+ #include "mikudancestudio/model.hpp"
+ #ifdef DTD_VALIDATION_VMD_PACKED_BONES
+ #include "mikudancestudio/VmdPackedBoneTrial.hpp"
++#if defined(DTD_VALIDATION_VMD_MULTISECTION)
++#include "mikudancestudio/VmdMultisectionPackedReader.hpp"
++#endif
+ #endif
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+@@ -426,7 +429,11 @@
+     (void)rawKeys; // consumed by the registrar family (0x49D880 et al.)
+ 
+ #ifdef DTD_VALIDATION_VMD_PACKED_BONES
++#if defined(DTD_VALIDATION_VMD_MULTISECTION)
++    vmd_multisection_profile::Reader packedBoneReader(fileHandle,ver==2,boneKeyCount);
++#else
+     vmd_packed_trial::Reader packedBoneReader(fileHandle,ver==2,boneKeyCount);
++#endif
+ #endif
+     // bone keys
+     mdl::BoneClipboardRecord boneRecord{};

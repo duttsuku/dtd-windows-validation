@@ -1,0 +1,68 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -71,6 +71,9 @@
+ #include "mikudancestudio/VmdPackedEvidence.hpp"
+ #endif
+ #include "mikudancestudio/model.hpp"
++#if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++#include "mikudancestudio/VmdMultisectionTape.hpp"
++#endif
+ #ifdef DTD_VALIDATION_VMD_PACKED_BONES
+ #include "mikudancestudio/VmdPackedBoneTrial.hpp"
+ #if defined(DTD_VALIDATION_VMD_MULTISECTION)
+@@ -435,6 +438,9 @@
+     vmd_packed_trial::Reader packedBoneReader(fileHandle,ver==2,boneKeyCount);
+ #endif
+ #endif
++#if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    vmd_multisection::Tape multisectionTape(fileHandle,ver==2,boneKeyCount,model,s.state.currentFrame);
++#endif
+     // bone keys
+     mdl::BoneClipboardRecord boneRecord{};
+     unsigned char boneOk = 1;
+@@ -530,6 +536,9 @@
+     packedEvidence.finish(boneOk!=0,packedBoneReader.packed_records(),packedBoneReader.complete(),
+                           tailTrial.tape_hits(),tailTrial.tape_admitted());
+ #endif
++#if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    multisectionTape.mark(1,boneOk!=0);
++#endif
+     ResetMorphKeyCursor(model);
+ 
+     // morph keys
+@@ -555,11 +564,17 @@
+     if (s.LastRegisteredFrame() < modelMax)
+         s.LastRegisteredFrame() = modelMax;
+ 
++#if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    multisectionTape.mark(2,morphOk!=0);
++#endif
+     // camera/light/self-shadow counts are parsed and discarded
+     _read(fileHandle, &count, 4);
+     _read(fileHandle, &count, 4);
+     _read(fileHandle, &count, 4);
+     if (_read(fileHandle, &count, 4) > 0) {
++#if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++        multisectionTape.mark(3,count==4);
++#endif
+         ResetDisplayKeyCursor(model);
+         unsigned char ikOk = 1;
+         for (unsigned int k = 0; k < count; ++k) {
+@@ -596,8 +611,15 @@
+         modelMax = record.maxFrame;
+         if (s.LastRegisteredFrame() < modelMax)
+             s.LastRegisteredFrame() = modelMax;
+-    }
+-
++#if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++        multisectionTape.mark(4,ikOk!=0);
++#endif
++    }
++
++#if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    multisectionTape.finish(model,s.state.currentFrame,packedBoneReader.packed_records(),
++                            packedBoneReader.complete());
++#endif
+     _close(fileHandle);
+     PanelPaint(app);      // 0x414610
+     SelectionReeval(app); // 0x430510

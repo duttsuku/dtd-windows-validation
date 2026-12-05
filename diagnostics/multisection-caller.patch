@@ -1,0 +1,23 @@
+--- a/src/window/command_impl.cpp
++++ b/src/window/command_impl.cpp
+@@ -33,6 +33,9 @@
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
++#if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++#include "mikudancestudio/VmdMultisectionCallerTape.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ namespace {
+@@ -443,6 +446,10 @@
+     if (mayHaveModified) {
+         app->SceneModified() = 1;       // 0x46C2A0 [0xA1B31]
+         app->PhysicsResetPending() = 1; // 0x469B0D [0x9FCC1]
++#if defined(DTD_VALIDATION_VMD_MULTISECTION) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++        vmd_multi_caller::write_after_import(app->state.currentFrame,
++            app->SceneModified()!=0,app->PhysicsResetPending()!=0,app->CameraMode()!=0);
++#endif
+     }
+ }
+ 

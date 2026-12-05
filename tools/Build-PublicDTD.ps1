@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe,[switch]$VmdMultisectionProbe)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -67,6 +67,18 @@ if ($VmdPackedProbe) {
         git -C $Source apply $p
     }
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_PACKED_BONES=1 DTD_VALIDATION_VMD_PACKED_EVIDENCE=1)"
+}
+if ($VmdMultisectionProbe) {
+    if (!$VmdPackedProbe -or $VmdBoundaryProbe) { throw 'Select the isolated owned multisection lane.' }
+    foreach ($name in 'VmdMultisectionTape.hpp','VmdMultisectionPackedReader.hpp','VmdMultisectionCallerTape.hpp') {
+        Copy-Item -LiteralPath (Join-Path $Root ('diagnostics/'+$name)) -Destination (Join-Path $Source ('include/mikudancestudio/'+$name))
+    }
+    foreach ($name in 'reader-profile.patch','multisection-tape.patch','multisection-caller.patch') {
+        $p=Join-Path $Root ('diagnostics/'+$name)
+        git -C $Source apply --check $p
+        git -C $Source apply $p
+    }
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_MULTISECTION=1)"
 }
 if ($VmdBoundaryProbe) {
     if (!$VmdPackedProbe) { throw 'Packed boundary requires both owned observers.' }
