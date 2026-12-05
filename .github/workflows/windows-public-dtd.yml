@@ -1,4 +1,4 @@
-name: Public DTD owned effect mapping visual contrast
+name: Public DTD owned effect native mapping and PNG contrast
 on:
   workflow_dispatch:
   push:
@@ -38,7 +38,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -HeldUvMappingTrace -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |

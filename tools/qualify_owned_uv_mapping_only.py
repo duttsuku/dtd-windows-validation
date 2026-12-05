@@ -11,7 +11,10 @@ DIFF_REQUIRED = 24
 TILE = 8
 MIN_CHANGED_PER_SIGNATURE = 128
 
-class Reject(Exception):pass
+class Reject(Exception):
+    def __init__(self,reason,measurements=None):
+        super().__init__(reason)
+        self.measurements=measurements
 
 def decode(p):
     if p.is_symlink() or not p.is_file() or not 32<p.stat().st_size<16*1024*1024:
@@ -47,14 +50,21 @@ def qualify(size,a,b,c):
     if w<TILE*2 or h<TILE or w*h>PIXELS_MAX or any(len(r)!=3*w*h for r in (a,b,c)):
         raise Reject("raster-shape")
     if a!=c:
-        raise Reject("stock-bookends-rgb-mismatch")
+        drift=sum(a[i:i+3]!=c[i:i+3] for i in range(0,len(a),3))
+        raise Reject("stock-bookends-rgb-mismatch",{"stock_bookend_changed_pixels":drift,
+                    "width":w,"height":h})
     masks=[bytearray(w*h),bytearray(w*h)]
     changed=0
+    changed_any=0
+    maximum_channel_delta=0
     for px in range(w*h):
         off=px*3
         ar,ag,ab=a[off:off+3]; br,bg,bb=b[off:off+3]
         dr,dg,db=abs(ar-br),abs(ag-bg),abs(ab-bb)
-        if max(dr,dg,db)<DIFF_REQUIRED:
+        delta=max(dr,dg,db)
+        changed_any+=int(delta!=0)
+        maximum_channel_delta=max(delta,maximum_channel_delta)
+        if delta<DIFF_REQUIRED:
             continue
         changed+=1
         for m,(r,g,b0) in zip(masks,PALETTES):
@@ -62,7 +72,11 @@ def qualify(size,a,b,c):
                 m[px]=1
     left,right=(robust_tile_and_area(m,w,h) for m in masks)
     if any(count<MIN_CHANGED_PER_SIGNATURE or hi<lo for count,lo,hi in (left,right)):
-        raise Reject("missing-authored-solid-change")
+        raise Reject("missing-authored-solid-change",{"width":w,"height":h,
+            "changed_any_pixels":changed_any,"changed_at_least_24_pixels":changed,
+            "maximum_channel_delta":maximum_channel_delta,"authored_left_pixels":left[0],
+            "authored_right_pixels":right[0],"left_solid_8x8":left[2]>=left[1],
+            "right_solid_8x8":right[2]>=right[1]})
     if left[2]>=right[1]:
         raise Reject("ambiguous-authored-signature-order")
     return {"status":"owned-mapping-visual-positive","rgb_restore_exact":True,
@@ -82,7 +96,9 @@ def main():
 if __name__=="__main__":
     try: main()
     except Reject as e:
-        print(json.dumps({"status":"held","reason":str(e)}))
+        out={"status":"held","reason":str(e)}
+        if e.measurements is not None:out["normalized_raster"]=e.measurements
+        print(json.dumps(out,separators=(',',':')))
         raise SystemExit(1)
     except (OSError,ValueError,IndexError,Image.DecompressionBombError):
         print('{"status":"held","reason":"cannot-decode-owned-rasters"}')

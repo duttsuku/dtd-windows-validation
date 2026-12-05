@@ -17,6 +17,7 @@ foreach ($name in 'model','effect','renders') {
 $null=New-Item -ItemType Directory -Path $case
 $old=[Environment]::GetEnvironmentVariable('DTD_OWNED_UV_COLOR_SCOPE','Process')
 $oldMap=[Environment]::GetEnvironmentVariable('DTD_OWNED_UV_MAPPING_ONLY','Process')
+$oldTrace=[Environment]::GetEnvironmentVariable('DTD_OWNED_UV_MAPPING_TRACE_ROOT','Process')
 $direct=[Environment]::GetEnvironmentVariable('DTD_DIRECT_THREAD_PROBE','Process')
 try {
   $null=& python (Join-Path $PSScriptRoot 'make_owned_uv_colors.py') --output $gen
@@ -27,6 +28,7 @@ try {
   Move-Item -LiteralPath (Join-Path $gen 'UvColorProbe.fx') -Destination $fx
   $env:DTD_OWNED_UV_COLOR_SCOPE='1'
   $env:DTD_OWNED_UV_MAPPING_ONLY='1'
+  $env:DTD_OWNED_UV_MAPPING_TRACE_ROOT=$work
   $env:DTD_DIRECT_THREAD_PROBE='0'
   & "$PSScriptRoot/Smoke-PublicDTD-MappingHeld.ps1" -Workspace $work -PoseDirectory $case -ResidualScout -PmxCpuOnly -CpuGrid $model
   $w=Get-Content -LiteralPath (Join-Path $case 'window.json') -Raw | ConvertFrom-Json
@@ -34,6 +36,7 @@ try {
 } finally {
   [Environment]::SetEnvironmentVariable('DTD_OWNED_UV_COLOR_SCOPE',$old,'Process')
   [Environment]::SetEnvironmentVariable('DTD_OWNED_UV_MAPPING_ONLY',$oldMap,'Process')
+  [Environment]::SetEnvironmentVariable('DTD_OWNED_UV_MAPPING_TRACE_ROOT',$oldTrace,'Process')
   [Environment]::SetEnvironmentVariable('DTD_DIRECT_THREAD_PROBE',$direct,'Process')
   foreach ($name in 'model','effect','renders','owned-uv-color-pose','owned-uv-color-fixtures') {
      $p=Join-Path $work $name

@@ -1,0 +1,314 @@
+--- /dev/null
++++ b/include/mikudancestudio/owned_uv_mapping_trace.hpp
+@@ -0,0 +1,105 @@
++#pragma once
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++#include <Windows.h>
++#include <cstdio>
++#include <cwchar>
++
++namespace mikudancestudio::owned_uv_mapping_trace {
++struct Row {
++    unsigned scenes{}, callbacks{}, exactWalks{}, dipOk{}, dipFailed{};
++    unsigned seenModel{}, effectEnabled{}, mapping{}, live{}, subsetOverride{};
++    unsigned width{},height{},format{};
++};
++struct State {
++    wchar_t model[260]{},out[260]{},images[3][260]{};
++    char fx[260]{};
++    Row rows[3]{};
++    DWORD tid{};
++    HWND editor{};
++    const void* objectRecord{};
++    int phase=-1;
++    unsigned next{};
++    bool initialized{},enabled{},failed{};
++};
++inline thread_local State s;
++inline void Setup() {
++    s.initialized=true;
++    wchar_t root[220]{};
++    const DWORD n=GetEnvironmentVariableW(L"DTD_OWNED_UV_MAPPING_TRACE_ROOT",root,220);
++    if(n<=3 || n>=220 || root[1]!=L':' || root[2]!=L'\\' || root[n-1]==L'\\') return;
++    for(DWORD i=0;i<n;++i) if(root[i]<32 || root[i]>126) return;
++    if(swprintf_s(s.model,260,L"%s\\model\\UvColorProbe.pmx",root)<=0 ||
++       swprintf_s(s.out,260,L"%s\\renders\\native-mapping.json",root)<=0) return;
++    constexpr const wchar_t* leaf[]={L"unmapped",L"mapped",L"removed"};
++    for(unsigned i=0;i<3;++i)
++        if(swprintf_s(s.images[i],260,L"%s\\renders\\%s.png",root,leaf[i])<=0) return;
++    wchar_t ownedFx[260]{};
++    if(swprintf_s(ownedFx,260,L"%s\\effect\\UvColorProbe.fx",root)<=0) return;
++    for(unsigned i=0;ownedFx[i];++i)s.fx[i]=static_cast<char>(ownedFx[i]);
++    s.enabled=true;
++}
++template<typename Ch> inline bool Same(const Ch* x,const Ch* y) {
++    if(!x||!y)return false;
++    while(*x&&*y) {
++        if((*x=='/'?'\\':*x)!=(*y=='/'?'\\':*y))return false;
++        ++x;++y;
++    }
++    return *x==*y;
++}
++inline void Begin(const wchar_t* path,HWND editor,int frame) {
++    if(!s.initialized)Setup();
++    if(!s.enabled||s.failed||s.next>=3)return;
++    if(s.phase>=0){s.failed=true;return;}
++    if(!Same(path,s.images[s.next]))return;
++    DWORD pid{};
++    DWORD tid=GetWindowThreadProcessId(editor,&pid);
++    if(!tid||tid!=GetCurrentThreadId()||pid!=GetCurrentProcessId()||frame!=0 ||
++       (s.next && (tid!=s.tid || editor!=s.editor))){s.failed=true;return;}
++    s.tid=tid;s.editor=editor;s.phase=static_cast<int>(s.next);
++}
++inline Row* Current(){return !s.failed&&s.phase>=0?&s.rows[s.phase]:nullptr;}
++inline void Bump(unsigned& x){if(x==64)s.failed=true;else ++x;}
++inline bool OwnedModel(const wchar_t* model){return Current()!=nullptr&&Same(model,s.model);}
++inline bool OwnedEffect(const char* fx){return Current()!=nullptr&&Same(fx,s.fx);}
++struct DrawScope {
++    const void* prev;
++    DrawScope(const void* rec,bool exact):prev(s.objectRecord) {
++        if(!exact) return;
++        if(prev!=nullptr) {s.failed=true;return;}
++        s.objectRecord=rec;
++        if(auto* r=Current())Bump(r->exactWalks);
++    }
++    ~DrawScope(){s.objectRecord=prev;}
++    DrawScope(const DrawScope&)=delete;
++    DrawScope& operator=(const DrawScope&)=delete;
++};
++inline void Dip(const void* rec,bool success,unsigned primitiveCount) {
++    auto* r=Current();
++    if(!r||rec==nullptr||rec!=s.objectRecord||primitiveCount==0)return;
++    if(success)Bump(r->dipOk);
++    else Bump(r->dipFailed);
++}
++inline void Finish(const wchar_t* path,bool saved,unsigned w,unsigned h,unsigned fmt) {
++    auto* r=Current();
++    if(!r||!Same(path,s.images[s.phase]))return;
++    if(!saved||!w||!h){s.failed=true;return;}
++    r->width=w;r->height=h;r->format=fmt;
++    ++s.next;s.phase=-1;
++    if(s.next!=3)return;
++    FILE* f=nullptr;
++    if(_wfopen_s(&f,s.out,L"wbx")!=0||!f)return;
++    int ok=std::fprintf(f,"{\"schema\":1,\"pid\":%lu,\"tid\":%lu,\"phases\":[",
++                       static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(s.tid));
++    for(unsigned i=0;i<3&&ok>=0;++i){
++        const Row& x=s.rows[i];
++        ok=std::fprintf(f,"%s{\"phase\":%u,\"scene\":%u,\"seen_model\":%u,\"gui_effect\":%u,"
++           "\"mapping\":%u,\"live\":%u,\"subset_override\":%u,\"callbacks\":%u,"
++           "\"authored_walks\":%u,\"dip_ok\":%u,\"dip_failed\":%u,\"width\":%u,\"height\":%u,\"format\":%u}",
++           i?",":"",i,x.scenes,x.seenModel,x.effectEnabled,x.mapping,x.live,x.subsetOverride,x.callbacks,
++           x.exactWalks,x.dipOk,x.dipFailed,x.width,x.height,x.format);
++    }
++    if(ok>=0)std::fputs("],\"complete\":true}\n",f);
++    if(std::fclose(f)!=0)DeleteFileW(s.out);
++}
++} // namespace mikudancestudio::owned_uv_mapping_trace
++#endif
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -373,6 +373,11 @@
+     ${CMAKE_CURRENT_SOURCE_DIR}/include          # d3dx_api.hpp (typed forwarding to PE imports)
+ )
+ target_compile_definitions(MMEffect PUBLIC MIKUDANCESTUDIO_MME_EMBEDDED=1)
++if(DTD_OWNED_UV_MAPPING_TRACE)
++    target_compile_definitions(MMEffect PRIVATE DTD_OWNED_UV_MAPPING_TRACE=1)
++    target_compile_definitions(mikudancestudio_core PRIVATE DTD_OWNED_UV_MAPPING_TRACE=1)
++endif()
++
+ target_link_libraries(MMEffect PUBLIC D3DXRuntime)
+ target_link_libraries(MMEffect PRIVATE
+     user32       # Windows, menus and messages
+--- a/third_party/mmeffect/include/mme_host_api.h
++++ b/third_party/mmeffect/include/mme_host_api.h
+@@ -115,6 +115,9 @@
+ // True when the effect engine is initialized and enabled (used by the host for accessory manual DrawSubset and other
+ // decisions to bypass ID3DXMesh's internal drawing). Can be 1 only after registering the standard effect.
+ int __cdecl MmeHostEffectsActive(void);
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++unsigned int __cdecl MmeHostOwnedUvMappingSnapshot(void);
++#endif
+ 
+ #ifdef __cplusplus
+ }
+--- a/third_party/mmeffect/src/mme_host.cpp
++++ b/third_party/mmeffect/src/mme_host.cpp
+@@ -21,6 +21,11 @@
+ #include "mmeffect/mme_ui.h"
+ #include "mmeffect/mme_util.h"
+ #include "mmeffect/mme_context.h"
++#include "mikudancestudio/owned_uv_mapping_trace.hpp"
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++#include "mmeffect/mme_globals.h"
++#include "mmeffect/material_bind.h"
++#endif
+ #include "mmeffect/model_data.h"
+ #include "mmeffect/device_initialization.h"
+ #include "mmeffect/host_object_cache.h"
+@@ -190,6 +195,25 @@
+ {
+     return (g_host.initialization.IsReady() && !g_mmh.effectsDisabled) ? 1 : 0;
+ }
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++unsigned int __cdecl MmeHostOwnedUvMappingSnapshot(void) {
++    namespace trace=mikudancestudio::owned_uv_mapping_trace;
++    auto* row=trace::Current();
++    auto* ctx=mme::g_context;
++    if(!row||!ctx)return 0;
++    row->effectEnabled=ctx->effectEnabled!=0;
++    if(ctx->models.size()!=1 || !ctx->models[0])return 0;
++    auto* model=ctx->models[0];
++    if(model->kind()!=1 || model->materialCount()!=1 || !trace::OwnedModel(model->displayFilename().c_str()))return 0;
++    row->seenModel=1;
++    row->subsetOverride=!model->subsetEffects().empty();
++    row->mapping=model->effectFile().empty()?0u:trace::OwnedEffect(model->effectFile().c_str())?1u:2u;
++    const auto* binding=mme::MmeActiveModelBinding(model);
++    row->live=binding && binding->effect && binding->sas &&
++        trace::OwnedEffect(binding->effectPath.c_str());
++    return 1;
++}
++#endif
+ 
+ // ---------------------------------------------------------------------------
+ // Per-frame interception points
+--- a/include/mikudancestudio/mme_bridge.hpp
++++ b/include/mikudancestudio/mme_bridge.hpp
+@@ -55,6 +55,9 @@
+ // True when MME is initialized and the effect engine is enabled. The host uses this to select paths
+ // that bypass ID3DXMesh's internal drawing (which holds the real device and bypasses draw forwarding).
+ bool EffectsActive();
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++void OwnedUvMappingSnapshot();
++#endif
+ 
+ // Accessory mesh DrawSubset equivalent: when MME is active, set streams/indices/FVF manually and forward
+ // the draw (replicating ID3DXMesh::DrawSubset's hardware path); otherwise call the original
+--- a/src/render/mme/mme_bridge.cpp
++++ b/src/render/mme/mme_bridge.cpp
+@@ -259,6 +259,9 @@
+ bool EffectsActive() {
+     return g_deviceRegistered && MmeHostEffectsActive() != 0;
+ }
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++void OwnedUvMappingSnapshot(){if(g_deviceRegistered)MmeHostOwnedUvMappingSnapshot();}
++#endif
+ 
+ // ---------------------------------------------------------------------------
+ // Accessory mesh drawing (observable equivalent of ID3DXMesh::DrawSubset)
+--- a/third_party/mmeffect/src/mmeffect/callbacks.cpp
++++ b/third_party/mmeffect/src/mmeffect/callbacks.cpp
+@@ -40,6 +40,7 @@
+ #include "pass_planner.h"
+ #include "render_snapshot.h"
+ #include "sas_exec.h"     // SasExecuteTechnique + the host geometry-draw record
++#include "mikudancestudio/owned_uv_mapping_trace.hpp"
+ 
+ namespace {
+ 
+@@ -211,6 +212,11 @@
+             // FUN_18005a740: Begin / BeginPass / the recorded DIP / EndPass /
+             // End, SetTechnique already ran in the walk).
+             bool drewThroughEffect = false;
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++            namespace uvtrace=mikudancestudio::owned_uv_mapping_trace;
++            const bool ownedUv=uvtrace::OwnedModel(model->displayFilename().c_str());
++            if(ownedUv)uvtrace::Bump(uvtrace::Current()->callbacks);
++#endif
+             if (drawType == 1 || drawType == 2 || drawType == 3 ||
+                 drawType == 4 || drawType == 5) {
+                 // Resolve the active turn's explicit DefaultEffect row.
+@@ -289,6 +295,14 @@
+                         drawRecord.vertexCount = vertexCount;
+                         drawRecord.startIndex = startIndex;
+                         drawRecord.primitiveCount = primitiveCount;
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++                        const auto& iname=binding->sas->techniques[techIndex].name;
++                        const bool exactUV=ownedUv && !offscreenWindow && snap.subset_index==0 &&
++                            model->subsetEffects().empty() && uvtrace::OwnedEffect(model->effectFile().c_str()) &&
++                            uvtrace::OwnedEffect(binding->effectPath.c_str()) &&
++                            (iname=="ProbeObject" || iname=="ProbeShadowedObject");
++                        uvtrace::DrawScope traceScope(&drawRecord,exactUV);
++#endif
+                         SasSetHostDrawRecord(&drawRecord);
+                         SasExecuteTechnique(binding->sas, device, techIndex,
+                                             snap.subset_index);
+--- a/third_party/mmeffect/src/mmeffect/pass_planner.cpp
++++ b/third_party/mmeffect/src/mmeffect/pass_planner.cpp
+@@ -21,6 +21,7 @@
+ #include "model_data.h"
+ #include "sas_interpreter.h"   // [PHASE3 wiring] host callbacks
+ #include "sas_exec.h"          // [PHASE3 wiring] SasEffect full definition
++#include "mikudancestudio/owned_uv_mapping_trace.hpp"
+ 
+ namespace mme {
+ 
+@@ -335,6 +336,9 @@
+         static_cast<D3DPRIMITIVETYPE>(rec->primitiveType),
+         rec->baseVertexIndex, rec->minVertexIndex, rec->vertexCount,
+         rec->startIndex, rec->primitiveCount);
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++    mikudancestudio::owned_uv_mapping_trace::Dip(rec,hr==D3D_OK,rec->primitiveCount);
++#endif
+     if (FAILED(hr)) {
+         return hr;   // no EndPass/End after a failed draw, like the original
+     }
+--- a/src/render/frame_scene.cpp
++++ b/src/render/frame_scene.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include "mikudancestudio/screen_vertex.hpp"
+ #include "mikudancestudio/mme_bridge.hpp"
++#include "mikudancestudio/owned_uv_mapping_trace.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/model.hpp"
+@@ -347,6 +348,9 @@
+     if (FAILED(mme::BeginScene(app, device)))
+         return;
+ 
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++    if(auto* row=owned_uv_mapping_trace::Current())owned_uv_mapping_trace::Bump(row->scenes);
++#endif
+     const bool effectRenderer = UseEffectModelRenderer(app);
+     if (effectRenderer)
+         RenderShadowMap(app, reinterpret_cast<const float*>(&frameWorld));
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -50,6 +50,7 @@
+ #include "mikudancestudio/globals.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/mme_bridge.hpp"
++#include "mikudancestudio/owned_uv_mapping_trace.hpp"
+ #include "pump_input.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+@@ -301,7 +302,17 @@
+         format = static_cast<D3DXIMAGE_FILEFORMAT>(
+             static_cast<int>(reinterpret_cast<std::intptr_t>(surf)));
+     auto& d3dxApi = d3dx::Get();
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++    const HRESULT uvSaved=d3dxApi.saveSurfaceToFileW(path, format, surf, nullptr, &rect); // same stock call
++    if(owned_uv_mapping_trace::Current()) {
++        mme::OwnedUvMappingSnapshot();
++        owned_uv_mapping_trace::Finish(path,SUCCEEDED(uvSaved)&&app->CurrentFrame()==0,
++            static_cast<unsigned>(rect.right),static_cast<unsigned>(rect.bottom),
++            static_cast<unsigned>(r->backbufferFormat));
++    }
++#else
+     d3dxApi.saveSurfaceToFileW(path, format, surf, nullptr, &rect); // 0x46032D
++#endif
+     if (surf != nullptr) {
+         surf->Release(); // 0x460340
+         surf = nullptr;
+@@ -468,6 +479,10 @@
+     }
+ 
+     // ---- 5. dynamic overlay producer + D3D scene envelope ---------------
++#ifdef DTD_OWNED_UV_MAPPING_TRACE
++    if(s.state.timelineAdvanceDue)
++        owned_uv_mapping_trace::Begin(app->CaptureSavePath(),static_cast<HWND>(app->Hwnd()),app->CurrentFrame());
++#endif
+     RenderFrameScene(app);
+ 
+     // ida_capture_original_vb.py samples operation state at 0x46FF07: the
