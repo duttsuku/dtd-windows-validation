@@ -1,8 +1,8 @@
-name: Public DTD residual pump and pipeline scout
+name: Public DTD owned stopped physics scout
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/residual-pipeline-20261205]
+    branches: [diagnostics/thread-physics-owned-20261205]
 permissions:
   contents: read
 jobs:
@@ -26,15 +26,15 @@ jobs:
         shell: pwsh
         run: |
           python ./tools/pump_parse.py --self-test
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-ResidualScout.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedResidualPhysics.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
             if ($errors.Count) { throw ("Invalid script syntax in " + $path + ": " + ($errors -join "; ")) }
           }
-      - name: Compile standalone residual observer
+      - name: Compile standalone owned physics observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -ResidualPhysics -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -50,6 +50,11 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Read owned stop and playback diagnostics
+      - name: Read owned stop and playback physics counts
         shell: pwsh
-        run: ./tools/Run-ResidualScout.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: |
+          $fixture=Join-Path $env:RUNNER_TEMP ('owned-physics-fixture-'+[guid]::NewGuid().ToString('N'))
+          try {
+            python ./fixture-tools/make_owned_bone_grid.py ./fixture-tools/public_grid_a30cfbc.py $fixture
+            ./tools/Run-OwnedResidualPhysics.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation") -SmokeScript ./tools/Smoke-PublicDTD.ps1 -FixtureDirectory $fixture
+          } finally { Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue }

@@ -1,0 +1,218 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -237,6 +237,14 @@
+     target_compile_definitions(mikudancestudio_core PUBLIC DTD_VALIDATION_PUMP_PROBE=1 PRIVATE DTD_OWNED_PIPELINE_DIAG=1)
+ endif()
+ 
++option(DTD_VALIDATION_RESIDUAL_PHYSICS
++       "Enable isolated owned-fixture physics observer" OFF)
++if (DTD_VALIDATION_RESIDUAL_PHYSICS)
++    target_compile_definitions(mikudancestudio_core PUBLIC
++        DTD_VALIDATION_RESIDUAL_PHYSICS=1 DTD_DIAG_RESIDUAL_FRAME=1
++        DTD_DIAG_IDLE_BULLET=1 DTD_DIAG_IDLE_BONE_MORPH=1)
++endif()
++
+ option(MIKUDANCESTUDIO_DIAG
+        "Compile the porting-era diagnostics probes (MIKUDANCESTUDIO_* env dumps/traces)" OFF)
+ if (MIKUDANCESTUDIO_DIAG)
+--- a/include/mikudancestudio/physics_world.hpp
++++ b/include/mikudancestudio/physics_world.hpp
+@@ -1,6 +1,9 @@
+ #pragma once
+ 
+ #include "BulletDynamics/Dynamics/btDiscreteDynamicsWorld.h"
++#ifdef DTD_DIAG_IDLE_BULLET
++#include "BulletFrameCounters.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ 
+@@ -10,6 +13,21 @@
+ public:
+     using btDiscreteDynamicsWorld::btDiscreteDynamicsWorld;
+ 
++#ifdef DTD_DIAG_IDLE_BULLET
++    int stepSimulation(btScalar timeStep, int maxSubSteps = 1,
++                       btScalar fixedTimeStep = btScalar(1.) / btScalar(60.)) override {
++        dtd_diag::BulletFrameCounters::ApiScope observe(this);
++        return btDiscreteDynamicsWorld::stepSimulation(timeStep, maxSubSteps, fixedTimeStep);
++    }
++
++protected:
++    void internalSingleStepSimulation(btScalar timeStep) override {
++        btDiscreteDynamicsWorld::internalSingleStepSimulation(timeStep);
++        dtd_diag::BulletFrameCounters::completed_substep(this);
++    }
++
++public:
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+     btScalar SubstepRemainder() const { return m_localTime; }
+     void ClearSubstepRemainder() { m_localTime = btScalar(0); }
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -54,6 +54,12 @@
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+ #include "frame_state_dump.hpp"
++#ifdef DTD_DIAG_RESIDUAL_FRAME
++#if !defined(DTD_DIAG_IDLE_BULLET) || !defined(DTD_DIAG_IDLE_BONE_MORPH)
++#error DTD residual observer requires both hook variants
++#endif
++#include "mikudancestudio/ResidualPhysicsFrame.hpp"
++#endif
+ #ifdef DTD_VALIDATION_PUMP_PROBE
+ #include "pump_probe.hpp"
+ #endif
+@@ -332,6 +338,9 @@
+ 
+ void FrameDriver(MMDApp* app) {
+     DTD_TAPE_ATTEMPT;
++#ifdef DTD_DIAG_RESIDUAL_FRAME
++    dtd_diag::ResidualPhysicsFrame residualFrame(app);
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+     // DIAGNOSTIC ONLY: append a tick per pass to prove liveness of the
+     // frame driver in real-time runs (stderr is unavailable in the GUI
+@@ -660,6 +669,9 @@
+         EnableWindow(GetDlgItem(static_cast<HWND>(s.Hwnd()), panel::kPlayButton), FALSE);
+         s.state.recordPlaybackStartPending = 0;
+     }
++#ifdef DTD_DIAG_RESIDUAL_FRAME
++    residualFrame.complete();
++#endif
+ }
+ 
+ } // namespace mikudancestudio
+--- a/src/main/winmain.cpp
++++ b/src/main/winmain.cpp
+@@ -24,6 +24,9 @@
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mme_host_api.h"
++#ifdef DTD_VALIDATION_RESIDUAL_PHYSICS
++#include "mikudancestudio/NativeResidualRun.hpp"
++#endif
+ #ifdef DTD_VALIDATION_PUMP_PROBE
+ #include "../app/pump_probe.hpp"
+ #endif
+@@ -202,6 +205,9 @@
+ #ifdef DTD_VALIDATION_PUMP_PROBE
+     dtd_pump_probe::Finish();
+ #endif
++#ifdef DTD_VALIDATION_RESIDUAL_PHYSICS
++    mikudancestudio::native_residual::Run::instance().finish();
++#endif
+     if (g_Block != nullptr) {
+         MMDApp* victim = g_Block;
+         ShutdownCleanup(g_Block); // 0x462C40
+--- a/src/model/add_model.cpp
++++ b/src/model/add_model.cpp
+@@ -26,6 +26,9 @@
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
++#ifdef DTD_VALIDATION_RESIDUAL_PHYSICS
++#include "mikudancestudio/NativeResidualRun.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ namespace {
+@@ -35,6 +38,9 @@
+ } // namespace
+ 
+ void LoadModelFile(MMDApp* app, const wchar_t* path) { // 0x460430
++#ifdef DTD_VALIDATION_RESIDUAL_PHYSICS
++    native_residual::Run::instance().before_load(app);
++#endif
+     HWND hwnd = static_cast<HWND>(app->Hwnd());
+     int slot = 0;
+     while (app->ModelSlot(slot) != nullptr) {
+@@ -82,6 +88,9 @@
+         app->state.mainModelComboSelection = model->comboSelIndex;
+         app->SetSelectedModelSlot(static_cast<std::uint8_t>(slot));
+         model->displayState = app->state.characterTransparentMode;
++#ifdef DTD_VALIDATION_RESIDUAL_PHYSICS
++        native_residual::Run::instance().after_load(app,path,slot,model);
++#endif
+ 
+         if (app->CameraMode() != 0) {
+             RebuildModelModePanel(app); // 0x44D610
+--- a/src/model/model_dispose.cpp
++++ b/src/model/model_dispose.cpp
+@@ -35,6 +35,9 @@
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/physics_scene.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
++#ifdef DTD_VALIDATION_RESIDUAL_PHYSICS
++#include "mikudancestudio/NativeResidualRun.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ namespace {
+@@ -82,6 +85,9 @@
+ 
+ // VA 0x0048F830
+ void ModelDispose(mdl::ModelRecord* m) {
++#ifdef DTD_VALIDATION_RESIDUAL_PHYSICS
++    native_residual::Run::instance().retire_if(m);
++#endif
+     mdl::ModelRecord& model = *m;
+     PhysicsScene* scene = model.scenePtr;
+ 
+--- a/src/model/morph_apply.cpp
++++ b/src/model/morph_apply.cpp
+@@ -53,6 +53,9 @@
+ #include <cstring>
+ 
+ #include "mikudancestudio/model.hpp"
++#ifdef DTD_DIAG_IDLE_BONE_MORPH
++#include "mikudancestudio/BoneMorphIntegration.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ namespace {
+@@ -238,6 +241,9 @@
+ 
+ void ModelApplyMorphs(mdl::ModelRecord* m) {
+     mdl::ModelRecord& model = *m;
++#ifdef DTD_DIAG_IDLE_BONE_MORPH
++    dtd_diag::BoneMorphCallProbe observeBoneMorph(m);
++#endif
+     if (model.physicsMode != 2)
+         return;
+ 
+@@ -252,6 +258,9 @@
+         record.translation[0] = record.translation[1] = record.translation[2] = 0.0f;
+         record.rotation[0] = record.rotation[1] = record.rotation[2] = 0.0f;
+         record.rotation[3] = 1.0f;
++#ifdef DTD_DIAG_IDLE_BONE_MORPH
++        observeBoneMorph.reset_completed();
++#endif
+     }
+     for (int i = 0; i < morphCount; ++i) {
+         const mdl::MorphRecord& morph = morphs[i];
+@@ -261,8 +270,12 @@
+         if (morph.type != 0) {
+             if (morph.type == 2) { // bone morph
+                 const int n = morph.boneCount;
+-                for (int k = 0; k < n; ++k)
++                for (int k = 0; k < n; ++k) {
+                     AccumBoneEntry(work, morph.boneEntries[k], w, 1.0f);
++#ifdef DTD_DIAG_IDLE_BONE_MORPH
++                    observeBoneMorph.direct_completed(static_cast<std::uint32_t>(i));
++#endif
++                }
+             }
+         } else { // group morph
+             for (int k = 0; k < morph.groupCount; ++k) {
+@@ -277,6 +290,9 @@
+         }
+     }
+ 
++#ifdef DTD_DIAG_IDLE_BONE_MORPH
++    observeBoneMorph.bone_stage_completed();
++#endif
+     // ---- 2. material morph pools ------------------------------------------
+     const int matCount = static_cast<int>(model.materialCount);
+     auto* addP = m->materialMorphPools.additive;
