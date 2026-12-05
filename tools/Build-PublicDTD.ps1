@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$Core01DrawReopen)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$Core01DrawReopen,[switch]$Core01Share)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -55,6 +55,15 @@ if ($Core01DrawReopen) {
     git -C $Source apply --check --whitespace=error-all $ownedCore
     git -C $Source apply $ownedCore
 }
+if ($Core01Share) {
+    if (!$Core01DrawReopen) { throw 'Independent native draw gate required before CORE share.' }
+    $sharePath=Join-Path $Root 'diagnostics/core01-emm-share.patch'
+    if ((Get-FileHash -LiteralPath $sharePath).Hash.ToLowerInvariant() -cne 'f46a30f11684f96aba367440b38738b5366c5d96805e381601d800711b570743') {
+        throw 'CORE01 share overlay byte mismatch.'
+    }
+    git -C $Source apply --check --whitespace=error-all $sharePath
+    git -C $Source apply $sharePath
+}
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
 # This is a new temporary tree. Clear known stock resource payloads before configure;
@@ -79,6 +88,7 @@ try {
     if ($PoseProbe) { $pmxOpts+='-DDTD_VALIDATION_POSE_PROBE=ON' }
     if ($ResidualProbe) { $pmxOpts+='-DDTD_VALIDATION_PUMP_PROBE=ON' }
     if ($Core01DrawReopen) { $pmxOpts+='-DDTD_OWNED_CORE01_REOPEN=ON' }
+    if ($Core01Share) { $pmxOpts+='-DDTD_OWNED_CORE01_SHARE=ON' }
     cmake -S . -B out/ci/build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" -DBUILD_TESTING=OFF -DMIKUDANCESTUDIO_DIAG=OFF -DDTD_PUBLIC_VALIDATION=ON "-DDTD_PUBLIC_RESOURCE_DIR=$Pack" @pmxOpts
     cmake --build out/ci/build --config Release --target MikuDanceStudio MMDxShow --parallel 4
     $release=Join-Path $Source 'out/ci/build/Release'

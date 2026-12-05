@@ -1,0 +1,203 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -381,6 +381,13 @@
+     target_compile_definitions(MMEffect PRIVATE DTD_OWNED_CORE01_REOPEN=1)
+     target_compile_definitions(mikudancestudio_core PRIVATE DTD_OWNED_CORE01_REOPEN=1)
+ endif()
++option(DTD_OWNED_CORE01_SHARE "Build the held synthetic CORE01 EMM share observer" OFF)
++if(DTD_OWNED_CORE01_SHARE)
++    if(NOT DTD_OWNED_CORE01_REOPEN OR NOT DTD_PUBLIC_VALIDATION OR BUILD_TESTING OR MIKUDANCESTUDIO_DIAG)
++        message(FATAL_ERROR "CORE01 share witness requires the independent held public native-draw positive")
++    endif()
++    target_compile_definitions(MMEffect PRIVATE DTD_OWNED_CORE01_SHARE=1)
++endif()
+ target_link_libraries(MMEffect PUBLIC D3DXRuntime)
+ target_link_libraries(MMEffect PRIVATE
+     user32       # Windows, menus and messages
+--- /dev/null
++++ b/include/mikudancestudio/owned_core01_share.hpp
+@@ -0,0 +1,87 @@
++#pragma once
++#ifdef DTD_OWNED_CORE01_SHARE
++#include <Windows.h>
++#include <cstdio>
++#include <cwchar>
++#include <cerrno>
++#include <cstdlib>
++
++namespace mikudancestudio::core01_share {
++struct State {
++    bool initialized{},enabled{},invalid{},notified{},normalBegin{},armed{},opened{},finished{},stream{};
++    unsigned lane{},cr{},dos{};
++    DWORD tid{};
++    FILETIME birth{};
++    wchar_t nonce[33]{},pmm[3][MAX_PATH]{},emm[3][MAX_PATH]{},out[2][MAX_PATH]{};
++};
++inline thread_local State s;
++template<class C> bool Same(const C* a,const C* b) {
++    if(!a||!b)return false;
++    while(*a&&*b){if((*a=='/'?'\\':*a)!=(*b=='/'?'\\':*b))return false;++a;++b;}
++    return *a==*b;
++}
++inline bool Hex(wchar_t c){return (c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f');}
++inline void Setup() {
++    s.initialized=true;
++    wchar_t root[205]{};
++    const DWORD n=GetEnvironmentVariableW(L"DTD_CORE01_SHARE_ROOT",root,205);
++    constexpr wchar_t tag[]=L"\\core01-emm-lock-";
++    constexpr size_t t=(sizeof(tag)/sizeof(tag[0]))-1;
++    if(n<32+t+3||n>=205||root[1]!=L':'||root[2]!=L'\\'||
++       std::wcsncmp(root+n-32-t,tag,t)!=0||
++       GetEnvironmentVariableW(L"DTD_CORE01_SHARE_NONCE",s.nonce,33)!=32)return;
++    for(unsigned i=0;i<n;++i)if(root[i]<32||root[i]>126)return;
++    for(unsigned i=0;i!=32;++i)if(!Hex(s.nonce[i])||!Hex(root[n-32+i]))return;
++    constexpr const wchar_t* files[]={L"seed\\unmapped",L"unlocked\\save-as",L"locked\\save-as"};
++    for(unsigned i=0;i<3;++i) {
++        if(swprintf_s(s.pmm[i],MAX_PATH,L"%ls\\%ls.pmm",root,files[i])<=0||
++           swprintf_s(s.emm[i],MAX_PATH,L"%ls\\%ls.emm",root,files[i])<=0)return;
++    }
++    if(swprintf_s(s.out[0],MAX_PATH,L"%ls\\proof\\attempt-%ls.json",root,s.nonce)<=0||
++       swprintf_s(s.out[1],MAX_PATH,L"%ls\\proof\\return-%ls.json",root,s.nonce)<=0)return;
++    FILETIME unused[3]{};
++    if(!GetProcessTimes(GetCurrentProcess(),&s.birth,&unused[0],&unused[1],&unused[2]))return;
++    s.tid=GetCurrentThreadId();
++    s.enabled=true;
++}
++inline bool Write(unsigned stage,bool stockOk) {
++    FILE* out{};
++    if(_wfopen_s(&out,s.out[stage],L"wbx")!=0||!out)return false;
++    unsigned long long birth=(static_cast<unsigned long long>(s.birth.dwHighDateTime)<<32)|s.birth.dwLowDateTime;
++    int n=std::fprintf(out,
++        "{\"schema\":1,\"nonce\":\"%ls\",\"lane\":%u,\"stage\":%u,\"pid\":%lu,\"tid\":%lu,\"birth\":%llu,"
++        "\"notified\":1,\"begin_dequeue\":1,\"crt\":%u,\"dos\":%u,\"opened\":%u,\"returned\":%u,\"stock_ok\":%u}\n",
++        s.nonce,s.lane,stage,GetCurrentProcessId(),s.tid,birth,s.cr,s.dos,s.stream?1u:0u,stage,stockOk?1u:0u);
++    if(std::fclose(out)!=0||n<=0){DeleteFileW(s.out[stage]);return false;}
++    return true;
++}
++inline void Notify(const wchar_t* pmm) {
++    if(!s.initialized)Setup();
++    if(!s.enabled||s.invalid)return;
++    if(s.notified){s.invalid=true;return;}
++    for(unsigned i=0;i<3;++i)if(Same(pmm,s.pmm[i])){s.lane=i+1;s.notified=true;return;}
++    s.invalid=true;
++}
++inline void FromNormalBegin(const wchar_t* pmm) {
++    if(!s.enabled||s.invalid)return;
++    if(!s.notified||s.normalBegin||!Same(pmm,s.pmm[s.lane-1])){s.invalid=true;return;}
++    s.normalBegin=true;
++}
++inline void Arm(const wchar_t* pmm,const wchar_t* emm) {
++    if(!s.enabled||s.invalid)return;
++    if(!s.notified||!s.normalBegin||s.armed||!Same(pmm,s.pmm[s.lane-1])||
++       !Same(emm,s.emm[s.lane-1])){s.invalid=true;return;}
++    s.armed=true;
++}
++inline bool WantsFopen(const wchar_t* emm){return s.armed&&!s.invalid&&!s.opened&&Same(emm,s.emm[s.lane-1]);}
++inline void Fopen(int cr,unsigned long dos,bool hasStream) {
++    s.opened=true;s.cr=static_cast<unsigned>(cr);s.dos=static_cast<unsigned>(dos);s.stream=hasStream;
++    if(!Write(0,false))s.invalid=true;
++}
++inline void Returned(bool ok) {
++    if(!s.opened||s.invalid||s.finished)return;
++    s.finished=true;
++    if(!Write(1,ok))s.invalid=true;
++}
++}
++#endif
+--- a/third_party/mmeffect/src/mme_host.cpp
++++ b/third_party/mmeffect/src/mme_host.cpp
+@@ -9,6 +9,7 @@
+ // device-state inspection + Exp* host queries, matching the original.
+ #include "mme_host_api.h"
+ #include "mikudancestudio/owned_core01_reopen.hpp"
++#include "mikudancestudio/owned_core01_share.hpp"
+ 
+ #include <cstdio>
+ #include <cstring>
+@@ -180,6 +181,9 @@
+     if (path == nullptr || path[0] == L'\0')
+         return;
+     g_mmh.savedPmmList.push_back(path);
++#ifdef DTD_OWNED_CORE01_SHARE
++    mikudancestudio::core01_share::Notify(path);
++#endif
+ }
+ 
+ void __cdecl MmeHostRecordTextureFile(const wchar_t* path,
+--- a/third_party/mmeffect/src/mmeffect/callbacks.cpp
++++ b/third_party/mmeffect/src/mmeffect/callbacks.cpp
+@@ -40,6 +40,7 @@
+ #include "pass_planner.h"
+ #include "render_snapshot.h"
+ #include "mikudancestudio/owned_core01_reopen.hpp"
++#include "mikudancestudio/owned_core01_share.hpp"
+ #include "sas_exec.h"     // SasExecuteTechnique + the host geometry-draw record
+ 
+ namespace {
+@@ -695,6 +696,9 @@
+ {
+     const wchar_t* pmm = SavedPMMFile();           // [L32-36]
+     while (pmm != nullptr) {
++#ifdef DTD_OWNED_CORE01_SHARE
++        mikudancestudio::core01_share::FromNormalBegin(pmm);
++#endif
+         MmeAutoSaveEmmForPmm(pmm);
+         pmm = SavedPMMFile();
+     }
+--- a/third_party/mmeffect/src/mmeffect/emm_manager.cpp
++++ b/third_party/mmeffect/src/mmeffect/emm_manager.cpp
+@@ -1,6 +1,7 @@
+ // emm_manager.cpp - see emm_manager.h for the byte-verified format contract.
+ #include "emm_manager.h"
+ #include "mikudancestudio/owned_core01_reopen.hpp"
++#include "mikudancestudio/owned_core01_share.hpp"
+ #include <cerrno>
+ 
+ #include <algorithm>
+@@ -948,7 +949,22 @@
+     const std::string display = EmmPathLabel(nativePath);
+     const char* path = display.c_str();
+     FILE* file = nullptr;
++#ifdef DTD_OWNED_CORE01_SHARE
++    const errno_t nativeOpen = _wfopen_s(&file, nativePath, L"wt");
++    if (mikudancestudio::core01_share::WantsFopen(nativePath)) {
++        const DWORD last = GetLastError();
++        const int crErrno = errno;
++        unsigned long dos{};
++        _get_doserrno(&dos);
++        mikudancestudio::core01_share::Fopen(nativeOpen,nativeOpen?dos:0,file!=nullptr);
++        _set_doserrno(dos);
++        errno = crErrno;
++        SetLastError(last);
++    }
++    if (nativeOpen != 0 || file == nullptr) {
++#else
+     if (_wfopen_s(&file, nativePath, L"wt") != 0 || file == nullptr) {
++#endif
+         MmeLogWrite((std::string(kErrOpen) + path).c_str(), 1);
+         return false;
+     }
+@@ -2039,7 +2055,22 @@
+ {
+     if (g_emmAutoSave == 0) return;
+     const std::wstring path = NativeEmmPath(pmmPath);
+-    if (!path.empty()) MmeEmmSaveNative(path.c_str());
++    if (!path.empty()) {
++#ifdef DTD_OWNED_CORE01_SHARE
++        mikudancestudio::core01_share::Arm(pmmPath,path.c_str());
++        const bool stockSaved = MmeEmmSaveNative(path.c_str());
++        const DWORD last = GetLastError();
++        const int crErrno = errno;
++        unsigned long dos{};
++        _get_doserrno(&dos);
++        mikudancestudio::core01_share::Returned(stockSaved);
++        _set_doserrno(dos);
++        errno = crErrno;
++        SetLastError(last);
++#else
++        MmeEmmSaveNative(path.c_str());
++#endif
++    }
+ }
+ 
+ void MmeAutoLoadEmmForPmm(const wchar_t* pmmPath)
