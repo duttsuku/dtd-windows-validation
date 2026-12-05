@@ -1,0 +1,258 @@
+--- a/src/app/timeline_advance.cpp
++++ b/src/app/timeline_advance.cpp
+@@ -72,6 +72,9 @@
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
++#ifdef DTD_VALIDATION_ZERO8_OBSERVE
++#include "mikudancestudio/Zero8Opportunity.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ namespace {
+@@ -313,9 +316,19 @@
+ 
+     // ---- 1. per-model keyframe application (0x4175A8) --------------------
+     mdl::ModelRecord** models = s.ModelSlots();
++#ifdef DTD_VALIDATION_ZERO8_OBSERVE
++    for (int j = 0; j < kModelSlotCount; ++j) {
++        if (models[j] == nullptr) continue;
++        dtd_zero8_observe::Probe probe;
++        if (j == dtd_zero8_observe::kSlot) probe.begin(app,models[j],advance);
++        AdvanceModelKeyframes(models[j], s.PlaybackCursorSeconds(), s.PlaybackPhysicsMode());
++        probe.finish();
++    }
++#else
+     for (int j = 0; j < kModelSlotCount; ++j)
+         if (models[j] != nullptr)
+             AdvanceModelKeyframes(models[j], s.PlaybackCursorSeconds(), s.PlaybackPhysicsMode());
++#endif
+ 
+     if (advance != 0)
+         return; // 0x4175DB
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -46,6 +46,9 @@
+ 
+ #include "mikudancestudio/d3dx_api.hpp"
+ #include "mikudancestudio/model.hpp"
++#ifdef DTD_VALIDATION_ZERO8_OBSERVE
++#include "mikudancestudio/Zero8Opportunity.hpp"
++#endif
+ #include "mikudancestudio/globals.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/mme_bridge.hpp"
+@@ -327,6 +330,9 @@
+ }
+ 
+ void FrameDriver(MMDApp* app) {
++#ifdef DTD_VALIDATION_ZERO8_OBSERVE
++    dtd_zero8_observe::held(app);
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+     // DIAGNOSTIC ONLY: append a tick per pass to prove liveness of the
+     // frame driver in real-time runs (stderr is unavailable in the GUI
+--- a/src/main/winmain.cpp
++++ b/src/main/winmain.cpp
+@@ -24,6 +24,9 @@
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mme_host_api.h"
++#ifdef DTD_VALIDATION_ZERO8_OBSERVE
++#include "mikudancestudio/Zero8Opportunity.hpp"
++#endif
+ 
+ // GetCommandLineW includes argv[0], unlike the ANSI WinMain argument.
+ static const wchar_t* StartupArguments(const wchar_t* line)
+@@ -165,6 +168,9 @@
+         std::fclose(pumpStats);
+ #endif
+ 
++#ifdef DTD_VALIDATION_ZERO8_OBSERVE
++    dtd_zero8_observe::finish();
++#endif
+     if (g_Block != nullptr) {
+         MMDApp* victim = g_Block;
+         ShutdownCleanup(g_Block); // 0x462C40
+--- /dev/null
++++ b/include/mikudancestudio/Zero8Opportunity.hpp
+@@ -0,0 +1,179 @@
++#pragma once
++#include <Windows.h>
++#include <cstdint>
++#include <cstring>
++#include <cwchar>
++#include "mikudancestudio/mmd_app.hpp"
++#include "mikudancestudio/model.hpp"
++
++namespace mikudancestudio::dtd_zero8_observe {
++#pragma pack(push,1)
++struct Counts {
++    std::uint32_t n, full, tail, nonzero, allZero, headZero, terminal;
++};
++struct Row {
++    std::int64_t qpc;
++    std::uint32_t rawCursor,role,band; // 0 final, 1 catch-up, 2 held heartbeat
++    Counts bone,morph;
++};
++struct Head {
++    char magic[8],nonce[32];
++    std::uint32_t pid,tid,mode,count;
++    std::int64_t frequency;
++};
++#pragma pack(pop)
++static_assert(sizeof(Counts)==28&&sizeof(Row)==76&&sizeof(Head)==64);
++inline constexpr unsigned kRows=1024, kBones=257, kSlot=0;
++struct Config {
++    wchar_t model[256]{},motion[256]{},out[256]{};
++    char nonce[32]{};
++    std::uint32_t mode{};
++    std::int64_t rate{};
++    bool good{};
++};
++inline bool file(const wchar_t* p,DWORD length) noexcept {
++    WIN32_FILE_ATTRIBUTE_DATA x{};
++    return GetFileAttributesExW(p,GetFileExInfoStandard,&x)&&
++           !(x.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&
++           x.nFileSizeHigh==0&&x.nFileSizeLow==length;
++}
++inline constexpr DWORD motionSize[5]={57350,57350,60458,60458,85322};
++inline const Config& cfg() noexcept {
++    static const Config x=[]() noexcept {
++        Config c{};
++        wchar_t root[200]{}, mode[2]{}, nonce[33]{};
++        if(GetEnvironmentVariableW(L"DTD_ZERO8_OBS_MODE",mode,2)!=1 || mode[0]<L'0'||mode[0]>L'4'||
++           GetEnvironmentVariableW(L"DTD_ZERO8_OBS_NONCE",nonce,33)!=32) return c;
++        const DWORD n=GetEnvironmentVariableW(L"DTD_ZERO8_OBS_CASE",root,200);
++        if(n<4||n>=200||root[1]!=L':'||root[2]!=L'\\'||root[n-1]==L'\\'||
++           std::wcsstr(root+3,L"..")||std::wcsstr(root+3,L"/")) return c;
++        if(!((root[0]>=L'A'&&root[0]<=L'Z')||(root[0]>=L'a'&&root[0]<=L'z'))) return c;
++        bool nz=false;
++        for(unsigned j=0;j<32;++j){
++            if(!((nonce[j]>=L'0'&&nonce[j]<=L'9')||(nonce[j]>=L'a'&&nonce[j]<=L'f')))return c;
++            c.nonce[j]=static_cast<char>(nonce[j]);nz|=nonce[j]!=L'0';
++        }
++        if(!nz)return c;
++        c.mode=static_cast<unsigned>(mode[0]-L'0');
++        const wchar_t* files[5]={L"\\opportunity-4-cluster.vmd",L"\\opportunity-4-spread.vmd",
++            L"\\opportunity-32-cluster.vmd",L"\\opportunity-32-spread.vmd",L"\\opportunity-dense.vmd"};
++        auto join=[&](auto& target,const wchar_t* leaf){
++            std::wmemcpy(target,root,n);std::wmemcpy(target+n,leaf,std::wcslen(leaf)+1);
++        };
++        join(c.model,L"\\pose-lab-256.pmx");join(c.motion,files[c.mode]);join(c.out,L"\\zero8-opportunity.bin");
++        const DWORD attrs=GetFileAttributesW(root);
++        if(attrs==INVALID_FILE_ATTRIBUTES||!(attrs&FILE_ATTRIBUTE_DIRECTORY)||(attrs&FILE_ATTRIBUTE_REPARSE_POINT)||
++           !file(c.model,65399)||!file(c.motion,motionSize[c.mode]))return c;
++        if(GetFileAttributesW(c.out)!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND)return c;
++        LARGE_INTEGER q{};
++        if(!QueryPerformanceFrequency(&q)||q.QuadPart<=0)return c;
++        c.rate=q.QuadPart;c.good=true;return c;
++    }();
++    return x;
++}
++inline bool exact(const wchar_t* x,const wchar_t* y) noexcept {
++    const auto n=std::wcslen(y);
++    return n&&n<256&&x[n]==0&&CompareStringOrdinal(x,static_cast<int>(n),y,static_cast<int>(n),TRUE)==CSTR_EQUAL;
++}
++inline bool path(const wchar_t* x,const wchar_t* y) noexcept {
++    if(exact(x,y))return true;
++    const auto* leaf=std::wcsrchr(y,L'\\');
++    if(!leaf||!exact(x,leaf+1))return false;
++    wchar_t absolute[256]{};
++    const DWORD n=GetFullPathNameW(x,256,absolute,nullptr);
++    return n&&n<256&&exact(absolute,y);
++}
++inline Row rows[kRows]{};
++inline unsigned count{},tid{};
++inline bool loss{}, sawPlay{}, heldEpoch{};
++inline std::int64_t lastHold{};
++inline mdl::ModelRecord* original{};
++inline unsigned char* originalFlags{};
++inline bool scope(MMDApp* app,mdl::ModelRecord* m) noexcept {
++    const auto& c=cfg();
++    if(!c.good||loss||!app||!m||app->FrameStepPlayback()!=0||app->RecordingWindow()!=nullptr||
++       app->ModelSlot(kSlot)!=m||m->boneCount!=kBones||m->vertexCount!=1024||m->morphCount!=0||
++       !m->boneTrackActive||!path(m->path,c.model))return false;
++    unsigned models=0;
++    for(int i=0;i<kModelSlotCount;++i)models+=app->ModelSlot(i)!=nullptr;
++    if(models!=1)return false;
++    const auto caller=GetCurrentThreadId();
++    if(caller!=GetWindowThreadProcessId(app->MainWindow(),nullptr)||(tid&&tid!=caller))return false;
++    if(original&&(m!=original||m->boneTrackActive!=originalFlags)){loss=true;return false;}
++    if(!original){original=m;originalFlags=m->boneTrackActive;}
++    tid=caller;return true;
++}
++inline bool clock_now(std::int64_t& t) noexcept {
++    LARGE_INTEGER x{};
++    if(!QueryPerformanceCounter(&x)||x.QuadPart<=0||(count&&x.QuadPart<rows[count-1].qpc)){
++        loss=true;return false;
++    }
++    t=x.QuadPart;return true;
++}
++inline bool append(const Row& r) noexcept {
++    if(count>=kRows){loss=true;return false;}
++    rows[count++]=r;return true;
++}
++struct Probe {
++    MMDApp* app{};
++    mdl::ModelRecord* model{};
++    std::uint32_t role{},band{},cursor{};
++    std::int64_t entryClock{};
++    unsigned char before[kBones]{};
++    void begin(MMDApp* a,mdl::ModelRecord* m,int advance) noexcept {
++        if(!a->PlaybackActive()||(advance!=0&&advance!=1)||!scope(a,m))return;
++        const float cur=a->PlaybackCursorSeconds();
++        // Float predicates only select diagnostics. No math enters stock pose.
++        if(cur>=12.0f/30 && cur<=24.0f/30) band=1;
++        else if(cur>=38.0f/30 && cur<=46.0f/30) band=2;
++        else if(cur>=65.0f/30 && cur<=105.0f/30) band=3;
++        else return;
++        if(!clock_now(entryClock)) return;
++        app=a;model=m;role=static_cast<std::uint32_t>(advance);
++        std::memcpy(&cursor,&cur,4);
++        std::memcpy(before,m->boneTrackActive,kBones);
++    }
++    void finish() noexcept {
++        if(!model)return;
++        const unsigned char* after=model->boneTrackActive;
++        if(app->ModelSlot(kSlot)!=model||after!=originalFlags||!app->PlaybackActive()||model->boneCount!=kBones){
++            loss=true;return;
++        }
++        Counts b{kBones,kBones/8,kBones%8,0,0,0,0};
++        for(unsigned j=0;j<kBones;++j){
++            if(before[j]) {++b.nonzero;if(!after[j])++b.terminal;}
++            else if(after[j]){loss=true;return;}
++        }
++        for(unsigned j=0;j+8<=kBones;j+=8){
++            std::uint64_t word;std::memcpy(&word,before+j,8);
++            b.headZero+=before[j]==0;b.allZero+=word==0;
++        }
++        sawPlay=true;heldEpoch=false;
++        append(Row{entryClock,cursor,role,band,b,{}});
++    }
++};
++inline void held(MMDApp* app) noexcept {
++    if(!sawPlay||app->PlaybackActive()||!scope(app,app->ModelSlot(kSlot)))return;
++    std::int64_t q{};
++    if(!clock_now(q))return;
++    if(heldEpoch&&q-lastHold<cfg().rate/10)return;
++    heldEpoch=true;lastHold=q;
++    append(Row{q,0,2,0,{},{}});
++}
++inline bool emit(HANDLE f,const void* p,DWORD n) noexcept {
++    DWORD w{};return WriteFile(f,p,n,&w,nullptr)&&w==n;
++}
++inline void finish() noexcept {
++    const auto& c=cfg();
++    if(!c.good||!sawPlay||loss||!count||tid!=GetCurrentThreadId()||
++       !file(c.model,65399)||!file(c.motion,motionSize[c.mode]))return;
++    const auto out=CreateFileW(c.out,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++    if(out==INVALID_HANDLE_VALUE)return;
++    Head h{{'D','T','D','Z','8','O','B','1'},{},GetCurrentProcessId(),tid,c.mode,count,c.rate};
++    std::memcpy(h.nonce,c.nonce,32);
++    constexpr char end[8]={'D','T','D','Z','8','E','N','D'};
++    if(emit(out,&h,sizeof h)&&emit(out,rows,count*sizeof(Row))&&FlushFileBuffers(out))
++        (void)emit(out,end,sizeof end);
++    CloseHandle(out);
++}
++}

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe,[switch]$OwnedZero8Opportunity)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -67,6 +67,13 @@ if ($VmdPackedProbe) {
         git -C $Source apply $p
     }
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_PACKED_BONES=1 DTD_VALIDATION_VMD_PACKED_EVIDENCE=1)"
+}
+if ($OwnedZero8Opportunity) {
+    if ($ResidualProbe -or $OwnedVmdProbe) { throw 'Choose native opportunity observation without other traces.' }
+    $p=Join-Path $Root 'diagnostics/zero8-opportunity.patch'
+    git -C $Source apply --check --whitespace=error $p
+    git -C $Source apply --whitespace=error $p
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_ZERO8_OBSERVE=1)`ntarget_compile_definitions(MikuDanceStudio PRIVATE DTD_VALIDATION_ZERO8_OBSERVE=1)"
 }
 if ($VmdBoundaryProbe) {
     if (!$VmdPackedProbe) { throw 'Packed boundary requires both owned observers.' }
