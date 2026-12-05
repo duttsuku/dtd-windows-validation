@@ -81,6 +81,14 @@ public static class DtdOwnedVmdReadout {
     return Double.TryParse(t,NumberStyles.AllowLeadingSign|NumberStyles.AllowDecimalPoint,
        CultureInfo.InvariantCulture,out x)&&!Double.IsInfinity(x)&&!Double.IsNaN(x);
  }
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h,StringBuilder name,int capacity);
+ public static bool KnownPickerClosing(IntPtr editor,IntPtr original,uint pid,uint tid) {
+    uint owner;
+    if (original==IntPtr.Zero || GetForegroundWindow()!=original || IsWindowVisible(original) ||
+        GetWindowThreadProcessId(original,out owner)!=tid || owner!=pid || GetWindow(original,4)!=editor) return false;
+    var name=new StringBuilder(32);
+    return GetClassName(original,name,name.Capacity)>0 && name.ToString()=="#32770";
+ }
  // Called only while waiting between the owned picker close and next stage.
  public static bool IsOtherOwnedModal(IntPtr editor,uint pid) {
     IntPtr h=GetForegroundWindow();uint owner;

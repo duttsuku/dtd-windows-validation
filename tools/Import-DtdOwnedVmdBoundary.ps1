@@ -89,7 +89,11 @@ function Import-DtdOwnedVmdOnly {
           Start-Sleep -Milliseconds 25
           $pending=[DtdCpuWindow]::FindMotionPicker($Window,$id)
           if ($pending -ne [IntPtr]::Zero -and $pending -ne $picker) { throw 'owned_motion_picker_replaced_or_warning' }
-          if ($pending -eq [IntPtr]::Zero -and [DtdOwnedVmdReadout]::IsOtherOwnedModal($Window,$id)) { throw 'motion_import_modal_rejected' }
+          if ($pending -eq [IntPtr]::Zero -and [DtdOwnedVmdReadout]::KnownPickerClosing($Window,$picker,$id,$tid)) {
+             $pending=$picker
+          } elseif ($pending -eq [IntPtr]::Zero -and [DtdOwnedVmdReadout]::IsOtherOwnedModal($Window,$id)) {
+             throw 'motion_import_distinct_dialog_rejected'
+          }
        } until ($pending -eq [IntPtr]::Zero -or $wait.Elapsed.TotalSeconds -ge $ImportTimeoutSeconds)
        if ($pending -ne [IntPtr]::Zero) { throw 'owned_motion_picker_timeout' }
        # A successful bounded synchronous state query drains past the file picker dispatch.
