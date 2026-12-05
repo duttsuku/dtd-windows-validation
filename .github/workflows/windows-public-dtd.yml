@@ -1,8 +1,8 @@
-name: Public DTD owned VMD packed record read comparison
+name: Public DTD packed VMD valid name boundary restoration
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-vmd-packed-20261205]
+    branches: [diagnostics/night-vmd-boundary-20261205]
 permissions:
   contents: read
 jobs:
@@ -26,7 +26,7 @@ jobs:
         shell: pwsh
         run: |
           python ./tools/pump_parse.py --self-test
-          python ./tools/check_packed_vmd_tape.py
+          python ./tools/check_boundary_vmd_tape.py
           $case = Join-Path $env:RUNNER_TEMP ('dtd-vmd-preflight-'+[guid]::NewGuid().ToString('N'))
           try {
             $null = python ./tools/make_owned_vmd_fixtures.py $case
@@ -35,7 +35,7 @@ jobs:
             if (Test-Path -LiteralPath $case) { Remove-Item -LiteralPath $case -Recurse -Force }
           }
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedVmdPacked.ps1','tools/Import-DtdOwnedVmdOnly.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedVmdBoundary.ps1','tools/Import-DtdOwnedVmdBoundary.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -43,7 +43,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedVmdProbe -VmdPackedProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedVmdProbe -VmdPackedProbe -VmdBoundaryProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -59,6 +59,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Compare read / decode while holding native key registration fixed
+      - name: Verify known valid full-name cursor restoration and child state
         shell: pwsh
-        run: ./tools/Run-OwnedVmdPacked.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedVmdBoundary.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

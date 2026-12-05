@@ -479,7 +479,7 @@ function Start-DtdMatchedChild {
    if ($ResidualScout) {
     $env:DTD_OWNED_PIPELINE_TAPE=$posePath
     $env:DTD_VALIDATION_PUMP_TRACE_FILE=Join-Path (Split-Path -Parent $posePath) 'pump.csv'
-   $env:DTD_VALIDATION_PUMP_DETAIL=if ($env:DTD_VMD_TAPE -ceq '1') {'0'} else {'1'}
+   $env:DTD_VALIDATION_PUMP_DETAIL=if ($env:DTD_VMD_TAPE -ceq '1' -or $env:DTD_VMD_PACKED_BOUNDARY_TAPE -ceq '1') {'0'} else {'1'}
    if ($env:DTD_DIRECT_THREAD_PROBE -ceq '1') { $env:DTD_OWNED_ADAPTER_TAPE=Join-Path (Split-Path -Parent $posePath) 'adapter.csv' }
    } else { $env:DTD_VALIDATION_POSE_TRACE_FILE=$posePath }
    if ($PoseCycles) { $env:DTD_VALIDATION_POSE_CYCLES='1' }
@@ -1074,6 +1074,18 @@ try {
  if ($PoseDirectory -and !$CpuGrid) {
   $poseWindow=Measure-EmptyDtd $app $hwnd
   return
+ }
+ if ($CpuGrid -and $env:DTD_VMD_PACKED_BOUNDARY_TAPE -ceq '1') {
+   if (!$ResidualScout -or !$PmxCpuOnly -or !$PoseDirectory -or $VerifyPmxMarker -or $OneWorkerControl -or
+       (Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash.ToLowerInvariant() -cne '3a1063587d5061e97f1d2d31e930da8ab777f798b14e07947f26e9b1d6a9048d' -or
+       $env:DTD_VMD_PACKED_BOUNDARY_OUTPUT -cne (Join-Path $poseDir.FullName 'vmd-boundary.bin') -or
+       $env:DTD_VMD_TAPE -ceq '1' -or $env:DTD_VMD_TAIL_HINT -ceq '1' -or $env:DTD_VMD_PACKED_TAPE -ceq '1') {
+       throw 'Owned boundary VMD requires dedicated sources and stock tail mode.'
+   }
+   . (Join-Path $PSScriptRoot 'Import-DtdOwnedVmdBoundary.ps1')
+   $vmdWitness=Import-DtdOwnedVmdOnly -Editor $app -Window $hwnd -Motion $CpuMotion
+   $poseWindow=@{pid=$vmdWitness.pid;window_tid=$vmdWitness.ui_tid;process_created_100ns=$vmdWitness.process_created_100ns;vmd_import=$vmdWitness}
+   return
  }
  if ($CpuGrid -and $env:DTD_VMD_TAPE -ceq '1') {
    if (!$ResidualScout -or !$PmxCpuOnly -or !$PoseDirectory -or $VerifyPmxMarker -or $OneWorkerControl -or

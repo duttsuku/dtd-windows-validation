@@ -1,0 +1,32 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -69,6 +69,9 @@
+ #include "mikudancestudio/globals.hpp"
+ #if defined(DTD_VALIDATION_VMD_PACKED_EVIDENCE) && defined(DTD_VALIDATION_VMD_PACKED_BONES) && defined(DTD_VALIDATION_VMD_BONE_TAPE) && defined(DTD_VALIDATION_VMD_TAIL_HINT)
+ #include "mikudancestudio/VmdPackedEvidence.hpp"
++#endif
++#if defined(DTD_VALIDATION_VMD_PACKED_BOUNDARY) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++#include "mikudancestudio/VmdPackedBoundary.hpp"
+ #endif
+ #include "mikudancestudio/model.hpp"
+ #ifdef DTD_VALIDATION_VMD_PACKED_BONES
+@@ -428,6 +431,9 @@
+ #ifdef DTD_VALIDATION_VMD_PACKED_BONES
+     vmd_packed_trial::Reader packedBoneReader(fileHandle,ver==2,boneKeyCount);
+ #endif
++#if defined(DTD_VALIDATION_VMD_PACKED_BOUNDARY) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    vmd_boundary::Tape boundaryTape(fileHandle,ver==2,boneKeyCount,model);
++#endif
+     // bone keys
+     mdl::BoneClipboardRecord boneRecord{};
+     unsigned char boneOk = 1;
+@@ -522,6 +528,9 @@
+ #if defined(DTD_VALIDATION_VMD_PACKED_EVIDENCE) && defined(DTD_VALIDATION_VMD_PACKED_BONES) && defined(DTD_VALIDATION_VMD_BONE_TAPE) && defined(DTD_VALIDATION_VMD_TAIL_HINT)
+     packedEvidence.finish(boneOk!=0,packedBoneReader.packed_records(),packedBoneReader.complete(),
+                           tailTrial.tape_hits(),tailTrial.tape_admitted());
++#endif
++#if defined(DTD_VALIDATION_VMD_PACKED_BOUNDARY) && defined(DTD_VALIDATION_VMD_PACKED_BONES)
++    boundaryTape.finish(model,packedBoneReader,boneOk!=0);
+ #endif
+     ResetMorphKeyCursor(model);
+ 
