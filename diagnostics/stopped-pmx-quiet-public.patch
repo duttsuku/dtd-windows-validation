@@ -1,0 +1,643 @@
+--- a/src/app/frame_modes.cpp
++++ b/src/app/frame_modes.cpp
+@@ -4,8 +4,9 @@
+ // code in ViewportToolAction. Undo snapshots belong to the press edge;
+ // box-selection readouts and the active bone are finalized on release.
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/vb_paused_probe.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+ #include <Windows.h>
+ 
+ #include <algorithm>
+@@ -60,8 +61,11 @@
+ namespace {
+ 
+ void PollKey(MMDApp* app, std::int32_t& keyState, int virtualKey) {
+     const std::int32_t oldState = keyState;
++#ifdef DTD_STOPPED_PMX_PROBE
++    const auto dtdGateBefore=app->state.messageSeen;
++#endif
+     const bool down = (GetKeyState(virtualKey) & 0x8000) != 0;
+     std::int32_t state = 0;
+     if (down)
+         state = oldState == 0 ? 1 : 3;
+@@ -69,8 +73,12 @@
+         state = 2;
+     keyState = state;
+     if (state == 1 || state == 2)
+         app->state.messageSeen = 1;
++#ifdef DTD_STOPPED_PMX_PROBE
++    vb_pause::note_key(app,virtualKey==VK_SHIFT,oldState,state,down,
++        dtdGateBefore,app->state.messageSeen);
++#endif
+ }
+ 
+ float DragScale(MMDApp* app) {
+     if (app->ShiftModifierActive())
+@@ -572,8 +580,11 @@
+     HWND active = app->FloatingWindow();
+     if (active == nullptr)
+         active = app->state.hwnd;
+     app->ViewportInputActive() = static_cast<std::uint8_t>(GetForegroundWindow() == active);
++#ifdef DTD_STOPPED_PMX_PROBE
++    vb_pause::note_foreground(app,app->ViewportInputActive()!=0);
++#endif
+     const ViewportToolAction operation = ViewportToolAtPoint(app);
+     BeginOrEndViewportToolDrag(app, operation);
+     if (app->ViewportInputActive() == 0)
+         return;
+--- a/src/main/winmain.cpp
++++ b/src/main/winmain.cpp
+@@ -13,8 +13,9 @@
+ //   5. WM_QUIT -> ShutdownCleanup (0x462C40) -> free(Block), Block = 0.
+ // ===========================================================================
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/vb_paused_probe.hpp"
+ #include <Windows.h>
+ #include <timeapi.h> // timeGetTime (excluded by WIN32_LEAN_AND_MEAN)
+ #include <new>
+ 
+@@ -85,9 +86,17 @@
+ #endif
+     while (msg.message != WM_QUIT) { // 18
+         if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
+             TranslateMessage(&msg);
++#ifdef DTD_STOPPED_PMX_PROBE
++            {
++                vb_pause::QueuedDispatch dtdDispatch(g_Block,msg.hwnd,msg.message,
++                    static_cast<vb_pause::UL>(msg.wParam),static_cast<vb_pause::UL>(msg.lParam));
++#endif
+             DispatchMessageA(&msg);
++#ifdef DTD_STOPPED_PMX_PROBE
++            }
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+             if (pumpStats != nullptr)
+                 ++statsMsgs;
+ #endif
+@@ -131,8 +140,11 @@
+ 
+ #ifdef MIKUDANCESTUDIO_DIAG
+             DWORD pumpT0 = pumpStats != nullptr ? timeGetTime() : 0;
+ #endif
++#ifdef DTD_STOPPED_PMX_PROBE
++            vb_pause::DirectWinMain dtdMain(g_Block);
++#endif
+             FrameDriver(g_Block); // 0x46B090
+ #ifdef MIKUDANCESTUDIO_DIAG
+             if (pumpStats != nullptr) {
+                 statsPumpMs += timeGetTime() - pumpT0;
+--- a/src/window/wndproc.cpp
++++ b/src/window/wndproc.cpp
+@@ -28,8 +28,9 @@
+ //   WM_MOUSEWHEEL  -> sub_44BD70
+ // ===========================================================================
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/vb_paused_probe.hpp"
+ #include "mikudancestudio/menu_commands.h"
+ #include <Windows.h>
+ #include <stdio.h>
+ #include <cstdlib>
+@@ -62,9 +63,17 @@
+ 
+ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+     MMDApp* app = g_Block;
+     auto& s = *app;
++#ifdef DTD_STOPPED_PMX_PROBE
++    const auto dtdGateBefore=s.MessageSeen();
++#endif
+     s.MessageSeen() = 1; // 658796
++#ifdef DTD_STOPPED_PMX_PROBE
++    vb_pause::record_wnd(app,hwnd,s.state.hwnd,msg,
++        static_cast<vb_pause::UL>(wParam),static_cast<vb_pause::UL>(lParam),
++        dtdGateBefore,s.MessageSeen());
++#endif
+ 
+     if (msg <= WM_COMMAND /*0x111*/) {
+         if (msg == WM_COMMAND) {
+             CommandDispatch(reinterpret_cast<HWND>(lParam),
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -35,8 +35,9 @@
+ //      the physics simulation blocks (0x46F7FF..0x46FEB8, physics_frame.cpp)
+ // =========================================================================//
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/vb_paused_probe.hpp"
+ #include <Windows.h>
+ #include <d3d9.h>
+ 
+ #include <cstdint>
+@@ -326,8 +327,15 @@
+     RefreshMainWindowViewport(app); // 0x460417
+ }
+ 
+ void FrameDriver(MMDApp* app) {
++#ifdef DTD_STOPPED_PMX_PROBE
++    vb_pause::Loop dtdPauseLoop(app,app->PlaybackActive() != 0,
++        app->RecordingWindow()!=nullptr || app->FloatingWindow()!=nullptr ||
++        app->FullscreenMode()!=0 || app->state.frameStepPlayback!=0 ||
++        app->EnglishNameDialog()!=nullptr, app->FrameVolumeControlEnabled()!=0,
++        static_cast<vb_pause::U>(app->state.currentFrame));
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+     // DIAGNOSTIC ONLY: append a tick per pass to prove liveness of the
+     // frame driver in real-time runs (stderr is unavailable in the GUI
+     // subsystem).
+@@ -596,8 +604,11 @@
+             } else {
+                 RECT r = s.ViewportRect(); // 0xA0D40
+                 hr = mme::Present(app, device, &r, &r, static_cast<HWND>(s.Hwnd()), nullptr);
+             }
++#ifdef DTD_STOPPED_PMX_PROBE
++            vb_pause::present(hr == D3D_OK);
++#endif
+             if (hr == D3DERR_DEVICELOST) {
+                 // x64 0x4570B3..0x457139: only NOTRESET ends the wait;
+                 // messages are dispatched during fullscreen recovery only.
+                 while (s.Renderer()->device->TestCooperativeLevel() != D3DERR_DEVICENOTRESET) {
+--- a/src/render/frame_scene.cpp
++++ b/src/render/frame_scene.cpp
+@@ -7,8 +7,9 @@
+ // call graph and are intentionally not approximated here.
+ // ===========================================================================
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/vb_paused_probe.hpp"
+ #include <Windows.h>
+ #include <d3d9.h>
+ 
+ #include <cstdio>
+@@ -321,13 +322,26 @@
+ 
+     // 0x46DB41: the whole block - per-model VB update (inner gate
+     // app+0xA0665 == 0) AND the Clear - runs only when app+0xA0D6C
+     // (messageSeen) != 0; frames without a message leave both untouched.
++#ifdef DTD_STOPPED_PMX_PROBE
++    if (vb_pause::row()) {
++        const auto* m=app->ModelSlot(0);
++        if (m && m->loadComplete!=0 && m->physicsMode==2 && m->vertexCount==vb_pause::VertexCount)
++            vb_pause::scene(device, app->state.messageSeen, app->state.accessoryEditDialogOpen!=0,
++                m, m->vertexBuffer, m->vertexBuffer2);
++        else vb_pause::scene(device, app->state.messageSeen, app->state.accessoryEditDialogOpen!=0,
++                nullptr, nullptr, nullptr);
++    }
++#endif
+     if (app->state.messageSeen == 0)
+         return;
+     if (app->state.accessoryEditDialogOpen == 0) {
+         for (int slot = 0; slot < kModelSlotCount; ++slot) {
+             auto* model = app->ModelSlot(slot);
++#ifdef DTD_STOPPED_PMX_PROBE
++            if(model)vb_pause::other(model);
++#endif
+             if (model != nullptr)
+                 UpdateModelVertexBuffers(app, model, reinterpret_cast<const float*>(&frameWorld));
+         }
+     }
+@@ -346,8 +360,11 @@
+     if (FAILED(mme::BeginScene(app, device)))
+         return;
+ 
+     const bool effectRenderer = UseEffectModelRenderer(app);
++#ifdef DTD_STOPPED_PMX_PROBE
++    vb_pause::effect(effectRenderer);
++#endif
+     if (effectRenderer)
+         RenderShadowMap(app, reinterpret_cast<const float*>(&frameWorld));
+ 
+     // 0x46DDF6..0x46DE5F is deliberately a loop: render callbacks may add
+--- a/src/model/model_skinning.cpp
++++ b/src/model/model_skinning.cpp
+@@ -15,8 +15,9 @@
+ // ===========================================================================
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
+ #if defined(_M_IX86)
++#include "mikudancestudio/vb_paused_probe.hpp"
+ #include "mikudancestudio/mmd_math.hpp"
+ #endif
+ #include <Windows.h>
+ #include <d3d9.h>
+@@ -655,9 +656,22 @@
+ // buffers untouched that frame. The frame edge scale is the same
+ // camera-distance value the PMD path uses (x64 computes it once for both).
+ void UpdatePmxModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const float frameWorld[16]) {
+     mdl::ModelRecord& state = *model;
++#ifdef DTD_STOPPED_PMX_PROBE
++    const bool dtdOwned=vb_pause::update(model,state.vertexCount,state.pmxAdditionalUvCount,
++        state.vertexBuffer,state.vertexBuffer2);
++    float dtdEdge=0;
++#endif
++#ifdef DTD_STOPPED_PMX_PROBE
++    {
++        vb_pause::PartScope dtdMorph(dtdOwned,vb_pause::Morph);
++#endif
+     ApplyPmxVertexMorphs(model);
++#ifdef DTD_STOPPED_PMX_PROBE
++        (void)dtdMorph.result(true);
++    }
++#endif
+ 
+     const unsigned int additionalUv = state.pmxAdditionalUvCount;
+     if (additionalUv > 4)
+         return;
+@@ -670,16 +684,43 @@
+     const UINT count = state.vertexCount;
+     const UINT stride = 32 + 16 * additionalUv;
+     mdl::SkinnedVertexBase* mainVertices = nullptr;
+     mdl::EdgeVertex* edgeVertices = nullptr;
++#ifdef DTD_STOPPED_PMX_PROBE
++    HRESULT dtdMainResult;
++    {
++        vb_pause::PartScope part(dtdOwned,vb_pause::MainLock);
++        dtdMainResult=mainVb->Lock(0, stride * count, reinterpret_cast<void**>(&mainVertices), 0);
++        (void)part.result(dtdMainResult == D3D_OK);
++    }
++    if (FAILED(dtdMainResult))
++#else
+     if (FAILED(mainVb->Lock(0, stride * count, reinterpret_cast<void**>(&mainVertices), 0)))
+-        return;
++#endif
++        return;
++#ifdef DTD_STOPPED_PMX_PROBE
++    HRESULT dtdEdgeResult;
++    {
++        vb_pause::PartScope part(dtdOwned,vb_pause::EdgeLock);
++        dtdEdgeResult=edgeVb->Lock(0, 16 * count, reinterpret_cast<void**>(&edgeVertices), 0);
++        (void)part.result(dtdEdgeResult == D3D_OK);
++    }
++    if (FAILED(dtdEdgeResult)) {
++#else
+     if (FAILED(edgeVb->Lock(0, 16 * count, reinterpret_cast<void**>(&edgeVertices), 0))) {
++#endif
+         mainVb->Unlock();
+         return;
+     }
+ 
++#ifdef DTD_STOPPED_PMX_PROBE
++    {
++        vb_pause::PartScope dtdSkin(dtdOwned,vb_pause::Skin);
++#endif
+     const float edgeDistance = PmdEdgeDistance(app, model, frameWorld);
++#ifdef DTD_STOPPED_PMX_PROBE
++        dtdEdge=edgeDistance;
++#endif
+     const bool opaqueEdge = app->state.selfShadowEnabled != 0;
+     switch (additionalUv) {
+     case 0:
+         SkinPmx<0>(model, edgeDistance, opaqueEdge, edgeVertices,
+@@ -701,11 +742,28 @@
+         SkinPmx<4>(model, edgeDistance, opaqueEdge, edgeVertices,
+                    reinterpret_cast<mdl::SkinnedVertex<4>*>(mainVertices));
+         break;
+     }
++#ifdef DTD_STOPPED_PMX_PROBE
++        (void)dtdSkin.result(state.pmxVertices && model->boneTable && model->materials);
++    }
++    if(dtdOwned && state.pmxVertices && model->boneTable && state.boneCount>0){
++        auto h=vb_pause::mix(2166136261u,state.vertexCount);
++        for(int k=0;k<16;++k)h=vb_pause::mix(h,vb_pause::bits(model->boneTable[0].matInit[k]));
++        for(int k=0;k<3;++k)h=vb_pause::mix(h,vb_pause::bits(state.pmxVertices[count/2].position[k]));
++        if(state.morphCount>0 && model->morphs)h=vb_pause::mix(h,vb_pause::bits(model->morphs[0].value));
++        h=vb_pause::mix(h,app->state.selfShadowEnabled!=0);
++        vb_pause::hint(true,h,dtdEdge);
++    }
++#endif
+     DumpModelVertexBuffers(app, model, mainVertices, edgeVertices, count, stride);
++#ifdef DTD_STOPPED_PMX_PROBE
++    {vb_pause::PartScope part(dtdOwned,vb_pause::MainUnlock);(void)part.result(mainVb->Unlock()==D3D_OK);}
++    {vb_pause::PartScope part(dtdOwned,vb_pause::EdgeUnlock);(void)part.result(edgeVb->Unlock()==D3D_OK);}
++#else
+     mainVb->Unlock();
+     edgeVb->Unlock();
++#endif
+ }
+ 
+ } // namespace
+ 
+--- a/src/render/device_reset.cpp
++++ b/src/render/device_reset.cpp
+@@ -18,8 +18,9 @@
+ // src/app/late_ports.cpp was removed; this is the single definition now.
+ // ===========================================================================
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/vb_paused_probe.hpp"
+ #include "mikudancestudio/menu_commands.h"
+ #include <Windows.h>
+ #include <d3d9.h>
+ 
+@@ -43,8 +44,11 @@
+ 
+ } // namespace
+ 
+ void PostDeviceReset(MMDApp* app) {
++#ifdef DTD_STOPPED_PMX_PROBE
++    vb_pause::invalidate_device();
++#endif
+     ReleaseSubSlot(app->CaptureTexture());       // 0x440DC8
+     ReleaseSubSlot(app->AviBackgroundTexture()); // 0x440DE0
+     ReleaseSubSlot(app->AviBackgroundSurface()); // 0x440DF8
+     ReleaseSubSlot(app->CaptureRenderTarget());  // 0x440E10
+--- a/src/model/model_dispose.cpp
++++ b/src/model/model_dispose.cpp
+@@ -23,8 +23,9 @@
+ // loaded models; this function does not reset scalar counts or defaults.
+ // ===========================================================================
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/vb_paused_probe.hpp"
+ #include <Windows.h>
+ #include <d3d9.h>
+ 
+ #include <cstdint>
+@@ -204,8 +205,11 @@
+     delete[] model.boneOrderTable;
+     model.boneOrderTable = nullptr;
+ 
+     // ---- D3D pool objects (vertex/index buffers) ---------------------------
++#ifdef DTD_STOPPED_PMX_PROBE
++    vb_pause::invalidate_model();
++#endif
+     ReleaseCom(model.vertexBuffer2);
+     ReleaseCom(model.vertexBuffer);
+     ReleaseCom(model.indexBuffer);
+ 
+--- /dev/null
++++ b/include/mikudancestudio/vb_paused_probe.hpp
+@@ -0,0 +1,271 @@
++#pragma once
++// Authored validation transport for public upstream; ordinary build logic is unchanged.
++#ifdef DTD_STOPPED_PMX_PROBE
++#include <Windows.h>
++#include <atomic>
++#include <cstdint>
++#include <cstring>
++#include <cwchar>
++#include <memory>
++#include <new>
++
++namespace mikudancestudio::vb_pause {
++using U=std::uint32_t;
++using L=std::int64_t;
++using UL=std::uint64_t;
++constexpr U Capacity=160000;
++constexpr U VertexCount=24576;
++enum Phase : U { Morph, MainLock, EdgeLock, Skin, MainUnlock, EdgeUnlock, Count };
++enum Flags : U { Playing=1, NonMain=2, LowPowerGate=4, SceneVisited=8, Dialog=16,
++                 PresentAttempt=32, PresentOk=64, EffectKnown=128, EffectRoute=256,
++                 Reentered=512, EpochChanged=1024, OtherModel=2048, OwnedCandidate=4096 };
++#pragma pack(push,1)
++struct Part { L begin{},end{},ui100ns{-1}; U status{}; };
++struct StockShift {
++    L pollQpc{},foregroundQpc{};
++    U polls{},oldState{},newState{},down{},gateBefore{},gateAfter{},otherActive{},otherRearms{},foreground{};
++};
++struct WndShift {
++    L stamp{};
++    U kind{},priorGate{},afterGate{},queuedOther{},wndOther{},paint{},during{},duplicate{};
++};
++struct Row {
++    UL seq{};
++    L begin{},end{};
++    U flags{},msg{},modelFrame{},modelEpoch{},deviceEpoch{},updates{},vertCount{},auv{};
++    U bytesMain{},bytesEdge{},inputHint{},edgeBits{};
++    StockShift shift{};
++    WndShift wnd{};
++    Part part[Count]{};
++};
++struct Head {
++    char magic[8]{'D','T','D','V','B','P','0','2'},nonce[32]{};
++    U pid{},tid{},count{},overflow{},lost{},rowSize{sizeof(Row)};
++    UL hz{},processBirth{},threadBirth{};
++};
++#pragma pack(pop)
++static_assert(sizeof(Part)==28 && sizeof(StockShift)==52 && sizeof(WndShift)==40 && sizeof(Row)==332 && sizeof(Head)==88);
++inline std::atomic<U> modelEpoch{1},deviceEpoch{1};
++inline UL ft(FILETIME t) noexcept {return (UL(t.dwHighDateTime)<<32)|t.dwLowDateTime;}
++inline L qpc() noexcept {LARGE_INTEGER v{};return QueryPerformanceCounter(&v)?v.QuadPart:0;}
++inline bool path_ok(const wchar_t* p) noexcept {
++    return ((p[0]>=L'A'&&p[0]<=L'Z')||(p[0]>=L'a'&&p[0]<=L'z'))&&p[1]==L':'&&p[2]==L'\\';
++}
++inline bool write(HANDLE h,const void* p,DWORD n) noexcept {
++    DWORD got=0;return WriteFile(h,p,n,&got,nullptr)&&got==n;
++}
++struct State {
++    Head head{};
++    wchar_t path[1024]{};
++    std::unique_ptr<Row[]> rows;
++    Row* active{};
++    const void* selected{},*activeApp{};
++    const void* lastModel{},*lastMain{},*lastEdge{},*lastDevice{};
++    U lastModelEpoch{},lastDeviceEpoch{};
++    UL seq{};
++    State() noexcept {
++        auto exact=[](const wchar_t* key,const wchar_t* value) noexcept {
++            wchar_t got[32]{};const auto n=GetEnvironmentVariableW(key,got,32);
++            return n>0&&n<32&&std::wcscmp(got,value)==0;
++        };
++        if(!exact(L"GITHUB_ACTIONS",L"true")||!exact(L"RUNNER_OS",L"Windows")||
++           !exact(L"RUNNER_ENVIRONMENT",L"github-hosted"))return;
++        const auto n=GetEnvironmentVariableW(L"DTD_VB_PAUSE_NATIVE_LOG",path,1024);
++        if(n<4||n>=1024||!path_ok(path))return;
++        if(GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND)return;
++        wchar_t nonce[33]{};
++        if(GetEnvironmentVariableW(L"DTD_VB_PAUSE_NATIVE_NONCE",nonce,33)!=32)return;
++        bool nonzero=false;
++        for(U i=0;i<32;++i){
++            const auto c=nonce[i]; if(!((c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f')))return;
++            nonzero|=c!=L'0'; head.nonce[i]=static_cast<char>(c);
++        }
++        FILETIME p{},t{},e{},k{},u{};LARGE_INTEGER hz{};
++        if(!nonzero||!GetProcessTimes(GetCurrentProcess(),&p,&e,&k,&u)||
++           !GetThreadTimes(GetCurrentThread(),&t,&e,&k,&u)||!QueryPerformanceFrequency(&hz)
++           ||hz.QuadPart<1000||hz.QuadPart>1000000000||!ft(p)||!ft(t))return;
++        head.hz=hz.QuadPart;head.processBirth=ft(p);head.threadBirth=ft(t);
++        head.pid=GetCurrentProcessId();head.tid=GetCurrentThreadId();
++        rows.reset(new(std::nothrow) Row[Capacity]);
++    }
++    ~State() {
++        if(!rows||!head.count)return;
++        auto h=CreateFileW(path,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++        if(h==INVALID_HANDLE_VALUE)return;
++        constexpr char end[8]={'D','T','D','V','B','E','N','D'};
++        if(write(h,&head,sizeof head)&&write(h,rows.get(),sizeof(Row)*head.count)&&FlushFileBuffers(h))
++            (void)write(h,end,sizeof end);
++        CloseHandle(h);
++    }
++};
++inline State& state() noexcept {static State s;return s;}
++inline DWORD actor() noexcept {return GetCurrentThreadId();}
++inline Row* row() noexcept {
++    auto& s=state(); return s.rows&&s.head.tid==actor()?s.active:nullptr;
++}
++// Outer WinMain queue ticket: a sent/nested Msg is not a stock queued witness.
++struct DispatchToken {
++    const void* app{},*hwnd{};
++    U msg{},kind{};
++    UL wParam{},lParam{};
++    bool used{};
++};
++inline DispatchToken*& current_dispatch() noexcept {static thread_local DispatchToken* v{};return v;}
++inline WndShift& pending_messages() noexcept {static thread_local WndShift w;return w;}
++inline const void*& pending_app() noexcept {static thread_local const void* x{};return x;}
++inline Row*& current_wnd_row() noexcept {static thread_local Row* r{};return r;}
++inline const void*& current_wnd_app() noexcept {static thread_local const void* m{};return m;}
++inline constexpr U left_shift(U msg,UL key,UL lp) noexcept {
++    if(key!=VK_SHIFT||(lp&0xffff)!=1||((lp>>16)&0xff)!=0x2a||(lp&0x21000000u))return 0;
++    const auto edges=lp&0xc0000000u;
++    return msg==WM_KEYDOWN&&edges==0?1u:msg==WM_KEYUP&&edges==0xc0000000u?2u:0u;
++}
++struct QueuedDispatch {
++    DispatchToken token;
++    DispatchToken* prior;
++    QueuedDispatch(const void* app,const void* hwnd,U msg,UL wp,UL lp) noexcept
++        :token{app,hwnd,msg,left_shift(msg,wp,lp),wp,lp,false},prior(current_dispatch()) {
++        current_dispatch()=&token;
++    }
++    ~QueuedDispatch(){
++        if(!token.used) {
++            auto& w=current_wnd_row()?current_wnd_row()->wnd:pending_messages();
++            if(!current_wnd_row()&&!pending_app())pending_app()=token.app;
++            if(token.msg==WM_PAINT)++w.paint;else ++w.queuedOther;
++        }
++        current_dispatch()=prior;
++    }
++};
++inline void record_wnd(const void* app,const void* hwnd,const void* nominalOwner,U msg,UL wp,UL lp,
++                       U before,U after) noexcept {
++    auto* r=current_wnd_row();
++    auto& w=r?r->wnd:pending_messages();
++    if(r){++w.during;if(current_wnd_app()!=app)r->flags|=NonMain;}
++    else if(!pending_app())pending_app()=app;
++    else if(pending_app()!=app){++w.wndOther;return;}
++    auto* t=current_dispatch();
++    const bool ticket=t&&!t->used&&t->app==app&&t->hwnd==hwnd&&t->msg==msg&&t->wParam==wp&&t->lParam==lp;
++    if(ticket)t->used=true;
++    if(msg==WM_PAINT){++w.paint;return;}
++    // Not a positive transition if foreign HWND or a sent/non-queued message.
++    if(!ticket||!t->kind||hwnd!=nominalOwner||!hwnd||r){++w.wndOther;return;}
++    if(w.kind){++w.duplicate;return;}
++    w.kind=t->kind;w.priorGate=before;w.afterGate=after;w.stamp=qpc();
++}
++inline const void*& main_ticket() noexcept {
++    static thread_local const void* ticket{};
++    return ticket;
++}
++struct DirectWinMain {
++    const void* prior;
++    explicit DirectWinMain(const void* app) noexcept : prior(main_ticket()) {main_ticket()=app;}
++    ~DirectWinMain(){main_ticket()=prior;}
++};
++struct Loop {
++    Row* current{};
++    Loop(const void* app,bool playing,bool nonmain,bool lowPower,U frame) noexcept {
++        auto& s=state();if(!s.rows||s.head.tid!=actor())return;
++        if(s.active){s.active->flags|=Reentered; ++s.head.lost;return;}
++        const bool direct=app&&main_ticket()==app;
++        if(direct)main_ticket()=nullptr; // consume once; WM_PAINT can't inherit this ticket
++        ++s.seq;
++        if(s.head.count==Capacity){++s.head.overflow;return;}
++        current=&s.rows[s.head.count++];
++        s.active=current;s.selected=nullptr;s.activeApp=app;
++        current_wnd_row()=current;current_wnd_app()=app;
++        current->wnd=pending_messages();pending_messages()=WndShift{};
++        const bool pendingMatches=!pending_app()||pending_app()==app;pending_app()=nullptr;
++        if(!pendingMatches) ++current->wnd.wndOther;
++        current->seq=s.seq;current->begin=qpc();
++        current->msg=0xffffffffu;current->modelFrame=frame;
++        current->flags=(playing?Playing:0u)|((nonmain||!direct)?NonMain:0u)|(lowPower?LowPowerGate:0u);
++        current->modelEpoch=modelEpoch.load(std::memory_order_relaxed);
++        current->deviceEpoch=deviceEpoch.load(std::memory_order_relaxed);
++    }
++    ~Loop(){
++        if(!current)return;
++        auto& s=state();current->end=qpc();
++        if(!current->begin||current->end<=current->begin)++s.head.lost;
++        if(current->modelEpoch!=modelEpoch.load(std::memory_order_relaxed)||
++           current->deviceEpoch!=deviceEpoch.load(std::memory_order_relaxed))current->flags|=EpochChanged;
++        s.selected=nullptr;s.activeApp=nullptr;s.active=nullptr;
++        current_wnd_row()=nullptr;current_wnd_app()=nullptr;
++    }
++};
++inline void scene(const void* device,U msg,bool dialog,const void* model,const void* a,const void* b) noexcept {
++    auto* r=row();if(!r)return;
++    auto& s=state();
++    if(r->flags&SceneVisited){r->flags|=Reentered;++s.head.lost;return;}
++    r->flags|=SceneVisited;r->msg=msg;if(dialog)r->flags|=Dialog;
++    if(s.lastModelEpoch==r->modelEpoch&&(s.lastModel!=model||s.lastMain!=a||s.lastEdge!=b))r->flags|=EpochChanged;
++    if(s.lastDeviceEpoch==r->deviceEpoch&&s.lastDevice!=device)r->flags|=EpochChanged;
++    s.lastModelEpoch=r->modelEpoch;s.lastDeviceEpoch=r->deviceEpoch;
++    s.lastModel=model;s.lastMain=a;s.lastEdge=b;s.lastDevice=device;
++    s.selected=model;if(model&&a&&b)r->flags|=OwnedCandidate;
++}
++inline void other(const void* m) noexcept {
++    if(auto* r=row();r&&state().selected!=m)r->flags|=OtherModel;
++}
++inline void note_key(const void* app,bool isShift,U before,U after,bool down,U gateBefore,U gateAfter) noexcept {
++    auto* r=row();if(!r)return;
++    auto& s=state();if(s.activeApp!=app){r->flags|=NonMain;++s.head.lost;return;}
++    auto& w=r->shift;
++    if(!isShift){
++        if(down||after==1||after==2)++w.otherActive;
++        if(after==1||after==2)++w.otherRearms;
++        return;
++    }
++    if(++w.polls!=1){++s.head.lost;return;}
++    w.oldState=before;w.newState=after;w.down=down?1u:0u;
++    w.gateBefore=gateBefore;w.gateAfter=gateAfter;w.pollQpc=qpc();
++    if(!w.pollQpc)++s.head.lost;
++}
++inline void note_foreground(const void* app,bool stockInputActive) noexcept {
++    auto* r=row();if(!r)return;
++    auto& s=state();
++    if(s.activeApp!=app||r->shift.foregroundQpc){r->flags|=NonMain;++s.head.lost;return;}
++    r->shift.foregroundQpc=qpc();r->shift.foreground=stockInputActive?1u:0u;
++    if(!r->shift.foregroundQpc||r->shift.foregroundQpc<r->shift.pollQpc)++s.head.lost;
++}
++inline void effect(bool v) noexcept {
++    if(auto* r=row()){r->flags|=EffectKnown;if(v)r->flags|=EffectRoute;}
++}
++inline void present(bool ok) noexcept {
++    if(auto* r=row()){r->flags|=PresentAttempt;if(ok)r->flags|=PresentOk;}
++}
++inline void invalidate_model() noexcept {modelEpoch.fetch_add(1,std::memory_order_relaxed);}
++inline void invalidate_device() noexcept {deviceEpoch.fetch_add(1,std::memory_order_relaxed);}
++inline U bits(float f) noexcept {U x=0;std::memcpy(&x,&f,4);return x;}
++inline U mix(U h,U bits_) noexcept {return (h^bits_)*16777619u;}
++inline bool update(const void* m,U vertices,U uv,const void* vb0,const void* vb1) noexcept {
++    auto* r=row();if(!r)return false;
++    auto& s=state();
++    if(s.selected!=m){
++        r->flags|=OtherModel;return false;
++    }
++    if(++r->updates!=1||vertices!=VertexCount||uv>4||!vb0||!vb1||
++       s.lastMain!=vb0||s.lastEdge!=vb1){r->flags|=EpochChanged;return false;}
++    r->vertCount=vertices;r->auv=uv;
++    r->bytesMain=(32+16*uv)*vertices;r->bytesEdge=16*vertices;return true;
++}
++inline void hint(bool enabled,U h,float edge) noexcept {
++    if(enabled)if(auto* r=row()){r->inputHint=h;r->edgeBits=bits(edge);}
++}
++struct PartScope {
++    Part* p{};
++    bool success{};
++    explicit PartScope(bool on,Phase phase) noexcept {
++        if(!on)return;
++        auto* r=row();if(!r)return;
++        p=&r->part[phase];if(p->begin){p=nullptr;++state().head.lost;return;}
++        p->begin=qpc();
++    }
++    ~PartScope(){
++        if(!p)return;
++        p->end=qpc();p->status=success?1u:0u;
++        if(!p->begin||p->end<p->begin)++state().head.lost;
++    }
++    bool result(bool ok) noexcept {success=ok;return ok;}
++};
++}
++#endif

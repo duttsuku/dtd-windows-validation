@@ -1,8 +1,8 @@
-name: Public DTD owned stock pacing QPC wall phases
+name: Public DTD owned STOP-only actual gate pilot
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-stock-pacing-qpc-20261206]
+    branches: [diagnostics/night-stopped-pmx-no-input-20261206]
 permissions:
   contents: read
 jobs:
@@ -25,13 +25,13 @@ jobs:
       - name: Verify residual parser and native PowerShell syntax
         shell: pwsh
         run: |
-          python -m unittest discover -s tools/stock-pace-owned -p 'test_*.py' -v
+          python -m py_compile tools/stock-stop-owned/read_stopped_pmx_v2.py tools/stock-stop-owned/qualify_stopped_pmx_quiet.py tools/stock-stop-owned/qualify_owned_stop_window_held.py
           python ./tools/pump_parse.py --self-test
           python ./tools/make_owned_uv_colors.py
           python -m py_compile ./tools/qualify_owned_uv_colors.py ./tools/freeze_owned_uv_regions.py
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/UvColorNative.cs').Path
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in @('tools/Build-PublicDTD.ps1','tools/Run-IsolatedStockPaceCampaign.ps1','tools/stock-pace-owned/Run-OwnedPacingSupervisor.ps1') + @(Get-ChildItem -LiteralPath 'tools/core01-native-draw' -Filter '*.ps1' | ForEach-Object FullName)) {
+          foreach ($path in @('tools/Build-PublicDTD.ps1','tools/stock-stop-owned/Run-OwnedStopPilot-Held.ps1','tools/stock-stop-owned/Run-OwnedStopWindow-Held.ps1') + @(Get-ChildItem -LiteralPath 'tools/core01-native-draw' -Filter '*.ps1' | ForEach-Object FullName)) {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -39,7 +39,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -StockPace -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -StoppedPmx -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -55,6 +55,55 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Measure stock playback wall phases on fixed matched scenes
+      - name: Attest a bounded owned STOP-only quiet window in explicit diagnostic configuration
         shell: pwsh
-        run: ./tools/Run-IsolatedStockPaceCampaign.ps1 -EnableHostedPacingDiagnostic -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $release=(Resolve-Path -LiteralPath (Join-Path $env:RUNNER_TEMP 'dtd-public-validation/source/out/ci/build/Release')).Path
+          $root=Join-Path $env:RUNNER_TEMP ('stop-setup-'+[Guid]::NewGuid().ToString('N'))
+          $null=New-Item -Path $root -ItemType Directory
+          function StopSha([string]$p){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()}
+          try {
+              $items=@(Get-ChildItem -LiteralPath $release -File -Force -Recurse |
+                  Where-Object {$_.Extension -cin @('.dll','.fx','.fxh','.xml','.txt') -or $_.Name -ceq 'MikuDanceStudio.exe'} |
+                  Sort-Object FullName -CaseSensitive)
+              if($items.Count -lt 2 -or $items.Count -gt 100 -or
+                (Get-ChildItem -LiteralPath $release -Force -Recurse |
+                 Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint} | Select-Object -First 1)){
+                  throw 'stop_setup_runtime'
+              }
+              $manifestPath=Join-Path $root 'runtime.json'
+              $manifest=[ordered]@{schema='DTD-owned-runtime/1';files=@(
+                  foreach($item in $items) {
+                      [ordered]@{path=[IO.Path]::GetRelativePath($release,$item.FullName).Replace('\','/');sha256=(StopSha $item.FullName)}
+                  }
+              )}
+              [IO.File]::WriteAllText($manifestPath,($manifest | ConvertTo-Json -Depth 5 -Compress),[Text.UTF8Encoding]::new($false))
+              $grid=Join-Path $root 'grid-24576.pmx'
+              python -B -c 'import pathlib,runpy,sys; pathlib.Path(sys.argv[2]).write_bytes(runpy.run_path(sys.argv[1])["make_pmx"](192))' ./tools/stock-stop-owned/make_public_cpu_fixture.py $grid
+              if ((StopSha $grid) -cne 'b09b4e61ec3ba5f887a31b59170f664d5b1aad8e1b76419d8a4baea044c80abd') {
+                  throw 'stop_setup_fixture'
+              }
+              $seam=(Resolve-Path -LiteralPath 'tools/stock-stop-owned/Run-OwnedStopWindow-Held.ps1').Path
+              $bridge=(Resolve-Path -LiteralPath 'tools/stock-stop-owned/qualify_owned_stop_window_held.py').Path
+              $decoder=(Resolve-Path -LiteralPath 'tools/stock-stop-owned/read_stopped_pmx_v2.py').Path
+              $proof=(Resolve-Path -LiteralPath 'tools/stock-stop-owned/qualify_stopped_pmx_quiet.py').Path
+              $paramsHeld=@{
+                  WindowSeam=$seam;WindowSeamSha=(StopSha $seam)
+                  RuntimeRoot=$release;RuntimeManifest=$manifestPath;RuntimeManifestSha=(StopSha $manifestPath)
+                  ExpectedPeSha=(StopSha (Join-Path $release 'MikuDanceStudio.exe'));GridFixture=$grid
+                  PublicUi=(Resolve-Path -LiteralPath 'tools/core01-native-draw/DtdPublicWindow.multi.cs').Path
+                  OwnedUi=(Resolve-Path -LiteralPath 'tools/stock-pace-owned/DtdOwnedPaceUi.cs').Path
+                  Bridge=$bridge;BridgeSha=(StopSha $bridge);Decoder=$decoder;DecoderSha=(StopSha $decoder)
+                  QuietProof=$proof;QuietProofSha=(StopSha $proof);EnableDiagnosticMenu299=$true
+              }
+              $resultStrings=@(& ./tools/stock-stop-owned/Run-OwnedStopPilot-Held.ps1 @paramsHeld)
+              if ($resultStrings.Count -ne 1) { throw 'stop_setup_result_envelope' }
+              $result=$resultStrings[0] | ConvertFrom-Json
+              if($null -ne $result.cpu -or $null -ne $result.actual_display_fps) {throw 'stop_setup_unsupported_claim'}
+              Write-Host ($result | ConvertTo-Json -Depth 5 -Compress)
+              if($result.status -ceq 'owned_stop_not_qualified'){throw 'stop_setup_unqualified'}
+          } finally {
+              Remove-Item -LiteralPath $root -Force -Recurse -ErrorAction SilentlyContinue
+          }

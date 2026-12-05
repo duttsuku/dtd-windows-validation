@@ -4,3 +4,4 @@
 tools/core01-native-pair/* text eol=lf
 tools/core01-native-draw/* text eol=lf
 tools/stock-pace-owned/* text eol=lf
+tools/stock-stop-owned/* text eol=lf

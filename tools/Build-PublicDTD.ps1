@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$Core01DrawReopen,[switch]$StockPace)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$Core01DrawReopen,[switch]$StockPace,[switch]$StoppedPmx)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -71,6 +71,18 @@ if ($StockPace) {
         git -C $Source apply --check --whitespace=error-all $diagnostic
         git -C $Source apply $diagnostic
     }
+}
+if ($StoppedPmx) {
+    if ($StockPace -or $Core01DrawReopen -or $ResidualProbe -or $PoseProbe -or $PmxObservedTeam -or
+        $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:GITHUB_REF_NAME -cne 'diagnostics/night-stopped-pmx-no-input-20261206') { throw 'Isolated held STOP recipe required.' }
+    $stopPatch=Join-Path $Root 'diagnostics/stopped-pmx-quiet-public.patch'
+    if ((Get-FileHash -LiteralPath $stopPatch).Hash.ToLowerInvariant() -cne 'dc1b3ce826a29ee9d28074a111575a2ae2b8a15f39b0592d4d5403af6f9e34a4') {
+        throw 'STOP isolated diagnostic byte mismatch.'
+    }
+    git -C $Source apply --check --whitespace=error-all $stopPatch
+    git -C $Source apply $stopPatch
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PUBLIC DTD_STOPPED_PMX_PROBE=1)"
 }
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
