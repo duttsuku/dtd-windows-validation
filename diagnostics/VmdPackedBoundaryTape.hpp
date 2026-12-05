@@ -318,7 +318,7 @@ public:
 #endif
             return;
         }
-        if(bits(keys_[expected].position[0])!=bits(k/4096.0f) ||
+        if(bits(keys_[expected].position[0])!=bits((k-1u)/4096.0f) ||
                 bits(keys_[expected].position[1])!=0 ||
                 bits(keys_[expected].position[2])!=0x80000000u) {
 #ifdef DTD_VALIDATION_VMD_BOUNDARY_REJECT

@@ -53,7 +53,7 @@ function Import-DtdOwnedVmdOnly {
         $length=1332074
         $sha='b9cc7fb6d163e00b216d08843c60a7f83af5c092aa990e09bd467341c91e63cd'
         $frames=@(1,4,6,12000,4)
-        $values=@(foreach($n in $frames){($n/4096.0)})
+        $values=@(foreach($n in $frames){(($n-1)/4096.0)})
         $kinds=@('key','key','key','key','key_rewind')
      }
      default {throw 'unknown_owned_vmd_fixture'}
