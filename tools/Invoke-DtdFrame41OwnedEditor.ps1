@@ -114,20 +114,34 @@ function Invoke-DtdFrame41OwnedEditor {
         function Invoke-OwnedScenePicker([bool]$save) {
           Assert-Editor
           $command=if($save){208}else{205}
-          $caption=if($save){'save file'}else{'open file data'}
+          $captions=if($save){@('save file','ファイルを保存する')}else{@('open file data','ファイルを読込')}
           if($save -eq (Test-Path -LiteralPath $Context.seed)){throw 'Unexpected PMM existence.'}
           if(![Core01OwnedNative]::Command($hwnd,$id,$tid,$command)){throw 'Ordinary PMM menu command unavailable.'}
           $clock=[Diagnostics.Stopwatch]::StartNew()
+          $observed=$false
+          $usable=$false
+          $caption=$null
+          $p=[IntPtr]::Zero
           do {
              $app.Refresh(); if($app.HasExited -or $app.StartTime.ToFileTimeUtc() -ne $birth){throw 'Editor generation changed.'}
-             $p=[Core01OwnedNative]::Dialog($hwnd,$hwnd,$id,$tid,$caption)
-             if($p -ne [IntPtr]::Zero -and [DtdMultiVmdUiFrame41]::PickerForeground($p,$hwnd,$id) -and
-                [Core01OwnedNative]::HasFilename($p,$id,$tid)){break}
-             Start-Sleep -Milliseconds 20
-          } while($clock.ElapsedMilliseconds -lt 5000)
-          if($clock.ElapsedMilliseconds -ge 5000 -or ![DtdMultiVmdUiFrame41]::PickerForeground($p,$hwnd,$id) -or
-             ![Core01OwnedNative]::Filename($hwnd,$p,$id,$tid,$caption,$Context.seed) -or
-             ![Core01OwnedNative]::Press($hwnd,$hwnd,$p,$id,$tid,$caption,1)){throw 'Owned PMM filename/IDOK unavailable.'}
+             $found=@(foreach($label in $captions) {
+                 $candidate=[Core01OwnedNative]::Dialog($hwnd,$hwnd,$id,$tid,$label)
+                 if($candidate -ne [IntPtr]::Zero) {@{window=$candidate;label=$label}}
+             })
+             if($found.Count -gt 1){throw 'Ambiguous owned PMM chooser.'}
+             if($found.Count -eq 1){
+                 $observed=$true;$p=$found[0].window;$caption=$found[0].label
+                 if([DtdMultiVmdUiFrame41]::PickerForeground($p,$hwnd,$id) -and [Core01OwnedNative]::HasFilename($p,$id,$tid)) {
+                     $usable=$true;break
+                 }
+             }
+             Start-Sleep -Milliseconds 25
+          } while($clock.ElapsedMilliseconds -lt 6000)
+          $step=if($save){'save'}else{'open'}
+          if(!$observed){throw ('Exact owned PMM '+$step+' picker not observed.')}
+          if(!$usable -or ![DtdMultiVmdUiFrame41]::PickerForeground($p,$hwnd,$id)){throw ('Owned PMM '+$step+' picker had no unique filename control.')}
+          if(![Core01OwnedNative]::Filename($hwnd,$p,$id,$tid,$caption,$Context.seed)){throw ('Owned PMM '+$step+' path echo failed.')}
+          if(![Core01OwnedNative]::Press($hwnd,$hwnd,$p,$id,$tid,$caption,1)){throw ('Owned PMM '+$step+' IDOK was not available.')}
           $clock.Restart()
           $want='MikuDanceStudio ['+$Context.seed+']'
           do {
