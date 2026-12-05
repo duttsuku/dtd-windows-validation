@@ -33,7 +33,8 @@ public static class DtdPublicWindow {
  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out R r);
  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
- [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+ [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+ [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int n);
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
  private delegate bool EnumProc(IntPtr h, IntPtr unused);
  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr extra);
@@ -237,19 +238,41 @@ try {
   Write-Host "DTD empty-editor control: $controlState"
   throw "No visible editor window ($windowState; acceptedFixtureDialog=$confirmed)."
  }
- $null=[DtdPublicWindow]::ShowWindow($hwnd,9)
- $null=[DtdPublicWindow]::SetForegroundWindow($hwnd)
  $hits=0
+ $viewportAttempts=0
+ $viewportNote="not observed"
  for ($attempt=0; $attempt -lt 6 -and $hits -lt 120; ++$attempt) {
   Start-Sleep -Seconds 2
+  $app.Refresh()
+  if ($app.HasExited) { throw "Editor exited before the viewport sample (exit $($app.ExitCode))." }
+  $hwnd=[DtdPublicWindow]::FindEditor([uint32]$app.Id)
+  if (!$hwnd -or ![DtdPublicWindow]::IsWindowVisible($hwnd)) {
+   $viewportNote="no visible same-process editor"
+   continue
+  }
+  if ([DtdPublicWindow]::IsIconic($hwnd)) {
+   $null=[DtdPublicWindow]::ShowWindowAsync($hwnd,9)
+   $viewportNote="editor minimized"
+   continue
+  }
+  $null=[DtdPublicWindow]::SetForegroundWindow($hwnd)
   $dim=[DtdPublicWindow+R]::new()
   $pt=[DtdPublicWindow+P]::new()
-  if (![DtdPublicWindow]::GetClientRect($hwnd,[ref]$dim) -or ![DtdPublicWindow]::ClientToScreen($hwnd,[ref]$pt)) {
-   throw 'Cannot locate editor viewport.'
+  if (![DtdPublicWindow]::GetClientRect($hwnd,[ref]$dim)) {
+   $viewportNote="client rectangle unavailable"
+   continue
+  }
+  if (![DtdPublicWindow]::ClientToScreen($hwnd,[ref]$pt)) {
+   $viewportNote="client-to-screen mapping unavailable"
+   continue
   }
   $w=$dim.Right-$dim.Left
   $h=$dim.Bottom-$dim.Top
-  if ($w -lt 640 -or $h -lt 420) { throw 'Unexpected editor client size.' }
+  if ($w -lt 640 -or $h -lt 420) {
+   $viewportNote="client too small ($w x $h)"
+   continue
+  }
+  ++$viewportAttempts
   $x=$pt.X+[int]($w*.30); $y=$pt.Y+[int]($h*.24)
   $size=[Drawing.Size]::new([int]($w*.42),[int]($h*.46))
   $image=[Drawing.Bitmap]::new($size.Width,$size.Height)
@@ -264,6 +287,10 @@ try {
     }
    }
   } finally { $canvas.Dispose(); $image.Dispose() }
+ }
+ if ($viewportAttempts -eq 0) {
+  $windowState=[DtdPublicWindow]::DescribeEditorWindows([uint32]$app.Id)
+  throw "Cannot locate a stable editor viewport ($viewportNote; $windowState)."
  }
  if ($hits -lt 120) { throw 'Owned colored PMX was not verified on screen.' }
  Write-Host "PASS: visible DTD and owned model pixels (sampled pixels=$hits)"
