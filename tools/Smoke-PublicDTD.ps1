@@ -155,7 +155,28 @@ if ($CpuGrid) {
  $fixtureComment='DTD-owned CPU fixture'
  $model=(Get-Item -LiteralPath $CpuGrid).FullName
  $expected=@('grid-16256.pmx','grid-16384.pmx','grid-24576.pmx' | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $root "public-cpu-fixture/$_")) })
- if ($model -cnotin $expected) { throw 'Expected one of the two generated CPU scenes.' }
+ if ($env:DTD_PMX_UV_TAPE -ceq '1') {
+  if (!$ResidualScout -or !$PmxCpuOnly -or !$PoseDirectory -or $VerifyPmxMarker -or $OneWorkerControl) { throw 'Owned UV probe requires its dedicated case.' }
+  $fixture=Get-Item -LiteralPath (Join-Path $poseDir.Parent.FullName 'fixture')
+  $expectedOut=Join-Path $poseDir.FullName 'uv-load.bin'
+  $owned=Get-Item -LiteralPath $model
+  $motion=Get-Item -LiteralPath $CpuMotion
+  $digests=@{
+    'uv-dense.pmx'='7772fd1f9697e6f007d52c26e5b17d5182bf24f3840e113b3e77ce7c39cd972d'
+    'uv-tiny.pmx'='0773fa52679a4ad33e5fd3d30c38ab82c252f0cccf1c3c3994744761c0df2c5c'
+    'uv-disjoint.pmx'='f65251f0f03021d3d0ecfe09a7d62cfe6e723a5f2fd2d9e9b3fa5d1b01ee3dae'
+  }
+  if ($fixture -isnot [IO.DirectoryInfo] -or $fixture.LinkType -or
+      $owned -isnot [IO.FileInfo] -or $owned.LinkType -or $owned.Directory.FullName -cne $fixture.FullName -or
+      !($digests.Keys -ccontains $owned.Name) -or
+      $motion -isnot [IO.FileInfo] -or $motion.LinkType -or $motion.Directory.FullName -cne $fixture.FullName -or
+      $motion.Name -cne 'shared-loop.vmd' -or $env:DTD_PMX_UV_TAPE_FIXTURE -cne $owned.FullName -or
+      $env:DTD_PMX_UV_TAPE_OUTPUT -cne $expectedOut -or
+      (Get-FileHash -LiteralPath $owned.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digests[$owned.Name] -or
+      (Get-FileHash -LiteralPath $motion.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'da87b54443479c5b560a3df26c8e29deaf3fdade9f1321ffb5dba5c59fb5f92d') {
+    throw 'Owned UV data identity rejected.'
+  }
+ } else { if ($model -cnotin $expected) { throw 'Expected one of the two generated CPU scenes.' } }
  if ($VerifyPmxMarker) {
   $expectedGrid=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/grid-24576.pmx'))
   $expectedMotion=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/shared-loop.vmd'))

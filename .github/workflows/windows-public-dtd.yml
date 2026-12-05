@@ -1,8 +1,8 @@
-name: Public DTD thread CPU and device scout
+name: Public DTD owned additional UV loader comparison
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/thread-attribution-20261205]
+    branches: [diagnostics/night-uv-loader-20261205]
 permissions:
   contents: read
 jobs:
@@ -26,9 +26,10 @@ jobs:
         shell: pwsh
         run: |
           python ./tools/pump_parse.py --self-test
-          python ./tools/merge_direct_thread_cpu.py --self-test
+          python ./tools/qualify_uv_load.py --self-test
+          python -m unittest discover -s tools -p 'test_pinned_uv_fixtures.py' -v
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-ThreadScout.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedUvLoad.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -36,7 +37,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedUvProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -52,6 +53,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Read owned thread CPU and actual D3D9 device
+      - name: Compare pinned file loading and verify defined restore bytes
         shell: pwsh
-        run: ./tools/Run-ThreadScout.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedUvLoad.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

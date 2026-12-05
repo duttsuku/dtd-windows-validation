@@ -1,0 +1,75 @@
+--- a/src/model/pmx_load.cpp
++++ b/src/model/pmx_load.cpp
+@@ -67,6 +67,9 @@
+ #include "mikudancestudio/d3dx_api.hpp"
+ #include "mikudancestudio/d3d_wrapper.hpp"
+ #include "mikudancestudio/model.hpp"
++#ifdef DTD_VALIDATION_PMX_UV_TAPE
++#include "mikudancestudio/PmxUvTape.hpp"
++#endif
+ #include "mikudancestudio/physics_scene.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ 
+@@ -232,6 +235,9 @@
+ 
+     auto& d = d3dx::Get();
+ 
++#ifdef DTD_VALIDATION_PMX_UV_TAPE
++    uv_tape::Load uvTape(fileHandle);
++#endif
+     // ---- header -----------------------------------------------------------
+     _read(fileHandle, text, 1); // 0x4B7806
+     float version = 0.0f;
+@@ -915,6 +921,9 @@
+     }
+     InitBoneSortOrder(modelRecord); // 0x490070
+ 
++#ifdef DTD_VALIDATION_PMX_UV_TAPE
++    uvTape.mark(0);
++#endif
+     // ---- morphs -----------------------------------------------------------
+     std::uint8_t* vmap = static_cast<std::uint8_t*>(vertCount ? operator new(vertCount) : nullptr);
+     std::memset(vmap, 0, vertCount);
+@@ -1206,6 +1215,9 @@
+         }
+     }
+ 
++#ifdef DTD_VALIDATION_PMX_UV_TAPE
++    uvTape.mark(1);
++#endif
+     // ---- morph bookkeeping arrays --------------------------------------------
+     std::int32_t vertMorphCount = 0;
+     for (std::int32_t v = 0; v < vertCount; ++v)
+@@ -1286,6 +1298,9 @@
+         }
+     }
+ 
++#ifdef DTD_VALIDATION_PMX_UV_TAPE
++    uvTape.mark(2);
++#endif
+     // UV / additional-UV morph slot records (20B: {vertIdx, vert data})
+     struct UvFamily {
+         std::size_t type, morphFamily;
+@@ -1355,6 +1370,12 @@
+         }
+     }
+ 
++#ifdef DTD_VALIDATION_PMX_UV_TAPE
++    uvTape.mark(3);
++#ifdef DTD_VALIDATION_PMX_UV_FIRST_MORPH
++    uvTape.fast_mask((uvFirstMorph[1]?1u:0u)|(uvFirstMorph[2]?2u:0u));
++#endif
++#endif
+ #ifdef DTD_VALIDATION_PMX_UV_FIRST_MORPH
+     for (auto& scratch : uvFirstMorph) scratch.reset();
+ #endif
+@@ -1761,6 +1782,9 @@
+     }
+     model.loadComplete = 1;
+     PostLoadInit(modelRecord); // 0x49C850
++#ifdef DTD_VALIDATION_PMX_UV_TAPE
++    uvTape.finish(model);
++#endif
+     return true;
+ }
+ 

@@ -1,0 +1,89 @@
+{
+  "files": {
+    "uv-dense.pmx": {
+      "additional_uv": 2,
+      "bytes": 4194399,
+      "defined_restore_sha256": [
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "196e3d48e9450e33e3ee1f07ef2ce0d982d3a82fbd4e860bd3ebd7aa5fd24ed1",
+        "206a228008dbb556442057dd5ff983bdfe810e47433014779d7bb50a1a6a85ba",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ],
+      "morph_count": 36,
+      "offered": [
+        0,
+        131081,
+        3,
+        0,
+        0
+      ],
+      "pmx_sha256": "7772fd1f9697e6f007d52c26e5b17d5182bf24f3840e113b3e77ce7c39cd972d",
+      "restore_counts": [
+        0,
+        4101,
+        3,
+        0,
+        0
+      ],
+      "vertex_count": 16256
+    },
+    "uv-disjoint.pmx": {
+      "additional_uv": 2,
+      "bytes": 1576621,
+      "defined_restore_sha256": [
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "8db36f8a6a9371e40eb880cb29496741756d90fa9fbf3e4f74a23d9d4fdc4fb7",
+        "2b2b950d9f0cd0b1a4a0e0a9d79c0f5b65f1a59fc314565e54cc4ab74faf7391",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ],
+      "morph_count": 9,
+      "offered": [
+        0,
+        256,
+        1,
+        0,
+        0
+      ],
+      "pmx_sha256": "f65251f0f03021d3d0ecfe09a7d62cfe6e723a5f2fd2d9e9b3fa5d1b01ee3dae",
+      "restore_counts": [
+        0,
+        256,
+        1,
+        0,
+        0
+      ],
+      "vertex_count": 16256
+    },
+    "uv-tiny.pmx": {
+      "additional_uv": 2,
+      "bytes": 1571511,
+      "defined_restore_sha256": [
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "2b6a0372362c6385813d313682c323496872480c935bb7dc95acc33c5c00a06b",
+        "206a228008dbb556442057dd5ff983bdfe810e47433014779d7bb50a1a6a85ba",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ],
+      "morph_count": 4,
+      "offered": [
+        0,
+        9,
+        3,
+        0,
+        0
+      ],
+      "pmx_sha256": "0773fa52679a4ad33e5fd3d30c38ab82c252f0cccf1c3c3994744761c0df2c5c",
+      "restore_counts": [
+        0,
+        5,
+        3,
+        0,
+        0
+      ],
+      "vertex_count": 16256
+    }
+  },
+  "schema": 1
+}

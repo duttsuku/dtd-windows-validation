@@ -1,0 +1,94 @@
+--- a/src/model/pmx_load.cpp
++++ b/src/model/pmx_load.cpp
+@@ -55,6 +55,11 @@
+ #include <cstring>
+ #include <cwchar>
+ #include <cmath>
++#ifdef DTD_VALIDATION_PMX_UV_FIRST_MORPH
++#include <algorithm>
++#include <memory>
++#include <new>
++#endif
+ 
+ #include <fcntl.h>
+ #include <io.h>
+@@ -918,6 +923,17 @@
+     TracePmxOffset(fileHandle, "morphs-begin", morphCount, 0);
+     std::int32_t boneMorphTotal = 0, uvMorphTotal = 0, uv2Total = 0, uv3Total = 0, uv4Total = 0,
+                  uv5Total = 0;
++#ifdef DTD_VALIDATION_PMX_UV_FIRST_MORPH
++    // First eligible morph per vertex, per family. Keep the legacy scan
++    // for the base UV, invalid input, and unavailable scratch.
++    std::size_t uvScratchLeft = 16u * 1024u * 1024u;
++    std::unique_ptr<std::int32_t[]> uvFirstMorph[5];
++    bool uvScratchTried[5]{};
++    wchar_t uvTrialValue[2]{};
++    const bool uvTrial = model.pmxAdditionalUvCount <= 4 &&
++        GetEnvironmentVariableW(L"DTD_PMX_UV_FIRST_MORPH", uvTrialValue, 2) == 1 &&
++        uvTrialValue[0] == L'1';
++#endif
+     const std::uint8_t vertIdxSize = model.pmxVertexIndexSize;
+     const std::uint8_t morphIdxSize = model.pmxMorphIndexSize;
+     const std::uint8_t matIdxSize = model.pmxMaterialIndexSize;
+@@ -1085,6 +1101,21 @@
+             case 6:   // addl UV3
+             case 7: { // addl UV4
+                 const int family = type - 3;
++#ifdef DTD_VALIDATION_PMX_UV_FIRST_MORPH
++                if (uvTrial && family > 0 && family <= model.pmxAdditionalUvCount &&
++                    cnt > 0 && !uvScratchTried[family]) {
++                    uvScratchTried[family] = true;
++                    if (vertCount > 0 &&
++                        static_cast<std::size_t>(vertCount) <= uvScratchLeft / sizeof(std::int32_t)) {
++                        const auto count = static_cast<std::size_t>(vertCount);
++                        uvFirstMorph[family].reset(new(std::nothrow) std::int32_t[count]);
++                        if (uvFirstMorph[family]) {
++                            std::fill_n(uvFirstMorph[family].get(), count, -1);
++                            uvScratchLeft -= count * sizeof(std::int32_t);
++                        }
++                    }
++                }
++#endif
+                 morph.uvCounts[family] = cnt;
+                 morph.uvEntries[family] = static_cast<mdl::PmxUvMorphEntry*>(operator new(
+                     sizeof(*morph.uvEntries[family]) * cnt));
+@@ -1099,6 +1130,16 @@
+                     // morphs j < i of the same type before the family
+                     // counter increment)
+                     bool seen = false;
++#ifdef DTD_VALIDATION_PMX_UV_FIRST_MORPH
++                    if (uvFirstMorph[family] &&
++                        (entry.vertexIndex < 0 || entry.vertexIndex >= vertCount))
++                        uvFirstMorph[family].reset();
++                    if (uvFirstMorph[family]) {
++                        auto& first = uvFirstMorph[family][entry.vertexIndex];
++                        if (first < 0) first = i;
++                        seen = first != i;
++                    } else
++#endif
+                     for (std::int32_t j = 0; j < i && !seen; ++j) {
+                         const mdl::MorphRecord& prev = model.morphs[j];
+                         if (prev.type != type)
+@@ -1271,6 +1312,11 @@
+                 // skip a vertex an earlier same-family morph already
+                 // offered (x64 0x7FF7CB4CF200 scans j < i only)
+                 bool seen = false;
++#ifdef DTD_VALIDATION_PMX_UV_FIRST_MORPH
++                if (uvFirstMorph[fam])
++                    seen = uvFirstMorph[fam][vi] != i;
++                else
++#endif
+                 for (std::int32_t j = 0; j < i && !seen; ++j) {
+                     const mdl::MorphRecord& prev = model.morphs[j];
+                     if (prev.type != kUvFamilies[fam].type)
+@@ -1308,6 +1354,10 @@
+             }
+         }
+     }
++
++#ifdef DTD_VALIDATION_PMX_UV_FIRST_MORPH
++    for (auto& scratch : uvFirstMorph) scratch.reset();
++#endif
+ 
+     // ---- material pools ------------------------------------------------------
+     if (matCount > 0) {
