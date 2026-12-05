@@ -4,7 +4,8 @@ param(
  [string]$CpuMotion,
  [switch]$DirectStartup,
  [switch]$VisualOnly,
- [switch]$EmptyTrace
+ [switch]$EmptyTrace,
+ [switch]$OneWorkerControl
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -14,6 +15,7 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Win
 $root=(Resolve-Path -LiteralPath $Workspace).Path
 $exe=Join-Path $root 'source/out/ci/build/Release/MikuDanceStudio.exe'
 if ([bool]$CpuGrid -ne [bool]$CpuMotion) { throw 'Specify both CPU fixtures or neither.' }
+if ($OneWorkerControl -and !$CpuGrid) { throw 'The one-worker control requires the generated CPU model.' }
 
 # The visual and CPU cases are independent child launches. Preserve both
 # outcomes, but never let the small-model case suppress the CPU attempt.
@@ -29,12 +31,14 @@ if (!$CpuGrid -and !$VisualOnly -and !$EmptyTrace) {
  $cpu=Join-Path $root 'public-cpu-fixture'
  python (Join-Path $PSScriptRoot 'make_public_cpu_fixture.py') $cpu
  Write-Host "CPU fixture comparison: runner logical processors=$([Environment]::ProcessorCount)."
+ # Match the exact same model; only the child OpenMP availability differs.
  $n=0
- foreach ($name in 'grid-16256.pmx','grid-16384.pmx','grid-16256.pmx') {
+ foreach ($single in $false,$true,$false) {
   $n++
   try {
-   Write-Host "CPU fixture comparison: case=$n; model=$name."
-   & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu $name) -CpuMotion (Join-Path $cpu 'shared-loop.vmd') -DirectStartup:$DirectStartup
+   $name='grid-16384.pmx'
+   Write-Host "Same-model worker comparison: case=$n; model=$name; one_worker=$single."
+   & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu $name) -CpuMotion (Join-Path $cpu 'shared-loop.vmd') -DirectStartup:$DirectStartup -OneWorkerControl:$single
   } catch {
    $failed.Add("cpu-$n")
    Write-Error -ErrorRecord $_ -ErrorAction Continue
@@ -58,6 +62,9 @@ if ($CpuGrid) {
  $model=(Get-Item -LiteralPath $CpuGrid).FullName
  $expected=@('grid-16256.pmx','grid-16384.pmx' | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $root "public-cpu-fixture/$_")) })
  if ($model -cnotin $expected) { throw 'Expected one of the two generated CPU scenes.' }
+ if ($OneWorkerControl -and [IO.Path]::GetFileName($model) -cne 'grid-16384.pmx') {
+  throw 'The one-worker control must match the 16,384-vertex baseline model.'
+ }
 } elseif (!$EmptyTrace) {
  python (Join-Path $PSScriptRoot 'make_owned_probe_pmx.py') $model
 }
@@ -558,6 +565,11 @@ function Write-DtdStoppedTrace($trace,$marks,$windows,$moduleStart=@{},$moduleEn
    $bucket=if (!$name -or $name -eq 'unknown') { 'unknown' } elseif ($known.ContainsKey($name)) { $known[$name] } else { 'other' }
    $groups[$bucket]+=$weight
   }
+  $totalWeight=[double]($groups.Values | Measure-Object -Sum).Sum
+  if ($null -ne $target.process_cpu -and $target.process_cpu -lt 0.01 -and $totalWeight -gt 0) {
+   Write-Host 'Trace: target rows disagree with essentially idle process counters; do not attribute.'
+   return
+  }
   $hot=@($target.threads | Where-Object { $_.Tid -ne $target.window_tid -and $_.Total -gt 0 } | Sort-Object Total -Descending | Select-Object -First 5)
   Write-DtdHotSampleGroups $dump $target $hot $clocks[0] $begin $end $known $moduleStart $moduleEnd
   $stackCode=-1
@@ -621,7 +633,7 @@ function Measure-EmptyDtd($process,[IntPtr]$editor) {
  $uiSeconds=($threads | Where-Object { $_.Tid -eq $tid } | Measure-Object -Sum Total).Sum
  $seenSeconds=($threads | Measure-Object -Sum Total).Sum
  Write-Host ('Empty control: logical_cpu={0:F3}; ui_share={1}; thread_coverage={2}.' -f ($used*$rate/($q1-$q0)),$(if ($used -gt 0) {[Math]::Round($uiSeconds/$used,3)} else {'n/a'}),$(if ($used -gt 0) {[Math]::Round($seenSeconds/$used,3)} else {'n/a'}))
- @{ label='ray-off-stopped'; pid=$pidValue; window_tid=$tid; inner_begin=$q0; inner_end=$q1; frequency=$rate; threads=$threads }
+ @{ label='ray-off-stopped'; pid=$pidValue; window_tid=$tid; inner_begin=$q0; inner_end=$q1; frequency=$rate; threads=$threads; process_cpu=$used }
 }
 $traceState=$null
 $traceOwn=$false
@@ -654,10 +666,20 @@ try {
   }
  }
  $startedAt=Get-Date
- if ($DirectStartup) {
-  $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList ('"{0}"' -f $model) -PassThru
- } else {
-  $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -PassThru
+ $previousOmp=$env:OMP_NUM_THREADS
+ try {
+  if ($CpuGrid) {
+   if ($OneWorkerControl) { $env:OMP_NUM_THREADS='1' }
+   else { Remove-Item Env:OMP_NUM_THREADS -ErrorAction SilentlyContinue }
+  }
+  if ($DirectStartup) {
+   $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList ('"{0}"' -f $model) -PassThru
+  } else {
+   $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -PassThru
+  }
+ } finally {
+  if ($null -eq $previousOmp) { Remove-Item Env:OMP_NUM_THREADS -ErrorAction SilentlyContinue }
+  else { $env:OMP_NUM_THREADS=$previousOmp }
  }
  $limit=[Diagnostics.Stopwatch]::StartNew()
  $confirmed=$false
