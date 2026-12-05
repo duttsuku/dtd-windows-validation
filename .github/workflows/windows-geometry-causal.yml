@@ -1,4 +1,4 @@
-name: Public DTD native repeated-index proof with matched cadence
+name: Public DTD refusal of almost repeated index runs
 on:
   workflow_dispatch:
     inputs:
@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [diagnostics/geometry-exact-duplicates-validated-source-20261205]
+    branches: [diagnostics/geometry-duplicate-negative-guard-20261205]
     paths:
       - .github/workflows/windows-geometry-causal.yml
       - diagnostics/geometry_probe.local.patch
@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   editor:
-    if: github.ref_name == 'diagnostics/geometry-exact-duplicates-validated-source-20261205'
+    if: github.ref_name == 'diagnostics/geometry-duplicate-negative-guard-20261205'
     runs-on: windows-2022
     timeout-minutes: 40
     steps:
@@ -89,4 +89,4 @@ jobs:
         env:
           INCLUDE_TRIANGLES: ${{ github.event_name == 'workflow_dispatch' && inputs.include_triangles }}
         run: |
-          ./tools/Invoke-OwnedGeometryMatrix.ps1 -Workspace (Join-Path $env:RUNNER_TEMP 'dtd-geometry-build') -OverlayTools (Join-Path $PWD 'tools') -TriangleOnly -CompactTreatment -CommonCap30
+          ./tools/Invoke-OwnedGeometryMatrix.ps1 -Workspace (Join-Path $env:RUNNER_TEMP 'dtd-geometry-build') -OverlayTools (Join-Path $PWD 'tools') -TriangleOnly -CompactTreatment -CommonCap30 -BreakIndexRepeat

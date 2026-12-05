@@ -149,18 +149,33 @@ def check_family(models):
     refs=lambda mesh: len({i for face in mesh.triangles for i in face})
     need(all(refs(x)==GRID*GRID for x in (a,v,t,m)),"unique indexed vertices drifted")
 
-def build(out, include_triangles=False, triangles_only=False):
+def build(out, include_triangles=False, triangles_only=False, break_index_repeat=False):
     include_triangles=include_triangles or triangles_only
     out.mkdir(exist_ok=False)
     assets={k:pmx(k) for k in MODELS}
     models={k:inspect(v) for k,v in assets.items()}
     check_family(models)
+    if break_index_repeat:
+        need(triangles_only,"negative only uses the focused triangle fixture")
+        src=assets["T"]
+        start=17+sum(len(text(s)) for s in (BASE_NAME,BASE_NAME,COMMENT,COMMENT))+4+BASE_COUNT*len(vertex(0,0))+4
+        offset=start+(len(models["T"].triangles)-1)*12
+        a,b,c=struct.unpack_from("<3i",src,offset)
+        need((a,b,c)==models["T"].triangles[-1] and len({a,b,c})==3,"bad exact negative fixture origin")
+        # A cyclic rotation keeps the same positions and winding but breaks byte repetition.
+        dst=src[:offset]+pack("3i",b,c,a)+src[offset+12:]
+        neg=inspect(dst)
+        need((neg.vertices,neg.subsets)==(models["T"].vertices,models["T"].subsets) and neg.triangles[-1]==(b,c,a) and
+             neg.triangles[:-1]==models["T"].triangles[:-1],"negative variant changed other topology or layout")
+        assets["T"]=dst
+        models["T"]=neg
     clip=motion()
     (out/"shared-loop.vmd").write_bytes(clip)
     for k,b in assets.items():
         (out/MODELS[k]).write_bytes(b)
     result={"schema":"dtd_geometry_fixture_v1","order":TRIANGLES_ORDER if triangles_only else (EXTENDED_ORDER if include_triangles else CORE_ORDER),"motion":"shared-loop.vmd",
             "vmd":sha256(clip).hexdigest(),"expected_worker_limit_design":4,
+            "negative_repeat_guard":"same_winding_last_triangle_rotation" if break_index_repeat else None,
             "cases":{k:{"name":MODELS[k],"sha256":sha256(assets[k]).hexdigest(),
                         "vertices":x.vertices,"triangles":len(x.triangles),"unique_references":GRID*GRID,
                         "materials":len(x.subsets),"nonempty_subsets":len(x.subsets)}
@@ -173,6 +188,7 @@ def main():
     p.add_argument("out",type=Path)
     p.add_argument("--include-triangles",action="store_true")
     p.add_argument("--triangles-only",action="store_true")
+    p.add_argument("--break-index-repeat",action="store_true")
     a=p.parse_args()
-    print(json.dumps(build(a.out,a.include_triangles,a.triangles_only)))
+    print(json.dumps(build(a.out,a.include_triangles,a.triangles_only,a.break_index_repeat)))
 if __name__=="__main__": main()

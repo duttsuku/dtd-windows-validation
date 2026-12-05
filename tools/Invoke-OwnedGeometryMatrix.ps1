@@ -6,7 +6,8 @@ param(
  [switch]$IncludeTriangles,
  [switch]$TriangleOnly,
  [switch]$CompactTreatment,
- [switch]$CommonCap30
+ [switch]$CommonCap30,
+ [switch]$BreakIndexRepeat
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -30,6 +31,7 @@ try {
  if ($CommonCap30) { $env:DTD_GEOMETRY_MATCH_CAP='30' }
  $fixtureArgs=@($fixtures)
  if ($TriangleOnly) { $fixtureArgs+='--triangles-only' } elseif ($IncludeTriangles) { $fixtureArgs+='--include-triangles' }
+ if ($BreakIndexRepeat -and $CompactTreatment) { $fixtureArgs+='--break-index-repeat' }
  python (Join-Path $PSScriptRoot 'geometry_fixture.py') @fixtureArgs | Out-Null
  $layout=Get-Content -LiteralPath (Join-Path $fixtures 'geometry.json') -Raw | ConvertFrom-Json
  $motion=Join-Path $fixtures $layout.motion
@@ -62,6 +64,7 @@ try {
  $reportArgs=@($fixtures,$results,$exeHash)
  if ($CompactTreatment) { $reportArgs+='--compact-treatment' }
  if ($CommonCap30) { $reportArgs+='--common-cap-30' }
+ if ($BreakIndexRepeat -and $CompactTreatment) { $reportArgs+='--negative-repeat-guard' }
  python (Join-Path $PSScriptRoot 'geometry_summary.py') @reportArgs
 } finally {
  [Environment]::SetEnvironmentVariable('DTD_GEOMETRY_MATCH_CAP',$prevRate,'Process')

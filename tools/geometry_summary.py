@@ -142,13 +142,18 @@ def main():
     p.add_argument("exe_sha256")
     p.add_argument("--compact-treatment",action="store_true")
     p.add_argument("--common-cap-30",action="store_true")
+    p.add_argument("--negative-repeat-guard",action="store_true")
     a=p.parse_args()
     manifest=json.loads((a.fixture/"geometry.json").read_text(encoding="utf-8-sig"))
     if a.compact_treatment:
         need(manifest["order"]==TRIANGLES_ORDER and manifest["cases"]["T"]["triangles"]==31752,"wrong duplicate fixture")
         dense=dict(manifest["cases"]["T"])
         manifest["cases"]["A"]=dense
-        manifest["cases"]["T"]=dict(dense,triangles=7938)
+        if a.negative_repeat_guard:
+            need(manifest.get("negative_repeat_guard")=="same_winding_last_triangle_rotation","negative fixture proof absent")
+        else:
+            need(manifest.get("negative_repeat_guard") is None,"unexpected negative fixture")
+        manifest["cases"]["T"]=dict(dense,triangles=31752 if a.negative_repeat_guard else 7938)
     cases=[]
     for idx,k in enumerate(manifest["order"],1):
         result=a.results/f"case-{idx}"
@@ -171,6 +176,8 @@ def main():
     if a.compact_treatment:
         value["mode"]="same_ready_duplicate_triangles_compact_runtime"
         value["exact_stationary_central_color_equal"]=True
+        if a.negative_repeat_guard:
+            value["mode"]="native_guard_kept_full_submission_after_single_nonrepeat_triangle"
     if a.common_cap_30:
         matches=all(row["api_rate_within_10pct"] is True and all(25<=r<=34 for r in row["abc_api_present_rate_lower_bound"])
                     for phase in value["comparisons"].values() for row in phase.values())
