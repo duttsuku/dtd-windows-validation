@@ -1,8 +1,8 @@
-name: Public DTD fixed 60 cap wait comparison
+name: Public DTD fixed 60 wait replication with process CPU
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/playback-fixed-cap-wait-20261205]
+    branches: [diagnostics/playback-fixed-cap-wait-repeat-20261205]
 permissions:
   contents: read
 jobs:

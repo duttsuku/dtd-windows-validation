@@ -79,6 +79,12 @@ def summarize(raw_pipe,raw_pump,raw_cap,meta):
     ndriver=counts['driver_pump']+counts['driver_paint']
     NEED(abs(ndriver-v['complete_attempts'])<=2+v['fringe_attempts'],'incompatible_pump_and_pipeline_origin')
     sec=original['covered_s']; q=original['qpc_wall_s']
+    raw_cpu=w['process_cpu']; outer_start=w['outer_begin']; outer_stop=w['outer_end']
+    NEED(type(raw_cpu) in (int,float) and math.isfinite(raw_cpu) and raw_cpu>=0 and
+         type(outer_start) is int and type(outer_stop) is int and outer_start<=a<b<=outer_stop and
+         6*hz<=outer_stop-outer_start<=20*hz,'bad_owned_process_cpu_scope')
+    process_cores=raw_cpu*hz/(outer_stop-outer_start)
+    NEED(0<=process_cores<=64,'bad_process_cpu_value')
     p95=v['present_api_d3d_ok_start_intervals']['p95_ms']
     driver=q['driver_wall']/sec
     dispatch=q['dispatch_wall']/sec
@@ -90,6 +96,7 @@ def summarize(raw_pipe,raw_pump,raw_cap,meta):
                 pump_top_wall_fraction=dict(cap_sleep=sleep,dispatch_including_paint=dispatch,
                     no_message_driver=driver,unmeasured=1-sleep-dispatch-driver),
                 ui_cores=original['ui_thread_cpu']['logical_cpu_equivalent'],
+                process_logical_cores_outer=process_cores,
                 driver_pump_hz=counts['driver_pump']/sec,driver_paint_hz=counts['driver_paint']/sec,
                 sleep_calls_hz=counts['sleep_calls']/sec,sleep_zero_hz=counts['sleep_zero']/sec)
 
@@ -111,12 +118,16 @@ def compare(rs):
         matched=(min(a['simulation_cursor_advance_s'],b['simulation_cursor_advance_s'])-.2<=
                  x['simulation_cursor_advance_s']<=max(a['simulation_cursor_advance_s'],b['simulation_cursor_advance_s'])+.2)
         if matched and base*.97<=x['rate']<=63 and x['p95_ms']<=min(a['p95_ms'],b['p95_ms'])-max(2,.10*p95_base) and x['ui_cores']<=max(a['ui_cores'],b['ui_cores'])+.05:
-            status='app_cadence_improved_at_unchanged_cap'
+            cpu_max=max(a['process_logical_cores_outer'],b['process_logical_cores_outer'])
+            status=('app_cadence_improved_at_unchanged_cap' if
+                    x['process_logical_cores_outer']<=cpu_max+max(.05,.05*cpu_max)
+                    else 'cadence_gain_with_raised_process_cpu')
         else:
             status='no_clear_fixed_cap_timing_gain'
+    process_cpu_delta_vs_A_mean=x['process_logical_cores_outer']-(a['process_logical_cores_outer']+b['process_logical_cores_outer'])/2
     clean=[{k:v for k,v in r.items() if k not in ('identity','generation','bounds','qpc_hz')} for r in rs]
     return dict(status=status,phase='owned_normal_route_replay',cases=clean, aa_rate_relative_delta=aa_rate_delta,
-                aa_p95_ms_delta=aa_p95_delta,aa_sleep_fraction_delta=aa_sleep_delta,displayed_fps=None,
+                aa_p95_ms_delta=aa_p95_delta,aa_sleep_fraction_delta=aa_sleep_delta,process_cpu_delta_vs_A_mean=process_cpu_delta_vs_A_mean,displayed_fps=None,
                 qualification='Selected same-QPC pump buckets; Present start cadence restricted to D3D_OK. Wall is not CPU or GPU attribution. Paint already nested in dispatch. No compositor or displayed-frame claim.')
 
 def cli():

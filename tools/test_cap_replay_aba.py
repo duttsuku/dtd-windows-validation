@@ -18,7 +18,7 @@ def make(pid,policy,rate,sleep):
     rawpu=(f'pump_v1,{pid},10,{hz},0,1,{n}\n'+'\n'.join(rows)+f'\nend,{n}\n').encode()
     rawpi=(f'DTD_PIPELINE_V1,{pid},10,{hz}\n'+'\n'.join(detail)+f'\nend,{len(detail)},{len(detail)//2},{len(detail)//2},0,0\n').encode()
     w=dict(pid=pid,window_tid=10,frequency=hz,process_created_100ns=pid+66,label=PHASE,
-           inner_begin=b+100,inner_end=b+7*hz-100,observed_model_movement_px=5)
+           inner_begin=b+100,inner_end=b+7*hz-100,outer_begin=b,outer_end=b+7*hz,process_cpu=21.,observed_model_movement_px=5)
     i=dict(exe='f'*64,pmx='a'*64,vmd='b'*64,config='c'*64,process_created_100ns=w['process_created_100ns'])
     c=dict(cap=cap,wait_policy=policy,before_checked=cap,after_checked=cap,normal=True,mme=False,recording=False,capture_fence=False,start_frame=0,no_loop=True)
     m=dict(window=w,identity=i,control=c,child_exit_ok=True,sealed_tape_sha256=hashlib.sha256(rawpi).hexdigest(),
@@ -36,6 +36,8 @@ class Tests(unittest.TestCase):
         r=compare([a,b,c])
         self.assertEqual(r['status'],'app_cadence_improved_at_unchanged_cap')
         self.assertIsNone(r['displayed_fps'])
+        b['process_logical_cores_outer']=3.5
+        self.assertEqual(compare([a,b,c])['status'],'cadence_gain_with_raised_process_cpu')
     def test_removed_without_gain(self):
         self.assertEqual(compare([S(1,0,56,250000),S(2,1,55,0),S(3,0,56,270000)])['status'],'no_clear_fixed_cap_timing_gain')
     def test_aa_drift(self):
