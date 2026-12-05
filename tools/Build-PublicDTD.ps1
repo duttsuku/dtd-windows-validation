@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -44,6 +44,17 @@ if ($ResidualProbe) {
         git -C $Source apply --check $diag
         git -C $Source apply $diag
     }
+}
+if ($OwnedVmdProbe) {
+    if (!$ResidualProbe) { throw 'Owned VMD probe requires its separate native observer lane.' }
+    Copy-Item -LiteralPath (Join-Path $Root 'diagnostics/VmdTailTrial.hpp') -Destination (Join-Path $Source 'include/mikudancestudio/VmdTailTrial.hpp')
+    Copy-Item -LiteralPath (Join-Path $Root 'diagnostics/VmdBoneTape.hpp') -Destination (Join-Path $Source 'include/mikudancestudio/VmdBoneTape.hpp')
+    foreach ($name in 'vmd-tail.patch','vmd-tape.patch') {
+        $p=Join-Path $Root ('diagnostics/'+$name)
+        git -C $Source apply --check $p
+        git -C $Source apply $p
+    }
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_TAIL_HINT=1 DTD_VALIDATION_VMD_BONE_TAPE=1)"
 }
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check

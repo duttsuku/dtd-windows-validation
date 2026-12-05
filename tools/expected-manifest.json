@@ -1,0 +1,28 @@
+{
+  "bone": "Root",
+  "bone_record_bytes": 111,
+  "files": {
+    "vmd-ascending-12000.vmd": {
+      "bone_keys": 12000,
+      "bytes": 1332074,
+      "distinct_frames": 12000,
+      "first_frame": 1,
+      "has_strict_ascending_order": true,
+      "last_frame": 12000,
+      "sha256": "5996fcc9a75b978863f69a1f8dc8d3e115ed9e35e7470e59a0d6e3f7b3962f5c"
+    },
+    "vmd-fallback-tiny.vmd": {
+      "bone_keys": 5,
+      "bytes": 629,
+      "distinct_frames": 4,
+      "first_frame": 2,
+      "has_strict_ascending_order": false,
+      "last_frame": 11,
+      "sha256": "f50da2bd8b269775132dcfc33835d91a9044c3af7b2cca79964f67433b9ddbb4"
+    }
+  },
+  "header_bytes": 54,
+  "model": "DTD CPU grid",
+  "schema": 1,
+  "tail_zero_counts_bytes": 20
+}

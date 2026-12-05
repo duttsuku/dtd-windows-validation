@@ -479,7 +479,7 @@ function Start-DtdMatchedChild {
    if ($ResidualScout) {
     $env:DTD_OWNED_PIPELINE_TAPE=$posePath
     $env:DTD_VALIDATION_PUMP_TRACE_FILE=Join-Path (Split-Path -Parent $posePath) 'pump.csv'
-   $env:DTD_VALIDATION_PUMP_DETAIL='1'
+   $env:DTD_VALIDATION_PUMP_DETAIL=if ($env:DTD_VMD_TAPE -ceq '1') {'0'} else {'1'}
    if ($env:DTD_DIRECT_THREAD_PROBE -ceq '1') { $env:DTD_OWNED_ADAPTER_TAPE=Join-Path (Split-Path -Parent $posePath) 'adapter.csv' }
    } else { $env:DTD_VALIDATION_POSE_TRACE_FILE=$posePath }
    if ($PoseCycles) { $env:DTD_VALIDATION_POSE_CYCLES='1' }
@@ -1074,6 +1074,17 @@ try {
  if ($PoseDirectory -and !$CpuGrid) {
   $poseWindow=Measure-EmptyDtd $app $hwnd
   return
+ }
+ if ($CpuGrid -and $env:DTD_VMD_TAPE -ceq '1') {
+   if (!$ResidualScout -or !$PmxCpuOnly -or !$PoseDirectory -or $VerifyPmxMarker -or $OneWorkerControl -or
+       (Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash.ToLowerInvariant() -cne '2abdae8d082cad899a7fd8fa959fd468313a498563c781ccfc5f41bd45ca590f' -or
+       $env:DTD_VMD_TAPE_OUTPUT -cne (Join-Path $poseDir.FullName 'vmd-load.bin')) {
+       throw 'Owned VMD probe requires exact dedicated model and paths.'
+   }
+   . (Join-Path $PSScriptRoot 'Import-DtdOwnedVmdOnly.ps1')
+   $vmdWitness=Import-DtdOwnedVmdOnly -Editor $app -Window $hwnd -Motion $CpuMotion
+   $poseWindow=@{pid=$vmdWitness.pid;window_tid=$vmdWitness.ui_tid;process_created_100ns=$vmdWitness.process_created_100ns;vmd_import=$vmdWitness}
+   return
  }
  if ($CpuGrid) {
    if ($VerifyPmxMarker) {

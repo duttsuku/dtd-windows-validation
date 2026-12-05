@@ -1,0 +1,105 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -70,6 +70,9 @@
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
++#ifdef DTD_VALIDATION_VMD_BONE_TAPE
++#include "mikudancestudio/VmdBoneTape.hpp"
++#endif
+ #include "mikudancestudio/panel_controls.hpp"
+ #ifdef DTD_VALIDATION_VMD_TAIL_HINT
+ #include "mikudancestudio/VmdTailTrial.hpp"
+@@ -159,6 +162,9 @@
+         return 0;
+     }
+ 
++#ifdef DTD_VALIDATION_VMD_BONE_TAPE
++    vmd_tape::Load vmdBoneTape(fileHandle);
++#endif
+     // header + model name (the name read overwrites the header buffer)
+     _read(fileHandle, text, 30);
+     int ver = 0;
+@@ -335,6 +341,9 @@
+     }
+     _read(fileHandle, &count, 4);
+     const unsigned int boneKeyCount = count;
++#ifdef DTD_VALIDATION_VMD_BONE_TAPE
++    vmdBoneTape.count_parsed(boneKeyCount);
++#endif
+ 
+     // clear the allocation marks of all three key arrays
+     mikudancestudio::mdl::BoneKey* const bkeys = model->boneKeys;
+@@ -401,7 +410,13 @@
+     // bone keys
+     mdl::BoneClipboardRecord boneRecord{};
+     unsigned char boneOk = 1;
++#ifdef DTD_VALIDATION_VMD_BONE_TAPE
++    vmdBoneTape.loop_begin();
++#endif
+     for (unsigned int k = 0; k < boneKeyCount; ++k) {
++#ifdef DTD_VALIDATION_VMD_BONE_TAPE
++        vmdBoneTape.read_begin(k);
++#endif
+         _read(fileHandle, text, 15);
+         if (char* nl = std::strchr(text, 10))
+             *nl = 0;
+@@ -431,6 +446,9 @@
+             _read(fileHandle, &scratch, 4);
+             boneRecord.interpolation[ch + 12] = static_cast<unsigned char>(scratch);
+         }
++#ifdef DTD_VALIDATION_VMD_BONE_TAPE
++        vmdBoneTape.read_end(k);
++#endif
+         if (boneOk) {
+ #ifdef DTD_VALIDATION_VMD_TAIL_HINT
+             if (!RegisterBoneKeyVmdTrial(model,boneRecord,s.state.currentFrame,tailTrial))
+@@ -441,6 +459,15 @@
+ #endif
+         }
+     }
++#ifdef DTD_VALIDATION_VMD_BONE_TAPE
++    if (vmdBoneTape.stop_bones()) {
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++        vmdBoneTape.finish(fileHandle,*model,boneOk!=0,tailTrial.tape_hits(),tailTrial.tape_admitted());
++#else
++        vmdBoneTape.finish(fileHandle,*model,boneOk!=0,0,false);
++#endif
++    }
++#endif
+     ResetMorphKeyCursor(model);
+ 
+     // morph keys
+--- a/include/mikudancestudio/VmdTailTrial.hpp
++++ b/include/mikudancestudio/VmdTailTrial.hpp
+@@ -15,6 +15,9 @@
+     mdl::BoneKey* keys_{};
+     const mdl::BoneRecord* bones_{};
+     unsigned count_{};
++#ifdef DTD_VALIDATION_VMD_BONE_TAPE
++    unsigned tapeHits_{};
++#endif
+     DWORD thread_{};
+     bool enabled_{}, linked_{}, permitted_{};
+ 
+@@ -64,6 +67,9 @@
+             keys_[h.pred].next!=h.slot || keys_[h.pred].frame>=h.frame) {
+             hints_[b]={}; return -1;
+         }
++#ifdef DTD_VALIDATION_VMD_BONE_TAPE
++        ++tapeHits_;
++#endif
+         return static_cast<int>(h.slot);
+     }
+     void appended(const mdl::ModelRecord* m,unsigned b,unsigned slot,unsigned pred,
+@@ -78,6 +84,10 @@
+         hints_[b]={slot,frame,pred,keys_[b].frame};
+     }
+     bool usable(const mdl::ModelRecord* m,unsigned b) const noexcept { return current(m,b); }
++#ifdef DTD_VALIDATION_VMD_BONE_TAPE
++    unsigned tape_hits() const noexcept { return tapeHits_; }
++    bool tape_admitted() const noexcept { return enabled_; }
++#endif
+ };
+ bool RegisterBoneKeyVmdTrial(mdl::ModelRecord*,mdl::BoneClipboardRecord&,int,VmdTailTrial&);
+ } // namespace mikudancestudio

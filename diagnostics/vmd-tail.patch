@@ -1,0 +1,172 @@
+--- a/src/model/key_registrars.cpp
++++ b/src/model/key_registrars.cpp
+@@ -40,6 +40,9 @@
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/clipboard_layout.hpp"
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++#include "mikudancestudio/VmdTailTrial.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ namespace {
+@@ -282,8 +285,13 @@
+ }
+ 
+ // ---- VA 0x0049D880 -----------------------------------------
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++static bool RegisterBoneKeyInner(mdl::ModelRecord* model, mdl::BoneClipboardRecord& rec, int frameOffset,
++                                 unsigned char useSelected, VmdTailTrial* trial) {
++#else
+ bool RegisterBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& rec, int frameOffset,
+                      unsigned char useSelected) {
++#endif
+     mdl::BoneKey* const keys = model->boneKeys;
+     const std::uint32_t frame = static_cast<std::uint32_t>(frameOffset) + rec.frame;
+ 
+@@ -332,11 +340,27 @@
+ 
+     // walk the per-bone chain from the bone index itself
+     int cur = boneIdx;
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++    const bool observe = trial && trial->usable(model,static_cast<unsigned>(boneIdx));
++    bool ordered = observe;
++    if (observe) {
++        const int hinted=trial->lookup(model,static_cast<unsigned>(boneIdx),frame);
++        if (hinted >= 0)
++            cur=hinted;
++    }
++#endif
+     if (keys[cur].frame < frame) {
+         for (;;) {
+             const int next = static_cast<int>(keys[cur].next);
+             if (next == 0)
+                 break;
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++            if (ordered &&
++                (static_cast<unsigned>(next) >= mdl::kBoneKeyCapacity ||
++                 keys[next].previous != static_cast<std::uint32_t>(cur) ||
++                 keys[next].frame <= keys[cur].frame))
++                ordered=false;
++#endif
+             cur = next;
+             if (keys[cur].frame >= frame)
+                 break;
+@@ -356,18 +380,35 @@
+                         break;
+                 }
+             }
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++    if (observe && (static_cast<unsigned>(free_) >= mdl::kBoneKeyCapacity ||
++        keys[free_].frame || keys[free_].next || keys[free_].previous ||
++        keys[free_].allocated)) {
++        VmdTailTrial::invalidate_active();
++        ordered=false;
++    }
++#endif
+             AppendBoneKeyToUndo(model, cur);
+             AppendBoneKeyToUndo(model, free_);
+             keys[cur].next = static_cast<std::uint32_t>(free_);
+             keys[free_].previous = static_cast<std::uint32_t>(cur);
+             keys[free_].frame = frame;
+             FillBoneRecord(keys[free_], rec, writePos);
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++            if (observe)
++                trial->appended(model,static_cast<unsigned>(boneIdx),static_cast<unsigned>(free_),
++                                static_cast<unsigned>(cur),frame,ordered);
++#endif
+             if (frame > model->maxFrame)
+                 model->maxFrame = frame;
+             return true;
+         }
+     }
+ 
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++    if (observe)
++        trial->forget(model,static_cast<unsigned>(boneIdx));
++#endif
+     // at/before the found record (0x49DBE4 path)
+     if (frame == keys[cur].frame) {
+         // exact frame: overwrite in place
+@@ -388,6 +429,15 @@
+                     break;
+             }
+         }
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++    if (observe && (static_cast<unsigned>(free_) >= mdl::kBoneKeyCapacity ||
++        keys[free_].frame || keys[free_].next || keys[free_].previous ||
++        keys[free_].allocated || keys[cur].previous >= mdl::kBoneKeyCapacity ||
++        keys[keys[cur].previous].next != static_cast<std::uint32_t>(cur))) {
++        VmdTailTrial::invalidate_active();
++        ordered=false;
++    }
++#endif
+         const int prev = static_cast<int>(keys[cur].previous);
+         AppendBoneKeyToUndo(model, prev);
+         AppendBoneKeyToUndo(model, cur);
+@@ -404,6 +454,19 @@
+         model->maxFrame = static_cast<std::uint32_t>(frameOffset);
+     return true;
+ }
++
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++bool RegisterBoneKey(mdl::ModelRecord* model,mdl::BoneClipboardRecord& rec,int frameOffset,
++                     unsigned char useSelected) {
++    VmdTailTrial::invalidate_active();
++    return RegisterBoneKeyInner(model,rec,frameOffset,useSelected,nullptr);
++}
++bool RegisterBoneKeyVmdTrial(mdl::ModelRecord* model,mdl::BoneClipboardRecord& rec,
++                             int frameOffset,VmdTailTrial& trial) {
++    return RegisterBoneKeyInner(model,rec,frameOffset,0,&trial);
++}
++
++#endif
+ 
+ // ---- VA 0x0049E310 -----------------------------------------
+ // Register a left/right-reflected bone key. This is frame-edit command 422
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -71,6 +71,9 @@
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++#include "mikudancestudio/VmdTailTrial.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ // loader-tail helpers defined in src/app/late_ports.cpp (window-session
+@@ -128,6 +131,9 @@
+ int LoadVmdMotion(MMDApp* app, const wchar_t* fileName) { // VA 0x00434B60
+     auto& s = *app;
+     mdl::ModelRecord* const model = app->SelectedModel();
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++    VmdTailTrial tailTrial(model);
++#endif
+ 
+     int fileHandle;
+     unsigned int count = 0; // DstBuf - reused for every section count
+@@ -387,6 +393,9 @@
+                 mdl::kUndoKeysPerInsertion * boneKeyCount * sizeof(mdl::BoneKeyUndoEntry));
+     std::memset(model->keyVisitMap, 0, sizeof(model->keyVisitMap));
+     ResetBoneKeyCursor(model);
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++    tailTrial.admit(model,boneKeyCount);
++#endif
+     (void)rawKeys; // consumed by the registrar family (0x49D880 et al.)
+ 
+     // bone keys
+@@ -423,8 +432,13 @@
+             boneRecord.interpolation[ch + 12] = static_cast<unsigned char>(scratch);
+         }
+         if (boneOk) {
++#ifdef DTD_VALIDATION_VMD_TAIL_HINT
++            if (!RegisterBoneKeyVmdTrial(model,boneRecord,s.state.currentFrame,tailTrial))
++                boneOk=0;
++#else
+             if (!RegisterBoneKey(model, boneRecord, s.state.currentFrame, 0))
+                 boneOk = 0;
++#endif
+         }
+     }
+     ResetMorphKeyCursor(model);
