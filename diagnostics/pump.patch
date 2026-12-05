@@ -1,0 +1,281 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -232,6 +232,11 @@
+ # contains none of that code.  Turn ON only while running A/B sessions:
+ #   cmake -B build-x64/diag -DMIKUDANCESTUDIO_DIAG=ON ..
+ # ---------------------------------------------------------------------------
++option(DTD_VALIDATION_PUMP_PROBE "Enable opt-in bounded pump observer" OFF)
++if (DTD_VALIDATION_PUMP_PROBE)
++    target_compile_definitions(mikudancestudio_core PUBLIC DTD_VALIDATION_PUMP_PROBE=1 PRIVATE DTD_OWNED_PIPELINE_DIAG=1)
++endif()
++
+ option(MIKUDANCESTUDIO_DIAG
+        "Compile the porting-era diagnostics probes (MIKUDANCESTUDIO_* env dumps/traces)" OFF)
+ if (MIKUDANCESTUDIO_DIAG)
+--- a/src/main/winmain.cpp
++++ b/src/main/winmain.cpp
+@@ -24,6 +24,9 @@
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mme_host_api.h"
++#ifdef DTD_VALIDATION_PUMP_PROBE
++#include "../app/pump_probe.hpp"
++#endif
+ 
+ // GetCommandLineW includes argv[0], unlike the ANSI WinMain argument.
+ static const wchar_t* StartupArguments(const wchar_t* line)
+@@ -88,10 +91,24 @@
+     std::uint64_t statsLoops = 0, statsMsgs = 0, statsPumps = 0;
+     double statsSleepMs = 0.0, statsPumpMs = 0.0;
+ #endif
++#ifdef DTD_VALIDATION_PUMP_PROBE
++    dtd_pump_probe::Arm();
++#endif
+     while (msg.message != WM_QUIT) { // 18
++#ifdef DTD_VALIDATION_PUMP_PROBE
++        dtd_pump_probe::Loop(app->PlaybackActive()!=0);
++#endif
+         if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
++#ifdef DTD_VALIDATION_PUMP_PROBE
++            dtd_pump_probe::Message(msg.message);
++            {
++            dtd_pump_probe::ScopedWall observer(dtd_pump_probe::Span::Dispatch);
++#endif
+             TranslateMessage(&msg);
+             DispatchMessageA(&msg);
++#ifdef DTD_VALIDATION_PUMP_PROBE
++            }
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+             if (pumpStats != nullptr)
+                 ++statsMsgs;
+@@ -115,7 +132,16 @@
+ #ifdef MIKUDANCESTUDIO_DIAG
+                 DWORD pre = timeGetTime();
+ #endif
++#ifdef DTD_VALIDATION_PUMP_PROBE
++                {
++                const DWORD requested=static_cast<DWORD>(sleepSec * 1000.0f);
++                dtd_pump_probe::SleepEntered(requested);
++                dtd_pump_probe::ScopedWall observer(dtd_pump_probe::Span::CapSleep);
++                Sleep(requested);
++                }
++#else
+                 Sleep(static_cast<DWORD>(sleepSec * 1000.0f));
++#endif
+                 // x64 0x7FF7CB4FB4FD: divss by the same 0.001f slot, then
+                 // cvttss2si r64.  Float division, not double: the last-ulp
+                 // difference is magnified by the truncation below.
+@@ -137,7 +163,15 @@
+ #ifdef MIKUDANCESTUDIO_DIAG
+             DWORD pumpT0 = pumpStats != nullptr ? timeGetTime() : 0;
+ #endif
++#ifdef DTD_VALIDATION_PUMP_PROBE
++            {
++            dtd_pump_probe::DriverEntered(false);
++            dtd_pump_probe::ScopedWall observer(dtd_pump_probe::Span::Driver);
++#endif
+             FrameDriver(g_Block); // 0x46B090
++#ifdef DTD_VALIDATION_PUMP_PROBE
++            }
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+             if (pumpStats != nullptr) {
+                 statsPumpMs += timeGetTime() - pumpT0;
+@@ -165,6 +199,9 @@
+         std::fclose(pumpStats);
+ #endif
+ 
++#ifdef DTD_VALIDATION_PUMP_PROBE
++    dtd_pump_probe::Finish();
++#endif
+     if (g_Block != nullptr) {
+         MMDApp* victim = g_Block;
+         ShutdownCleanup(g_Block); // 0x462C40
+--- a/src/window/wm_paint.cpp
++++ b/src/window/wm_paint.cpp
+@@ -30,6 +30,9 @@
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
++#ifdef DTD_VALIDATION_PUMP_PROBE
++#include "../app/pump_probe.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ namespace {
+@@ -406,8 +409,12 @@
+     EndPaint(hwnd, &ps);
+ 
+     app->state.messageSeen = 1;
+-    if (app->WindowLayoutReady() != 0)
++    if (app->WindowLayoutReady() != 0) {
++#ifdef DTD_VALIDATION_PUMP_PROBE
++        dtd_pump_probe::DriverEntered(true);
++#endif
+         FrameDriver(app); // 0x46B090
++    }
+ 
+     RefreshTimelineScrollbar(app, rc.bottom);
+ }
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -54,6 +54,9 @@
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+ #include "frame_state_dump.hpp"
++#ifdef DTD_VALIDATION_PUMP_PROBE
++#include "pump_probe.hpp"
++#endif
+ 
+ namespace mikudancestudio {
+ 
+@@ -345,6 +348,9 @@
+     }
+ #endif
+     AdvanceFrameRenderGate(app);
++#ifdef DTD_VALIDATION_PUMP_PROBE
++    dtd_pump_probe::Gate(app->state.messageSeen!=0);
++#endif
+ #ifdef MIKUDANCESTUDIO_DIAG
+     char freezePhysics[2]{};
+     if (GetEnvironmentVariableA("MIKUDANCESTUDIO_AB_FREEZE_PHYSICS", freezePhysics,
+--- /dev/null
++++ b/src/app/pump_probe.hpp
+@@ -0,0 +1,136 @@
++#pragma once
++#include <Windows.h>
++#include <cstddef>
++#include <cstdio>
++#include <cwchar>
++
++namespace dtd_pump_probe {
++enum class Span : unsigned { Dispatch=0, CapSleep=1, Driver=2 };
++struct Bucket {
++    LONGLONG begin{}, end{};
++    ULONG64 user0{}, kernel0{}, user{}, kernel{};
++    ULONG64 loops{}, queued{}, paint{}, timer{}, mouse{}, quit{}, sleepCalls{}, sleepZero{},
++        driverPump{}, driverPaint{}, gateOpen{}, gateClosed{}, playing{}, stopped{};
++    ULONG64 wall[3]{};
++    bool cpuBeginValid{}, cpuValid{}, partial{};
++};
++inline constexpr std::size_t kCapacity=128;
++inline Bucket rows[kCapacity]{}, pending{};
++inline unsigned used{};
++inline DWORD owner{};
++inline bool armed{}, invalid{}, detail{}, inScope{};
++inline LARGE_INTEGER freq{};
++inline wchar_t output[MAX_PATH]{};
++inline ULONG64 ToU64(FILETIME t) noexcept {
++    return (static_cast<ULONG64>(t.dwHighDateTime)<<32) | t.dwLowDateTime;
++}
++inline bool ThreadCPU(ULONG64& user,ULONG64& kernel) noexcept {
++    FILETIME a{},b{},k{},u{};
++    if(!GetThreadTimes(GetCurrentThread(),&a,&b,&k,&u))return false;
++    user=ToU64(u);kernel=ToU64(k);return true;
++}
++inline bool Qpc(LONGLONG& t) noexcept {
++    LARGE_INTEGER n{};
++    if(!QueryPerformanceCounter(&n)||n.QuadPart<=0)return false;
++    t=n.QuadPart; return true;
++}
++inline void Begin(LONGLONG t) noexcept {
++    pending={};pending.begin=t;
++    pending.cpuBeginValid=ThreadCPU(pending.user0,pending.kernel0);
++}
++inline void Close(LONGLONG t,bool partial) noexcept {
++    if(used==kCapacity || t<=pending.begin || inScope) {invalid=true;return;}
++    pending.end=t;pending.partial=partial;
++    ULONG64 u{},k{};
++    const bool sampled=ThreadCPU(u,k);
++    pending.cpuValid=pending.cpuBeginValid&&sampled&&u>=pending.user0&&k>=pending.kernel0;
++    if(pending.cpuValid){pending.user=u-pending.user0;pending.kernel=k-pending.kernel0;}
++    rows[used++]=pending;
++    if(!partial) {
++        pending={};pending.begin=t;pending.cpuBeginValid=sampled;
++        pending.user0=u;pending.kernel0=k;
++    }
++}
++inline void Arm() noexcept {
++    const DWORD n=GetEnvironmentVariableW(L"DTD_VALIDATION_PUMP_TRACE_FILE",output,MAX_PATH);
++    if(n==0||n>=MAX_PATH||!QueryPerformanceFrequency(&freq)||freq.QuadPart<=0)return;
++    wchar_t mode[2]{};
++    detail=GetEnvironmentVariableW(L"DTD_VALIDATION_PUMP_DETAIL",mode,2)==1&&mode[0]==L'1';
++    owner=GetCurrentThreadId();
++    LONGLONG t{};
++    if(Qpc(t)){Begin(t);armed=true;}
++}
++inline void Loop(bool play) noexcept {
++    if(!armed||invalid)return;
++    LONGLONG t{};
++    if(!Qpc(t)||t<pending.begin){invalid=true;return;}
++    if(t-pending.begin>=freq.QuadPart) Close(t,false);
++    if(invalid)return;
++    ++pending.loops; if(play)++pending.playing;else ++pending.stopped;
++}
++inline void Message(UINT m) noexcept {
++    if(!armed||invalid)return;
++    ++pending.queued;
++    if(m==WM_PAINT)++pending.paint;
++    if(m==WM_TIMER)++pending.timer;
++    if(m==WM_MOUSEMOVE)++pending.mouse;
++    if(m==WM_QUIT)++pending.quit;
++}
++inline void SleepEntered(DWORD duration) noexcept {
++    if(!armed||invalid)return;
++    ++pending.sleepCalls;if(duration==0)++pending.sleepZero;
++}
++inline void DriverEntered(bool paint) noexcept {
++    if(!armed||invalid)return;
++    if(GetCurrentThreadId()!=owner){invalid=true;return;}
++    if(paint)++pending.driverPaint;else ++pending.driverPump;
++}
++inline void Gate(bool open) noexcept {
++    if(!armed||invalid)return;
++    if(open)++pending.gateOpen;else ++pending.gateClosed;
++}
++struct ScopedWall {
++    Span span{};
++    LONGLONG t{};
++    bool valid{};
++    explicit ScopedWall(Span s) noexcept:span(s) {
++        if(!armed||invalid||!detail)return;
++        if(inScope||!Qpc(t)){invalid=true;return;}
++        inScope=true;valid=true;
++    }
++    ScopedWall(const ScopedWall&)=delete;
++    ScopedWall& operator=(const ScopedWall&)=delete;
++    ~ScopedWall(){
++        if(!valid)return;
++        LONGLONG end{};
++        if(!Qpc(end)||end<t)invalid=true;
++        else pending.wall[static_cast<unsigned>(span)]+=static_cast<ULONG64>(end-t);
++        inScope=false;
++    }
++};
++inline void Finish() noexcept {
++    if(!armed)return;
++    armed=false;
++    LONGLONG t{};
++    if(!Qpc(t)||t<pending.begin) invalid=true;
++    else if(t>pending.begin&&!invalid) Close(t,true);
++    std::FILE* f=nullptr;
++    if(_wfopen_s(&f,output,L"wx")!=0||!f)return;
++    bool ok=std::fwprintf(f,L"pump_v1,%lu,%lu,%lld,%u,%u,%u\n",
++        static_cast<unsigned long>(GetCurrentProcessId()),static_cast<unsigned long>(owner),
++        static_cast<long long>(freq.QuadPart),invalid?1u:0u,detail?1u:0u,used)>=0;
++    for(unsigned i=0;i<used&&ok;++i){
++        const Bucket& b=rows[i];
++        ok=std::fwprintf(f,L"%u,%lld,%lld,%u,%u",i,static_cast<long long>(b.begin),
++             static_cast<long long>(b.end),b.partial?1u:0u,b.cpuValid?1u:0u)>=0;
++        const ULONG64 fields[]{b.user,b.kernel,b.loops,b.queued,b.paint,b.timer,b.mouse,b.quit,
++          b.sleepCalls,b.sleepZero,b.driverPump,b.driverPaint,b.gateOpen,b.gateClosed,
++          b.playing,b.stopped,b.wall[0],b.wall[1],b.wall[2]};
++        for(ULONG64 v:fields)
++            if(ok)ok=std::fwprintf(f,L",%llu",static_cast<unsigned long long>(v))>=0;
++        if(ok)ok=std::fwprintf(f,L"\n")>=0;
++    }
++    if(ok)std::fwprintf(f,L"end,%u\n",used);
++    std::fclose(f);
++}
++} // namespace dtd_pump_probe

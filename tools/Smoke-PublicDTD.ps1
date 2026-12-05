@@ -6,6 +6,7 @@ param(
  [switch]$VisualOnly,
  [switch]$EmptyTrace,
  [string]$PoseDirectory,
+ [switch]$ResidualScout,
  [switch]$PoseCycles,
  [switch]$OneWorkerControl,
  [switch]$PmxLocalComparison,
@@ -26,11 +27,12 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Win
 $root=(Resolve-Path -LiteralPath $Workspace).Path
 $exe=Join-Path $root 'source/out/ci/build/Release/MikuDanceStudio.exe'
 
+if ($ResidualScout -and (!$PoseDirectory -or $PoseCycles -or $OneWorkerControl -or $VerifyPmxMarker)) { throw 'Residual capture needs fresh isolated sampling and unchanged worker mode.' }
 $poseWindow=$null
 $posePath=$null
 $poseMeta=$null
 if ($PoseDirectory) {
- if ((([bool]$EmptyTrace) -eq ([bool]$VisualOnly)) -or $CpuGrid -or $PmxLocalComparison -or $DirectStartup) {
+ if ((!($ResidualScout -and $CpuGrid) -and (([bool]$EmptyTrace) -eq ([bool]$VisualOnly))) -or ($CpuGrid -and !$ResidualScout) -or $PmxLocalComparison -or $DirectStartup) {
   throw 'Pose capture requires exactly one independent empty or one-owned-model case.'
  }
  $poseDir=Get-Item -LiteralPath $PoseDirectory
@@ -40,7 +42,7 @@ if ($PoseDirectory) {
      @(Get-ChildItem -LiteralPath $poseDir.FullName -Force).Count -ne 0) {
   throw 'Expected an empty owned pose-capture directory under the disposable runner.'
  }
- $posePath=Join-Path $poseDir.FullName 'pose.csv'
+ $posePath=Join-Path $poseDir.FullName $(if ($ResidualScout) { 'pipeline.csv' } else { 'pose.csv' })
  $poseMeta=Join-Path $poseDir.FullName 'window.json'
  if ($posePath.Length -ge 240) { throw 'Pose capture path is too long.' }
  $PmxCpuOnly=$true
@@ -465,7 +467,7 @@ $pmxMarkerDir=$null
 $pmxMarkerPath=$null
 function Start-DtdMatchedChild {
  param([switch]$Direct,[switch]$CpuCase,[switch]$One,[string]$Marker,[string]$Mode='default',[switch]$PoseChild)
- $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER')
+ $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER','DTD_OWNED_PIPELINE_TAPE','DTD_VALIDATION_PUMP_TRACE_FILE','DTD_VALIDATION_PUMP_DETAIL')
  $saved=@{}
  foreach ($n in $names) { $saved[$n]=[Environment]::GetEnvironmentVariable($n,'Process') }
  try {
@@ -474,7 +476,11 @@ function Start-DtdMatchedChild {
   if ($PoseChild) {
    if ($null -ne [Environment]::GetEnvironmentVariable('DTD_VALIDATION_POSE_ORDER','Process')) { throw 'Baseline pose scout inherited a candidate order mode.' }
    if (!$posePath -or (Test-Path -LiteralPath $posePath)) { throw 'Expected a fresh owned pose path.' }
-   $env:DTD_VALIDATION_POSE_TRACE_FILE=$posePath
+   if ($ResidualScout) {
+    $env:DTD_OWNED_PIPELINE_TAPE=$posePath
+    $env:DTD_VALIDATION_PUMP_TRACE_FILE=Join-Path (Split-Path -Parent $posePath) 'pump.csv'
+   $env:DTD_VALIDATION_PUMP_DETAIL='1'
+   } else { $env:DTD_VALIDATION_POSE_TRACE_FILE=$posePath }
    if ($PoseCycles) { $env:DTD_VALIDATION_POSE_CYCLES='1' }
   }
   if ($Marker) {
@@ -520,7 +526,7 @@ function Finish-OwnedPoseChild {
   throw 'Pose output missing/invalid or child did not exit normally.'
  }
  # Footer, marker PID and exact bounds are checked by pose_parse.py before use.
- $Window | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath $poseMeta -Encoding utf8
+ $Window | ConvertTo-Json -Depth 8 -Compress | Set-Content -LiteralPath $poseMeta -Encoding utf8
 }
 $app=$null
 # On this disposable runner, emit only the matching owned process's crash summary.
@@ -837,7 +843,8 @@ function Measure-EmptyDtd($process,[IntPtr]$editor) {
  if ($tid -eq 0 -or ![DtdPublicWindow]::EmptyModeValid($editor,$pidValue,$false)) { throw 'Empty editor MME-off state was not confirmed.' }
  $process.Refresh()
  $lifetime=$process.StartTime.ToFileTimeUtc()
- $processSeconds=$process.TotalProcessorTime.TotalSeconds
+ $outer0=[Diagnostics.Stopwatch]::GetTimestamp()
+ [long]$processTicksStart=$process.TotalProcessorTime.Ticks
  $start=Read-EmptyThreadTimes $process
  $q0=[Diagnostics.Stopwatch]::GetTimestamp()
  Start-Sleep -Seconds 12
@@ -848,7 +855,10 @@ function Measure-EmptyDtd($process,[IntPtr]$editor) {
      [DtdPublicWindow]::EditorThread($editor,$pidValue) -ne $tid -or ![DtdPublicWindow]::EmptyModeValid($editor,$pidValue,$false)) {
   throw 'Empty editor identity or graphics state changed.'
  }
- $used=[Math]::Max(0,$process.TotalProcessorTime.TotalSeconds-$processSeconds)
+ [long]$processTicksEnd=$process.TotalProcessorTime.Ticks
+ $outer1=[Diagnostics.Stopwatch]::GetTimestamp()
+ if ($processTicksEnd -lt $processTicksStart) { throw 'Native process CPU counter regressed.' }
+ [double]$used=($processTicksEnd-$processTicksStart)/10000000.0
  $threads=@(foreach ($key in $start.Keys) {
   if ($end.ContainsKey($key) -and $end[$key].Total -ge $start[$key].Total) {
     @{ Tid=$start[$key].Tid; Total=($end[$key].Total-$start[$key].Total) }
@@ -857,8 +867,8 @@ function Measure-EmptyDtd($process,[IntPtr]$editor) {
  $rate=[Diagnostics.Stopwatch]::Frequency
  $uiSeconds=($threads | Where-Object { $_.Tid -eq $tid } | Measure-Object -Sum Total).Sum
  $seenSeconds=($threads | Measure-Object -Sum Total).Sum
- Write-Host ('Empty control: logical_cpu={0:F3}; ui_share={1}; thread_coverage={2}.' -f ($used*$rate/($q1-$q0)),$(if ($used -gt 0) {[Math]::Round($uiSeconds/$used,3)} else {'n/a'}),$(if ($used -gt 0) {[Math]::Round($seenSeconds/$used,3)} else {'n/a'}))
- @{ label='ray-off-stopped'; pid=$pidValue; process_created_100ns=$lifetime; window_tid=$tid; inner_begin=$q0; inner_end=$q1; frequency=$rate; threads=$threads; process_cpu=$used }
+ Write-Host ('Empty control: logical_cpu={0:F3}; ui_share={1}; thread_coverage={2}.' -f ($used*$rate/($outer1-$outer0)),$(if ($used -gt 0) {[Math]::Round($uiSeconds/$used,3)} else {'n/a'}),$(if ($used -gt 0) {[Math]::Round($seenSeconds/$used,3)} else {'n/a'}))
+ @{ label='ray-off-stopped'; pid=$pidValue; process_created_100ns=$lifetime; window_tid=$tid; outer_begin=$outer0; outer_end=$outer1; inner_begin=$q0; inner_end=$q1; frequency=$rate; threads=$threads; process_cpu=$used }
 }
 $traceState=$null
 $traceOwn=$false
@@ -1060,7 +1070,7 @@ try {
  }
  if ($hits -lt 120) { throw 'Owned colored PMX was not verified on screen.' }
  Write-Host "PASS: visible DTD and owned model pixels (sampled pixels=$hits)"
- if ($PoseDirectory) {
+ if ($PoseDirectory -and !$CpuGrid) {
   $poseWindow=Measure-EmptyDtd $app $hwnd
   return
  }
@@ -1137,6 +1147,15 @@ try {
     } else { Write-Host 'Trace: owned session stop/merge failed.' }
    }
    if ($windows.Count -ne 3) { throw 'Incomplete A/B/A Windows measurement.' }
+   if ($ResidualScout) {
+    if (($windows.label -join '|') -cne 'ray-off-play-a|ray-off-stopped|ray-off-play-b') { throw 'Residual phase order invalid.' }
+    foreach ($row in $windows) {
+     if ($row.process_created_100ns -ne $app.StartTime.ToFileTimeUtc() -or $row.pid -ne $app.Id -or $row.window_tid -ne [DtdPublicWindow]::EditorThread($hwnd,[uint32]$app.Id)) { throw 'Residual phase identity drifted.' }
+    }
+    $poseWindow=@{}
+    foreach ($k in $windows[1].Keys) { $poseWindow[$k]=$windows[1][$k] }
+    $poseWindow['residual_windows']=@($windows)
+   }
    $records=foreach ($phase in $windows) {
      $record=Join-Path $root ($phase.label+'.json')
      $phase | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $record -Encoding utf8 -ErrorAction Stop

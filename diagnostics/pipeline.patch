@@ -1,0 +1,207 @@
+--- /dev/null
++++ b/include/mikudancestudio/dtd_render_tape.hpp
+@@ -0,0 +1,113 @@
++#pragma once
++#ifdef DTD_OWNED_PIPELINE_DIAG
++#include <Windows.h>
++#include <array>
++#include <cstdio>
++
++namespace dtd_render_tape {
++struct Event {
++    const char* stage;
++    long long begin, end;
++    unsigned long hr;
++    unsigned long long seq;
++    bool hasHr;
++};
++
++struct Tape {
++    wchar_t path[MAX_PATH]{};
++    LARGE_INTEGER hz{};
++    std::array<Event, 65536> events{};
++    unsigned long owner{};
++    unsigned long long used{}, entered{}, ended{}, lost{};
++    volatile LONG foreign{};
++    bool active{};
++    Tape() noexcept {
++        const auto n = GetEnvironmentVariableW(L"DTD_OWNED_PIPELINE_TAPE", path, MAX_PATH);
++        if (n != 0 && n < MAX_PATH && QueryPerformanceFrequency(&hz) && hz.QuadPart > 0)
++            owner = GetCurrentThreadId();
++    }
++    bool ours() noexcept {
++        if (!owner) return false;
++        if (GetCurrentThreadId() != owner) { InterlockedIncrement(&foreign); return false; }
++        return true;
++    }
++    void add(const char* stage, long long a, long long b, bool result, HRESULT hr) noexcept {
++        if (a < 0 || b < a || used >= events.size()) { ++lost; return; }
++        events[used++] = {stage, a, b, static_cast<unsigned long>(hr) & 0xffffffffUL, entered, result};
++    }
++    ~Tape() {
++        if (!owner) return;
++        auto f = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
++        if (f == INVALID_HANDLE_VALUE) return;
++        char line[200];
++        auto write = [&](int n) {
++            if (n <= 0 || static_cast<unsigned>(n) >= sizeof(line)) return false;
++            DWORD bytes{};
++            return WriteFile(f, line, static_cast<DWORD>(n), &bytes, nullptr) && bytes == static_cast<DWORD>(n);
++        };
++        bool ok = write(std::snprintf(line, sizeof line, "DTD_PIPELINE_V1,%lu,%lu,%lld\n",
++                                     static_cast<unsigned long>(GetCurrentProcessId()), owner, hz.QuadPart));
++        for (unsigned long long i = 0; ok && i < used; ++i) {
++            const auto& e = events[i];
++            if (e.hasHr)
++                ok = write(std::snprintf(line, sizeof line, "%llu,%s,%lld,%lld,0x%08lx\n",
++                                         e.seq, e.stage, e.begin, e.end, e.hr));
++            else
++                ok = write(std::snprintf(line, sizeof line, "%llu,%s,%lld,%lld,-\n",
++                                         e.seq, e.stage, e.begin, e.end));
++        }
++        if (ok) write(std::snprintf(line, sizeof line, "end,%llu,%llu,%llu,%llu,%ld\n", used,
++                                   entered, ended, lost, static_cast<long>(foreign)));
++        CloseHandle(f);
++    }
++};
++inline Tape& get() { static Tape tape; return tape; }
++inline long long now() noexcept { LARGE_INTEGER q{}; return QueryPerformanceCounter(&q) ? q.QuadPart : -1; }
++struct DriverAttempt {
++    Tape& t;
++    long long a{-1};
++    bool accepted{false};
++    DriverAttempt() noexcept : t(get()) {
++        if (!t.ours()) return;
++        if (t.active) { ++t.lost; return; }
++        ++t.entered;
++        t.active = accepted = true;
++        a = now();
++    }
++    DriverAttempt(const DriverAttempt&) = delete;
++    ~DriverAttempt() {
++        if (!accepted) return;
++        t.add("driver_attempt", a, now(), false, 0);
++        ++t.ended;
++        t.active = false;
++    }
++};
++struct WallSpan {
++    Tape& t;
++    const char* stage;
++    long long a{-1};
++    bool accepted{false};
++    explicit WallSpan(const char* name) noexcept : t(get()), stage(name) {
++        if (t.ours() && t.active) { accepted = true; a = now(); }
++    }
++    WallSpan(const WallSpan&) = delete;
++    ~WallSpan() { if (accepted) t.add(stage, a, now(), false, 0); }
++};
++template<class Fn>
++HRESULT call(const char* stage, Fn&& fn) {
++    auto& t = get();
++    if (!t.ours() || !t.active) return fn();
++    const auto a = now();
++    const HRESULT result = fn();
++    t.add(stage, a, now(), true, result);
++    return result;
++}
++}
++#define DTD_TAPE_CALL(name, expression) ::dtd_render_tape::call(name, [&]() { return (expression); })
++#define DTD_TAPE_ATTEMPT ::dtd_render_tape::DriverAttempt dtdDriverAttempt
++#define DTD_TAPE_WALL(name) ::dtd_render_tape::WallSpan dtdWallSpan(name)
++#else
++#define DTD_TAPE_CALL(name, expression) (expression)
++#define DTD_TAPE_ATTEMPT ((void)0)
++#define DTD_TAPE_WALL(name) ((void)0)
++#endif
+--- a/src/app/frame_driver.cpp
++++ b/src/app/frame_driver.cpp
+@@ -36,6 +36,7 @@
+ // =========================================================================//
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/dtd_render_tape.hpp"
+ #include <Windows.h>
+ #include <d3d9.h>
+ 
+@@ -327,6 +328,7 @@
+ }
+ 
+ void FrameDriver(MMDApp* app) {
++    DTD_TAPE_ATTEMPT;
+ #ifdef MIKUDANCESTUDIO_DIAG
+     // DIAGNOSTIC ONLY: append a tick per pass to prove liveness of the
+     // frame driver in real-time runs (stderr is unavailable in the GUI
+--- a/src/render/mme/mme_bridge.cpp
++++ b/src/render/mme/mme_bridge.cpp
+@@ -21,6 +21,7 @@
+ #include "mikudancestudio/mme_bridge.hpp"
+ 
+ #include <Windows.h>
++#include "mikudancestudio/dtd_render_tape.hpp"
+ #include <string.h>
+ 
+ #include "mikudancestudio/accessory_layout.hpp"
+@@ -226,7 +227,7 @@
+         MmeHostSetDrawnWindow(destinationWindow != nullptr ? destinationWindow
+                                                            : static_cast<HWND>(app->Hwnd()));
+     }
+-    return device->Present(source, destination, destinationWindow, dirtyRegion);
++    return DTD_TAPE_CALL("present", device->Present(source, destination, destinationWindow, dirtyRegion));
+ }
+ 
+ void PreRenderTargetCopy(MMDApp* app, IDirect3DDevice9* device, IDirect3DSurface9* source) {
+--- a/src/render/frame_scene.cpp
++++ b/src/render/frame_scene.cpp
+@@ -8,6 +8,7 @@
+ // ===========================================================================
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
++#include "mikudancestudio/dtd_render_tape.hpp"
+ #include <Windows.h>
+ #include <d3d9.h>
+ 
+@@ -354,6 +355,7 @@
+     // another pass by incrementing A0270 while a pass is in progress.
+     while (app->state.renderPassCount > 0) {
+         --app->state.renderPassCount;
++        DTD_TAPE_WALL("draw_models");
+         if (effectRenderer)
+             RenderModelsEffect(app, reinterpret_cast<const float*>(&frameWorld));
+         else
+--- a/src/model/model_skinning.cpp
++++ b/src/model/model_skinning.cpp
+@@ -16,6 +16,7 @@
+ #define WIN32_LEAN_AND_MEAN
+ #define NOMINMAX
+ #if defined(_M_IX86)
++#include "mikudancestudio/dtd_render_tape.hpp"
+ #include "mikudancestudio/mmd_math.hpp"
+ #endif
+ #include <Windows.h>
+@@ -671,10 +672,10 @@
+     const UINT stride = 32 + 16 * additionalUv;
+     mdl::SkinnedVertexBase* mainVertices = nullptr;
+     mdl::EdgeVertex* edgeVertices = nullptr;
+-    if (FAILED(mainVb->Lock(0, stride * count, reinterpret_cast<void**>(&mainVertices), 0)))
+-        return;
+-    if (FAILED(edgeVb->Lock(0, 16 * count, reinterpret_cast<void**>(&edgeVertices), 0))) {
+-        mainVb->Unlock();
++    if (FAILED(DTD_TAPE_CALL("main_lock", mainVb->Lock(0, stride * count, reinterpret_cast<void**>(&mainVertices), 0))))
++        return;
++    if (FAILED(DTD_TAPE_CALL("edge_lock", edgeVb->Lock(0, 16 * count, reinterpret_cast<void**>(&edgeVertices), 0)))) {
++        DTD_TAPE_CALL("main_unlock", mainVb->Unlock());
+         return;
+     }
+ 
+@@ -703,8 +704,8 @@
+         break;
+     }
+     DumpModelVertexBuffers(app, model, mainVertices, edgeVertices, count, stride);
+-    mainVb->Unlock();
+-    edgeVb->Unlock();
++    DTD_TAPE_CALL("main_unlock", mainVb->Unlock());
++    DTD_TAPE_CALL("edge_unlock", edgeVb->Unlock());
+ }
+ 
+ } // namespace
