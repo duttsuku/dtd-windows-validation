@@ -5,7 +5,8 @@ param(
  [Parameter(Mandatory)][string]$OverlayTools,
  [switch]$IncludeTriangles,
  [switch]$TriangleOnly,
- [switch]$CompactTreatment
+ [switch]$CompactTreatment,
+ [switch]$CommonCap30
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -20,10 +21,13 @@ $fixtures=Join-Path $owned 'fixtures'
 $results=Join-Path $owned 'results'
 $null=New-Item -ItemType Directory -Path $results
 function Get-Digest([string]$Item) { (Get-FileHash -LiteralPath $Item -Algorithm SHA256).Hash.ToLowerInvariant() }
+$prevRate=[Environment]::GetEnvironmentVariable('DTD_GEOMETRY_MATCH_CAP','Process')
+if ($CommonCap30 -and !$CompactTreatment) { throw 'Common cap only for matched compact comparison.' }
 $prevCompact=[Environment]::GetEnvironmentVariable('DTD_GEOMETRY_COMPACT_CASE','Process')
 $generatedConfig=Join-Path (Split-Path -Parent $exe) 'Data/mmconfig.ini'
 if ($CompactTreatment -and (!$TriangleOnly -or (Test-Path -LiteralPath $generatedConfig))) { throw 'Compact treatment needs a fresh triangle-only comparison.' }
 try {
+ if ($CommonCap30) { $env:DTD_GEOMETRY_MATCH_CAP='30' }
  $fixtureArgs=@($fixtures)
  if ($TriangleOnly) { $fixtureArgs+='--triangles-only' } elseif ($IncludeTriangles) { $fixtureArgs+='--include-triangles' }
  python (Join-Path $PSScriptRoot 'geometry_fixture.py') @fixtureArgs | Out-Null
@@ -57,8 +61,10 @@ try {
  }
  $reportArgs=@($fixtures,$results,$exeHash)
  if ($CompactTreatment) { $reportArgs+='--compact-treatment' }
+ if ($CommonCap30) { $reportArgs+='--common-cap-30' }
  python (Join-Path $PSScriptRoot 'geometry_summary.py') @reportArgs
 } finally {
+ [Environment]::SetEnvironmentVariable('DTD_GEOMETRY_MATCH_CAP',$prevRate,'Process')
  [Environment]::SetEnvironmentVariable('DTD_GEOMETRY_COMPACT_CASE',$prevCompact,'Process')
  # Only the wrapper's fresh owned capture directory; do not retain/publish raw tapes.
  Remove-Item -LiteralPath $owned -Recurse -Force -ErrorAction SilentlyContinue

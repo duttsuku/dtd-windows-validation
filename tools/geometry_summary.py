@@ -60,6 +60,7 @@ def analyze_draw(draw,meta,fixture):
         need(isinstance(motion,(int,float)) and (motion>=3 if idx else 0<=motion<=1),"model movement not verified")
         actual=[]
         teams=[]
+        frame_ends=[]
         for f,streams in rows:
             if f[2]<=lo or f[1]>=hi:
                 continue
@@ -77,15 +78,19 @@ def analyze_draw(draw,meta,fixture):
             need(1<=f[9]<=f[8]<=4,"missing or invalid PMX actual team witness")
             teams.append(f[8:10])
             actual.append(k)
+            frame_ends.append(f[2])
         need(len(actual)>=8 and len(set(actual))==1 and len(set(teams))==1,"insufficient or mixed validated draw observations")
         dt=(w["outer_end"]-w["outer_begin"])/hz
         need(dt>0 and w["process_cpu"]>=0,"invalid process CPU")
+        frame_gaps=sorted((b-a)*1000/hz for a,b in zip(frame_ends,frame_ends[1:]))
+        def pct(q): return frame_gaps[min(len(frame_gaps)-1,round(q*(len(frame_gaps)-1)))]
         ans[PHASES[idx]]={"complete_frames_with_draw_and_api_present":len(actual),
                          "lower_bound_api_present_per_second":len(actual)*hz/(hi-lo),
                          "process_cpu_cores":w["process_cpu"]/dt,"fixed_or_effect":actual[0],
                          "subsets_per_frame":fixture["nonempty_subsets"],
                          "submitted_triangles_per_frame":fixture["triangles"],
                          "movement_px":motion,"observed_team":teams[0],
+                         "app_frame_end_gap_p95_ms":pct(.95),"app_frame_end_gap_p99_ms":pct(.99),
                          "duration_s":(hi-lo)/hz}
     return ans
 
@@ -136,6 +141,7 @@ def main():
     p.add_argument("results",type=Path)
     p.add_argument("exe_sha256")
     p.add_argument("--compact-treatment",action="store_true")
+    p.add_argument("--common-cap-30",action="store_true")
     a=p.parse_args()
     manifest=json.loads((a.fixture/"geometry.json").read_text(encoding="utf-8-sig"))
     if a.compact_treatment:
@@ -155,6 +161,8 @@ def main():
             need(seal["compact"] is (k=="T"),"renderer treatment intent mismatch")
             crop=m["geometry_pixel_evidence"].get("central_exact_rgb_sha256","")
             need(len(crop)==64 and all(c in "0123456789abcdef" for c in crop),"missing stationary central pixels")
+        if a.common_cap_30:
+            need(all(w.get("geometry_common_cap")==30 for w in m["residual_windows"]),"missing matched FPS menu proof")
         d=read_draw(result/"geometry-draw.csv")
         cases.append(dict(seal,pid=m["pid"],creation_100ns=m["process_created_100ns"],
                           fixed_initial_green_mask=m["geometry_pixel_evidence"],
@@ -163,5 +171,11 @@ def main():
     if a.compact_treatment:
         value["mode"]="same_ready_duplicate_triangles_compact_runtime"
         value["exact_stationary_central_color_equal"]=True
+    if a.common_cap_30:
+        matches=all(row["api_rate_within_10pct"] is True and all(25<=r<=34 for r in row["abc_api_present_rate_lower_bound"])
+                    for phase in value["comparisons"].values() for row in phase.values())
+        value["comparison_cap_30_matched"]=matches
+        value["app_frame_end_gaps_ms"]=[{phase:[row["app_frame_end_gap_p95_ms"],row["app_frame_end_gap_p99_ms"]]
+                                          for phase,row in c["windows"].items()} for c in cases]
     print(json.dumps(value,sort_keys=True))
 if __name__=="__main__": main()

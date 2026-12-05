@@ -133,6 +133,16 @@ public static class DtdCpuWindow {
         !PostMessage(picker, 0x0111, new IntPtr(1), ok))
       throw new InvalidOperationException("Could not confirm the native motion picker.");
   }
+  [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",SetLastError=true)]
+  private static extern IntPtr SendCapWithTimeout(IntPtr hwnd,uint msg,UIntPtr wp,IntPtr lp,uint flags,uint timeout,out UIntPtr result);
+  public static bool Cap30Checked(IntPtr h) {
+    return MenuChecked(h,0xEB,0) && !MenuChecked(h,0xEA,0) && !MenuChecked(h,0xEC,0);
+  }
+  public static void SetGeometryCap30(IntPtr h) {
+    UIntPtr result;
+    if(SendCapWithTimeout(h,0x0111,new UIntPtr(0xEBu),IntPtr.Zero,2,2500,out result)==IntPtr.Zero || !Cap30Checked(h))
+        throw new InvalidOperationException("The matched-rate menu did not confirm 30.");
+  }
   public static bool MenuChecked(IntPtr h, uint id, uint fallback) {
     IntPtr menu=GetMenu(h);
     if (menu == IntPtr.Zero) throw new InvalidOperationException("Editor menu unavailable.");
@@ -199,11 +209,19 @@ public static class DtdCpuWindow {
             # then put the identical motion into play and verify movement.
             @('ray-off-stopped','ray-off-play-b')
         } else { @('ray-off-play-a','ray-off-stopped','ray-off-play-b') }
+        $matchedCap=$GeometryMatrixTwoPhases -and $env:DTD_GEOMETRY_MATCH_CAP -ceq '30'
+        if ($matchedCap) { [DtdCpuWindow]::SetGeometryCap30($Window) }
         foreach ($phase in $phases) {
             $null=[DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id)
             [DtdCpuWindow]::SetPlayState($Window,($phase -ne 'ray-off-stopped'))
             Start-Sleep -Seconds 1
-            Measure-PublicDtdCpu -Editor $Editor -EditorThread $tid -ReadState $read -Label $phase -Seconds $Seconds
+            if ($matchedCap -and ![DtdCpuWindow]::Cap30Checked($Window)) { throw 'Matched cap was not confirmed before observation.' }
+            $result = Measure-PublicDtdCpu -Editor $Editor -EditorThread $tid -ReadState $read -Label $phase -Seconds $Seconds
+            if ($matchedCap) {
+                if (![DtdCpuWindow]::Cap30Checked($Window)) { throw 'Matched cap was not confirmed after observation.' }
+                $result['geometry_common_cap']=30
+            }
+            $result
         }
     } finally {
         try {
