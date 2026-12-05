@@ -189,7 +189,38 @@ public static class DtdPublicWindow {
 '@
 }
 $app=$null
+# On this disposable runner, emit only the matching owned process's crash summary.
+function Write-OwnedEditorCrashSummary {
+ param([int]$ProcessId,[datetime]$NotBefore,[string]$Executable,[int]$ExitCode)
+ $clock=[Diagnostics.Stopwatch]::StartNew()
+ $knownModules=@('MikuDanceStudio.exe','ntdll.dll','kernelbase.dll','user32.dll','d3d9.dll','d3d10warp.dll','d3dx9_43.dll','d3d9on12.dll','dsound.dll','ucrtbase.dll','vcruntime140.dll','vcomp140.dll')
+ do {
+  $events=@(Get-WinEvent -FilterHashtable @{ LogName='Application'; ProviderName='Application Error'; Id=1000; StartTime=$NotBefore } -MaxEvents 16 -ErrorAction SilentlyContinue)
+  foreach ($event in $events) {
+   try {
+    $fields=@{}
+    foreach ($entry in ([xml]$event.ToXml()).Event.EventData.Data) { $fields[$entry.Name]=[string]$entry.'#text' }
+    if ($fields.AppName -ine 'MikuDanceStudio.exe' -or
+        ($fields.AppPath -and $fields.AppPath -ine $Executable)) { continue }
+    $eventEditorPid=if ($fields.ProcessId -match '^0[xX]([a-fA-F0-9]+)$') { [Convert]::ToUInt32($Matches[1],16) }
+                    elseif ($fields.ProcessId -match '^\d+$') { [uint32]$fields.ProcessId }
+                    else { continue }
+    if ($eventEditorPid -ne $ProcessId) { continue }
+    $code=if ($fields.ExceptionCode -match '^(?:0x)?([A-Fa-f0-9]{8})$') { '0x'+$Matches[1].ToUpperInvariant() } else { 'unavailable' }
+    $module=if ($fields.ModuleName -in $knownModules) { $fields.ModuleName.ToLowerInvariant() } else { 'other-or-unknown' }
+    Write-Host "Owned editor crash event: exit=$ExitCode exception=$code module=$module"
+    return
+   } catch {
+    # Ignore unrelated or malformed diagnostic events without revealing their text.
+   }
+  }
+  Start-Sleep -Milliseconds 400
+ } while ($clock.Elapsed.TotalSeconds -lt 6)
+ Write-Host "Owned editor crash event not available within the diagnostic window (exit=$ExitCode)."
+}
+
 try {
+ $startedAt=Get-Date
  $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList ('"{0}"' -f $model) -PassThru
  $limit=[Diagnostics.Stopwatch]::StartNew()
  $confirmed=$false
@@ -197,7 +228,10 @@ try {
  do {
   Start-Sleep -Milliseconds 400
   $app.Refresh()
-  if ($app.HasExited) { throw "Editor exited at startup (exit $($app.ExitCode))." }
+  if ($app.HasExited) {
+   Write-OwnedEditorCrashSummary -ProcessId $app.Id -NotBefore $startedAt -Executable $exe -ExitCode $app.ExitCode
+   throw "Editor exited at startup (exit $($app.ExitCode))."
+  }
   if (!$audioNotice -and [DtdPublicWindow]::AcknowledgeNoAudio([uint32]$app.Id)) {
    $audioNotice=$true
    Write-Host 'Acknowledged the runner-only DirectSound unavailable notice; audio is not part of this visual test.'
@@ -244,7 +278,10 @@ try {
  for ($attempt=0; $attempt -lt 6 -and $hits -lt 120; ++$attempt) {
   Start-Sleep -Seconds 2
   $app.Refresh()
-  if ($app.HasExited) { throw "Editor exited before the viewport sample (exit $($app.ExitCode))." }
+  if ($app.HasExited) {
+   Write-OwnedEditorCrashSummary -ProcessId $app.Id -NotBefore $startedAt -Executable $exe -ExitCode $app.ExitCode
+   throw "Editor exited before the viewport sample (exit $($app.ExitCode))."
+  }
   $hwnd=[DtdPublicWindow]::FindEditor([uint32]$app.Id)
   if (!$hwnd -or ![DtdPublicWindow]::IsWindowVisible($hwnd)) {
    $viewportNote="no visible same-process editor"
