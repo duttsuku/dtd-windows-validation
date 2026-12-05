@@ -10,8 +10,8 @@ $keys=@('DTD_SELECTOR_WORLD_CASE','DTD_SELECTOR_WORLD_MODE','DTD_SELECTOR_WORLD_
 $saved=@{}
 foreach ($k in $keys) {$saved[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
 foreach ($name in 'DtdPublicWindow.multi.cs','DtdCpuWindow.owned-vmd.cs','DtdSelectorOwnedUi.cs') { $null=Add-Type -Path (Join-Path $PSScriptRoot $name) }
-$pin=@{'stable'='86bb9c3fe3fee75596a0bb53ad857ce8df7ee6eff93d9ad8360775ece9954940';
-       'alternating'='132ce5b8c18ea13319620faf6946771c9b45fb6192a186256a56ea1229158e7e';
+$pin=@{'stable'='70caccf9ffa15a6734e9da0c38931f9e55cfc027e9c7a0eb3f8970296feaad38';
+       'alternating'='d51b78703a72d675106719aac7145019bfedb09e1b17338c933f558c56581ee0';
        'target'='1f97aa78cf6a96cd3f50e2efab5a665e40231cb1cef7df55a7c1075d625cbb66';
        'subject'='9abda815059b58c356a11188678be3fd137c263bdc99c852cb54610a7195ccaa'}
 $results=@{}
@@ -77,11 +77,21 @@ try {
             }
             Assert-CaseEditor
             if([DtdCpuWindow]::PlayState($hwnd)){throw 'Selector loaded in unexpected playback state.'}
-            foreach ($frame in 10,11,12,6) {
-                Assert-CaseEditor
-                [DtdSelectorOwnedUi]::Seek($hwnd,$id,$tid,$frame)
-                Start-Sleep -Milliseconds 150
+            $outer=[Collections.Generic.List[object]]::new()
+            foreach ($frame in 10,11,12) {
+                for($repeat=0; $repeat -lt 2; ++$repeat) {
+                    Assert-CaseEditor
+                    $q0=[Diagnostics.Stopwatch]::GetTimestamp()
+                    [DtdSelectorOwnedUi]::Seek($hwnd,$id,$tid,$frame)
+                    $q1=[Diagnostics.Stopwatch]::GetTimestamp()
+                    if($q0 -ge $q1){throw 'Owned selector seek did not have a bounded synchronous envelope.'}
+                    $outer.Add(@{frame=$frame;q0=$q0;q1=$q1})
+                    Start-Sleep -Milliseconds 85
+                }
             }
+            Assert-CaseEditor
+            [DtdSelectorOwnedUi]::Seek($hwnd,$id,$tid,6)
+            Start-Sleep -Milliseconds 115
             Assert-CaseEditor
             [DtdSelectorOwnedUi]::SetRange($hwnd,$id,$tid)
             [DtdCpuWindow]::SetPlayState($hwnd,$true)
@@ -98,14 +108,17 @@ try {
             if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne $pe) {throw 'Owned selector executable changed after use.'}
             $result=Join-Path $case 'selector-world.bin'
             if(!(Test-Path -LiteralPath $result -PathType Leaf)){throw 'No native external-parent world receipt.'}
-            $results[$mode]=@{path=$result;nonce=$nonce;pid=$id;tid=$tid}
+            $scope=Join-Path $case 'owned-seeks.json'
+            @{frequency=[Diagnostics.Stopwatch]::Frequency;pid=$id;tid=$tid;commands=$outer.ToArray()} |
+                ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $scope -Encoding utf8NoBOM
+            $results[$mode]=@{path=$result;nonce=$nonce;pid=$id;tid=$tid;scope=$scope}
         } finally {
             if($proc -and !$proc.HasExited){ $proc.Kill(); $null=$proc.WaitForExit(3000) }
             foreach($f in $hold){$f.Dispose()}
         }
     }
     $a=$results.stable; $b=$results.alternating
-    & python (Join-Path $PSScriptRoot 'qualify_selector_native.py') $a.path $a.nonce $a.pid $a.tid $b.path $b.nonce $b.pid $b.tid
+    & python (Join-Path $PSScriptRoot 'qualify_selector_native.py') $a.path $a.nonce $a.pid $a.tid $a.scope $b.path $b.nonce $b.pid $b.tid $b.scope
 } finally {
     foreach($k in $keys){[Environment]::SetEnvironmentVariable($k,$saved[$k],'Process')}
     Remove-Item -LiteralPath $root -Force -Recurse -ErrorAction SilentlyContinue

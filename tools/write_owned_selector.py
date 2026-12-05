@@ -1,5 +1,5 @@
 """Recreate the immutable authored PMM v2/PMX controls. No external assets."""
-import base64,hashlib,sys,zlib
+import base64,hashlib,sys,zlib,struct
 from pathlib import Path
 
 DATA={
@@ -95,5 +95,16 @@ for name in ("SelectorTarget.pmx","SelectorSubject.pmx",f"selector-{mode}.pmm"):
     count,pin,compressed=DATA[name]
     data=zlib.decompress(base64.b85decode(compressed))
     assert len(data)==count and hashlib.sha256(data).hexdigest()==pin
+    if name.endswith(".pmm"):
+        assert struct.unpack_from("<3f",data,1278)==(0.,0.,0.)
+        assert struct.unpack_from("<3f",data,1344)==(.5,.5,0.)
+        frozen=bytearray(data)
+        for offset in (1278,1344):
+            struct.pack_into("<3f",frozen,offset,.125,.25,0.)
+        assert [i for i,(a,b) in enumerate(zip(data,frozen)) if a!=b]==[1281,1284,1285,1347,1350,1351]
+        pins={"stable":"70caccf9ffa15a6734e9da0c38931f9e55cfc027e9c7a0eb3f8970296feaad38",
+              "alternating":"d51b78703a72d675106719aac7145019bfedb09e1b17338c933f558c56581ee0"}
+        assert hashlib.sha256(frozen).hexdigest()==pins[mode]
+        data=frozen
     (root/name).write_bytes(data)
 

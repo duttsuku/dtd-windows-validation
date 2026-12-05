@@ -44,7 +44,7 @@
          ShutdownCleanup(g_Block); // 0x462C40
 --- /dev/null
 +++ b/include/mikudancestudio/SelectorWorldTape.hpp
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,143 @@
 +#pragma once
 +#include <Windows.h>
 +#include <cstdint>
@@ -166,8 +166,6 @@
 +    std::memcpy(r.subjectLocal,bones[i].matLocal,64);
 +    std::memcpy(r.anchorExtra,anchor.matExtra,64);
 +    std::memcpy(r.anchorBind,anchor.position,12);
-+    if(count&&std::memcmp(reinterpret_cast<const unsigned char*>(&rows[count-1])+8,
-+                            reinterpret_cast<const unsigned char*>(&r)+8,sizeof(Row)-8)==0) return;
 +    LARGE_INTEGER q{};
 +    if(count>=capacity||!QueryPerformanceCounter(&q)||q.QuadPart<=0||
 +       (count&&q.QuadPart<rows[count-1].qpc)) {lost=true;return;}
