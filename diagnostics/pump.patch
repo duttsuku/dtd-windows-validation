@@ -208,7 +208,7 @@
 +}
 +inline void CapWait60(DWORD requested,bool playback60) noexcept {
 +    if(!armed||invalid||!capActive||!playback60||!requested||requested>17){Sleep(requested);return;}
-+    if(!capTimerOptIn){++capPending.timerLegacy;Sleep(requested);return;}
++    if(!capTimerOptIn||requested>4){++capPending.timerLegacy;Sleep(requested);return;}
 +    LARGE_INTEGER due{};due.QuadPart=-static_cast<LONGLONG>(requested)*10000;
 +    if(!capTimer||!SetWaitableTimer(capTimer,&due,0,nullptr,nullptr,FALSE)){
 +        ++capPending.timerFallback;Sleep(requested);return;

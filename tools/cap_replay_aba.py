@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Same-EXE cap cap-60 legacy/high-resolution/legacy operating-system wait app-cadence probe."""
+"""Same-EXE cap cap-60 legacy/short-high-resolution/legacy operating-system wait app-cadence probe."""
 import argparse,hashlib,json,math,re,sys
 from pathlib import Path
 import pipeline_replay as pipeline
@@ -46,7 +46,7 @@ def native_cap(raw,meta,w,rows,full,lim):
     policy=meta['control']['wait_policy']
     NEED(type(policy) is int and policy in (0,1),'invalid_wait_policy')
     l,h,f=modes
-    NEED((policy==0 and l>=20 and h==f==0) or (policy==1 and l==f==0 and h>=20),'native_wait_route_unverified')
+    NEED((policy==0 and l>=20 and h==f==0) or (policy==1 and l>=0 and f==0 and h>=10),'native_wait_route_unverified')
     return (prev-start)/1000000,modes
 
 def summarize(raw_pipe,raw_pump,raw_cap,meta):
@@ -126,7 +126,7 @@ def compare(rs):
             status='no_clear_fixed_cap_timing_gain'
     process_cpu_delta_vs_A_mean=x['process_logical_cores_outer']-(a['process_logical_cores_outer']+b['process_logical_cores_outer'])/2
     clean=[{k:v for k,v in r.items() if k not in ('identity','generation','bounds','qpc_hz')} for r in rs]
-    return dict(status=status,phase='owned_normal_route_replay',cases=clean, aa_rate_relative_delta=aa_rate_delta,
+    return dict(status=status,phase='owned_normal_route_replay',high_resolution_only_for_waits_ms_at_most=4,cases=clean, aa_rate_relative_delta=aa_rate_delta,
                 aa_p95_ms_delta=aa_p95_delta,aa_sleep_fraction_delta=aa_sleep_delta,process_cpu_delta_vs_A_mean=process_cpu_delta_vs_A_mean,displayed_fps=None,
                 qualification='Selected same-QPC pump buckets; Present start cadence restricted to D3D_OK. Wall is not CPU or GPU attribution. Paint already nested in dispatch. No compositor or displayed-frame claim.')
 
