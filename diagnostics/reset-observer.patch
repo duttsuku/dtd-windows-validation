@@ -224,7 +224,7 @@
 +    const DWORD n=GetEnvironmentVariableW(L"DTD_OWNED_FULLSCREEN_RESET_TAPE",p,MAX_PATH);
 +    if (n<25 || n>=MAX_PATH || p[1]!=L':' || p[2]!=L'\\') return;
 +    const wchar_t suffix[]=L"\\reset-observer.private";
-+    if (n<=_countof(suffix)-1 || lstrcmpW(p+n-(_countof(suffix)-1),suffix)!=0) return;
++    if (n<=(sizeof(suffix)/sizeof(suffix[0]))-1 || lstrcmpW(p+n-((sizeof(suffix)/sizeof(suffix[0]))-1),suffix)!=0) return;
 +    t.out=CreateFileW(p,GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
 +    if(t.out==INVALID_HANDLE_VALUE) return;
 +    t.tid=GetCurrentThreadId();
