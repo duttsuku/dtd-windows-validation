@@ -39,7 +39,7 @@ if ($PoseProbe) {
 }
 if ($ResidualProbe) {
     if ($PoseProbe -or $PmxObservedTeam) { throw 'Select one standalone diagnostic configuration.' }
-    foreach ($name in 'pipeline.patch','pump.patch') {
+    foreach ($name in 'pipeline.patch','pump.patch','adapter.patch') {
         $diag=Join-Path $Root ("diagnostics/"+$name)
         git -C $Source apply --check $diag
         git -C $Source apply $diag

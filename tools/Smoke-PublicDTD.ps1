@@ -467,7 +467,7 @@ $pmxMarkerDir=$null
 $pmxMarkerPath=$null
 function Start-DtdMatchedChild {
  param([switch]$Direct,[switch]$CpuCase,[switch]$One,[string]$Marker,[string]$Mode='default',[switch]$PoseChild)
- $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER','DTD_OWNED_PIPELINE_TAPE','DTD_VALIDATION_PUMP_TRACE_FILE','DTD_VALIDATION_PUMP_DETAIL')
+ $names=@('OMP_NUM_THREADS','DTD_VALIDATION_PMX_SKINNING','DTD_VALIDATION_PMX_MARKER','DTD_VALIDATION_PMX_FIXTURE','DTD_VALIDATION_POSE_TRACE_FILE','DTD_VALIDATION_POSE_CYCLES','DTD_VALIDATION_POSE_ORDER','DTD_OWNED_PIPELINE_TAPE','DTD_VALIDATION_PUMP_TRACE_FILE','DTD_VALIDATION_PUMP_DETAIL','DTD_OWNED_ADAPTER_TAPE')
  $saved=@{}
  foreach ($n in $names) { $saved[$n]=[Environment]::GetEnvironmentVariable($n,'Process') }
  try {
@@ -480,6 +480,7 @@ function Start-DtdMatchedChild {
     $env:DTD_OWNED_PIPELINE_TAPE=$posePath
     $env:DTD_VALIDATION_PUMP_TRACE_FILE=Join-Path (Split-Path -Parent $posePath) 'pump.csv'
    $env:DTD_VALIDATION_PUMP_DETAIL='1'
+   if ($env:DTD_DIRECT_THREAD_PROBE -ceq '1') { $env:DTD_OWNED_ADAPTER_TAPE=Join-Path (Split-Path -Parent $posePath) 'adapter.csv' }
    } else { $env:DTD_VALIDATION_POSE_TRACE_FILE=$posePath }
    if ($PoseCycles) { $env:DTD_VALIDATION_POSE_CYCLES='1' }
   }

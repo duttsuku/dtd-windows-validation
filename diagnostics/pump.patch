@@ -6,7 +6,7 @@
  # ---------------------------------------------------------------------------
 +option(DTD_VALIDATION_PUMP_PROBE "Enable opt-in bounded pump observer" OFF)
 +if (DTD_VALIDATION_PUMP_PROBE)
-+    target_compile_definitions(mikudancestudio_core PUBLIC DTD_VALIDATION_PUMP_PROBE=1 PRIVATE DTD_OWNED_PIPELINE_DIAG=1)
++    target_compile_definitions(mikudancestudio_core PUBLIC DTD_VALIDATION_PUMP_PROBE=1 PRIVATE DTD_OWNED_PIPELINE_DIAG=1 DTD_OWNED_ADAPTER_DIAG=1)
 +endif()
 +
  option(MIKUDANCESTUDIO_DIAG

@@ -43,6 +43,14 @@ function Measure-PublicDtdCpu {
         return $rows
     }
     $viewBefore = Assert-State
+    $direct = $env:DTD_DIRECT_THREAD_PROBE -ceq '1'
+    $nativeBefore=$null
+    $nativeAfter=$null
+    if ($direct) {
+        if (!('DtdDirectThreadCpu' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'DtdDirectThreadCpu.cs') }
+        try { $nativeBefore=[DtdDirectThreadCpu]::Take($Editor,[int]$EditorThread,$true,$true) }
+        catch { Write-Host 'Direct thread snapshot before unavailable; legacy window continues.' }
+    }
     $outerBegin = [Diagnostics.Stopwatch]::GetTimestamp()
     $Editor.Refresh()
     $cpu0 = $Editor.TotalProcessorTime.TotalSeconds
@@ -54,6 +62,10 @@ function Measure-PublicDtdCpu {
     $Editor.Refresh()
     $cpu1 = $Editor.TotalProcessorTime.TotalSeconds
     $outerEnd = [Diagnostics.Stopwatch]::GetTimestamp()
+    if ($direct -and $nativeBefore) {
+        try { $nativeAfter=[DtdDirectThreadCpu]::Take($Editor,[int]$EditorThread,$false,$true) }
+        catch { Write-Host 'Direct thread snapshot after unavailable; legacy window continues.' }
+    }
     if ($Editor.HasExited -or $Editor.StartTime.ToFileTimeUtc() -ne $created) { throw 'Editor lifetime changed.' }
     $viewAfter = Assert-State
     $motion = [math]::Abs($viewAfter.CursorProxy - $viewBefore.CursorProxy)
@@ -80,5 +92,6 @@ function Measure-PublicDtdCpu {
         outer_begin=$outerBegin; inner_begin=$innerBegin; inner_end=$innerEnd; outer_end=$outerEnd
         frequency=[Diagnostics.Stopwatch]::Frequency; process_cpu=($cpu1-$cpu0); threads=$records
         observed_model_movement_px=$motion
+        native_thread_start=$nativeBefore; native_thread_end=$nativeAfter
     }
 }

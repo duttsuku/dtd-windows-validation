@@ -1,0 +1,189 @@
+--- /dev/null
++++ b/include/mikudancestudio/dtd_adapter_probe.hpp
+@@ -0,0 +1,135 @@
++#pragma once
++// Opt-in separate diagnostic; never affects device selection or backend.
++#ifdef DTD_OWNED_ADAPTER_DIAG
++#include <Windows.h>
++#include <d3d9.h>
++#include <cstdio>
++#include <array>
++
++namespace dtd_adapter_probe {
++enum class Point { ready, first_ok_present, reset_ok };
++inline const char* point_name(Point p) noexcept {
++    switch(p) {
++        case Point::ready: return "ready";
++        case Point::first_ok_present: return "first_ok_present";
++        case Point::reset_ok: return "reset_ok";
++    }
++    return "invalid";
++}
++inline constexpr const wchar_t* modules[] = {
++    L"d3d9.dll", L"d3d9on12.dll", L"d3d10warp.dll", L"d3dref9.dll",
++    L"d3d12.dll", L"d3d12core.dll", L"nvldumdx.dll", L"nvd3dumx.dll",
++    L"atidxx64.dll", L"atiumd64.dll", L"igdumdim64.dll", L"igd9dxva64.dll"
++};
++struct Row {
++    Point point{};
++    long long q0{}, q1{};
++    HRESULT creation{E_FAIL}, parent{E_FAIL}, identity{E_FAIL};
++    unsigned adapter{}, type{}, flags{}, vendor{}, device{}, loaded{};
++    int software_vp{-1};
++    GUID guid{};
++};
++
++inline Row sample(IDirect3DDevice9* device, Point point) noexcept {
++    Row r{};
++    r.point = point;
++    LARGE_INTEGER a{}, b{};
++    const bool validA = QueryPerformanceCounter(&a) != 0;
++    D3DDEVICE_CREATION_PARAMETERS creation{};
++    if (device != nullptr) {
++        r.creation = device->GetCreationParameters(&creation);
++        if (r.creation == D3D_OK) {
++            r.adapter = creation.AdapterOrdinal;
++            r.type = static_cast<unsigned>(creation.DeviceType);
++            r.flags = creation.BehaviorFlags;
++            if ((r.flags & D3DCREATE_MIXED_VERTEXPROCESSING) != 0)
++                r.software_vp = device->GetSoftwareVertexProcessing() != 0 ? 1 : 0;
++            else if ((r.flags & D3DCREATE_HARDWARE_VERTEXPROCESSING) != 0)
++                r.software_vp = 0;
++            else if ((r.flags & D3DCREATE_SOFTWARE_VERTEXPROCESSING) != 0)
++                r.software_vp = 1;
++            IDirect3D9* parent = nullptr;
++            r.parent = device->GetDirect3D(&parent);
++            if (r.parent == D3D_OK && parent != nullptr) {
++                D3DADAPTER_IDENTIFIER9 ident{};
++                r.identity = parent->GetAdapterIdentifier(creation.AdapterOrdinal, 0, &ident);
++                if (r.identity == D3D_OK) {
++                    r.vendor = ident.VendorId;
++                    r.device = ident.DeviceId;
++                    r.guid = ident.DeviceIdentifier;
++                }
++                parent->Release();
++            }
++        }
++    }
++    for (unsigned i = 0; i < sizeof modules / sizeof modules[0]; ++i)
++        if (GetModuleHandleW(modules[i]) != nullptr)
++            r.loaded |= 1U << i;
++    const bool validB = QueryPerformanceCounter(&b) != 0;
++    if (validA && validB && b.QuadPart >= a.QuadPart) {
++        r.q0 = a.QuadPart;
++        r.q1 = b.QuadPart;
++    } else {
++        r.q0 = r.q1 = -1;
++    }
++    return r;
++}
++struct Tape {
++    wchar_t path[MAX_PATH]{};
++    LARGE_INTEGER hz{};
++    std::array<Row, 12> rows{};
++    unsigned owner{}, used{}, lost{};
++    volatile LONG foreign{};
++    bool firstPresent{};
++    Tape() noexcept {
++        const auto n = GetEnvironmentVariableW(L"DTD_OWNED_ADAPTER_TAPE", path, MAX_PATH);
++        if (n && n < MAX_PATH && QueryPerformanceFrequency(&hz) && hz.QuadPart > 0)
++            owner = GetCurrentThreadId();
++    }
++    void take(IDirect3DDevice9* dev, Point point) noexcept {
++        if (!owner) return;
++        if (GetCurrentThreadId() != owner) { InterlockedIncrement(&foreign); return; }
++        if (point == Point::first_ok_present && firstPresent) return;
++        if (used == rows.size()) { ++lost; return; }
++        if (point == Point::first_ok_present) firstPresent = true;
++        rows[used++] = sample(dev, point);
++    }
++    ~Tape() {
++        if (!owner) return;
++        const auto f = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
++        if (f == INVALID_HANDLE_VALUE) return;
++        char line[320];
++        const auto emit = [&](int n) {
++            if (n <= 0 || static_cast<unsigned>(n) >= sizeof line) return false;
++            DWORD done = 0;
++            return WriteFile(f, line, static_cast<DWORD>(n), &done, nullptr) && done == static_cast<DWORD>(n);
++        };
++        const auto uhr = [](HRESULT hr) { return static_cast<unsigned int>(hr) & 0xffffffffU; };
++        bool ok = emit(std::snprintf(line, sizeof line, "DTD_ADAPTER_V1,%lu,%u,%lld\n",
++             static_cast<unsigned long>(GetCurrentProcessId()), owner, hz.QuadPart));
++        for (unsigned i = 0; ok && i < used; ++i) {
++            const auto& r = rows[i];
++            const auto& g = r.guid;
++            ok = emit(std::snprintf(line, sizeof line,
++                "%s,%lld,%lld,%08x,%08x,%08x,%u,%u,%08x,%d,%08x,%08x,%03x,"
++                "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x\n",
++                point_name(r.point), r.q0, r.q1, uhr(r.creation), uhr(r.parent), uhr(r.identity),
++                r.adapter, r.type, r.flags, r.software_vp, r.vendor, r.device, r.loaded,
++                static_cast<unsigned>(g.Data1), static_cast<unsigned>(g.Data2), static_cast<unsigned>(g.Data3),
++                static_cast<unsigned>(g.Data4[0]), static_cast<unsigned>(g.Data4[1]), static_cast<unsigned>(g.Data4[2]),
++                static_cast<unsigned>(g.Data4[3]), static_cast<unsigned>(g.Data4[4]), static_cast<unsigned>(g.Data4[5]),
++                static_cast<unsigned>(g.Data4[6]), static_cast<unsigned>(g.Data4[7])));
++        }
++        if (ok) emit(std::snprintf(line, sizeof line, "end,%u,%u,%ld\n", used,lost,static_cast<long>(foreign)));
++        CloseHandle(f);
++    }
++};
++inline void take(IDirect3DDevice9* device, Point point) noexcept {
++    static Tape tape;
++    tape.take(device, point);
++}
++}
++#define DTD_ADAPTER_TAKE(dev, point) ::dtd_adapter_probe::take(dev, ::dtd_adapter_probe::Point::point)
++#else
++#define DTD_ADAPTER_TAKE(dev, point) ((void)0)
++#endif
+--- a/src/render/d3d_init.cpp
++++ b/src/render/d3d_init.cpp
+@@ -19,6 +19,7 @@
+ #define NOMINMAX
+ #include <Windows.h>
+ #include <d3d9.h>
++#include "mikudancestudio/dtd_adapter_probe.hpp"
+ 
+ #include <cstdio>
+ #include <cstring>
+@@ -403,6 +404,7 @@
+     // Actual Initialize retains the original lazy timing (first BeginScene). InitD3D runs
+     // during WM_CREATE, before app->Hwnd() is assigned; pass the argument handle.
+     mme::OnDeviceCreated(app, hwnd);
++    DTD_ADAPTER_TAKE(device, ready);
+     return true;
+ }
+ 
+--- a/src/render/device_reset.cpp
++++ b/src/render/device_reset.cpp
+@@ -22,6 +22,7 @@
+ #include "mikudancestudio/menu_commands.h"
+ #include <Windows.h>
+ #include <d3d9.h>
++#include "mikudancestudio/dtd_adapter_probe.hpp"
+ 
+ #include <cstdint>
+ 
+@@ -77,7 +78,11 @@
+     IDirect3DDevice9* device = r->device;
+     if (device == nullptr)
+         return;
++#ifdef DTD_OWNED_ADAPTER_DIAG
++    const HRESULT dtdAdapterReset = device->Reset(&r->presentParameters); // 0x440F57
++#else
+     device->Reset(&r->presentParameters); // 0x440F57
++#endif
+ 
+     // Embedded MMEffect: second half of interceptor [0x180003d30]; OnResetDevice (0x180058A20)
+     // is called immediately after real Reset returns, before InitRenderStates. Original combined order:
+@@ -111,6 +116,10 @@
+     app->state.recentFile0[0] = 0; // 0x440FE2
+     app->state.recentFile1[0] = 0;
+     app->state.recentFile2[0] = 0;
++#ifdef DTD_OWNED_ADAPTER_DIAG
++    if (dtdAdapterReset == D3D_OK)
++        DTD_ADAPTER_TAKE(device, reset_ok);
++#endif
+ }
+ 
+ } // namespace mikudancestudio

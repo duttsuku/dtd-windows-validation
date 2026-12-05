@@ -1,8 +1,8 @@
-name: Public DTD residual pump and pipeline scout
+name: Public DTD thread CPU and device scout
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/residual-pipeline-20261205]
+    branches: [diagnostics/thread-attribution-20261205]
 permissions:
   contents: read
 jobs:
@@ -26,7 +26,9 @@ jobs:
         shell: pwsh
         run: |
           python ./tools/pump_parse.py --self-test
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-ResidualScout.ps1') {
+          python ./tools/merge_direct_thread_cpu.py --self-test
+          Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-ThreadScout.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -50,6 +52,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Read owned stop and playback diagnostics
+      - name: Read owned thread CPU and actual D3D9 device
         shell: pwsh
-        run: ./tools/Run-ResidualScout.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-ThreadScout.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
