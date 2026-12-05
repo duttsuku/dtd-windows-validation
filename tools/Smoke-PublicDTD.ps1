@@ -26,14 +26,19 @@ if (!$CpuGrid -and !$VisualOnly -and !$EmptyTrace) {
   $failed.Add('empty-control')
   Write-Error -ErrorRecord $_ -ErrorAction Continue
  }
- try {
-  $cpu=Join-Path $root 'public-cpu-fixture'
-  python (Join-Path $PSScriptRoot 'make_public_cpu_fixture.py') $cpu
-  Write-Host 'Independent Windows case: CPU fixture and stopped-phase trace.'
-  & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu 'grid-16256.pmx') -CpuMotion (Join-Path $cpu 'shared-loop.vmd') -DirectStartup:$DirectStartup
- } catch {
-  $failed.Add('cpu')
-  Write-Error -ErrorRecord $_ -ErrorAction Continue
+ $cpu=Join-Path $root 'public-cpu-fixture'
+ python (Join-Path $PSScriptRoot 'make_public_cpu_fixture.py') $cpu
+ Write-Host "CPU fixture comparison: runner logical processors=$([Environment]::ProcessorCount)."
+ $n=0
+ foreach ($name in 'grid-16256.pmx','grid-16384.pmx','grid-16256.pmx') {
+  $n++
+  try {
+   Write-Host "CPU fixture comparison: case=$n; model=$name."
+   & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu $name) -CpuMotion (Join-Path $cpu 'shared-loop.vmd') -DirectStartup:$DirectStartup
+  } catch {
+   $failed.Add("cpu-$n")
+   Write-Error -ErrorRecord $_ -ErrorAction Continue
+  }
  }
  try {
   Write-Host 'Independent Windows case: small-model visual smoke.'
@@ -51,8 +56,8 @@ $model=Join-Path $root 'public-owned-smoke.pmx'
 if ($CpuGrid) {
  $fixtureComment='DTD-owned CPU fixture'
  $model=(Get-Item -LiteralPath $CpuGrid).FullName
- $expected=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/grid-16256.pmx'))
- if ($model -cne $expected) { throw 'Expected the generated below-threshold CPU scene.' }
+ $expected=@('grid-16256.pmx','grid-16384.pmx' | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $root "public-cpu-fixture/$_")) })
+ if ($model -cnotin $expected) { throw 'Expected one of the two generated CPU scenes.' }
 } elseif (!$EmptyTrace) {
  python (Join-Path $PSScriptRoot 'make_owned_probe_pmx.py') $model
 }
@@ -473,7 +478,15 @@ function Write-DtdStoppedTrace($trace,$marks,$windows,$moduleStart=@{},$moduleEn
  $etl=Join-Path $trace.Dir 'cpu.etl'
  $dump=Join-Path $trace.Dir 'local.csv'
  $r=Invoke-DtdWpt $trace.Tool @('-i',$etl,'-o',$dump,'-a','dumper')
- if ($r.Code -ne 0 -or !(Test-Path -LiteralPath $dump -PathType Leaf)) { Write-Host "Trace: local mark export unavailable (code=$($r.Code))."; return }
+ if ($r.Code -ne 0 -or !(Test-Path -LiteralPath $dump -PathType Leaf)) {
+  $rawKernel=Join-Path $trace.Dir 'kernel.etl'
+  if (!(Test-Path -LiteralPath $rawKernel -PathType Leaf)) { Write-Host "Trace: local mark export unavailable (code=$($r.Code))."; return }
+  $etl=$rawKernel
+  $dump=Join-Path $trace.Dir 'kernel-local.csv'
+  $r=Invoke-DtdWpt $trace.Tool @('-i',$etl,'-o',$dump,'-a','dumper')
+  if ($r.Code -ne 0 -or !(Test-Path -LiteralPath $dump -PathType Leaf)) { Write-Host "Trace: raw kernel fallback unavailable (code=$($r.Code))."; return }
+  Write-Host 'Trace: local analysis reads the captured kernel file instead of the merged file.'
+ }
  $stamp=@{}
  $pattern='^\s*[^,]+,\s*(?<t>\d+(?:\.\d+)?)\s*,.*[ ,"]dtd-'+[regex]::Escape($trace.Token)+'-(?<n>[1-4])(?=[ ,"]|$)'
  foreach ($line in [IO.File]::ReadLines($dump)) {
