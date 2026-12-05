@@ -14,8 +14,8 @@ def text(value):
 
 
 def make_pmx(columns, rows=128):
-    if columns not in (127, 128) or rows != 128:
-        raise ValueError("expected a preselected grid immediately below or at 16,384 vertices")
+    if columns not in (127, 128, 192) or rows != 128:
+        raise ValueError("expected a preselected 128-row performance grid")
     label = "DTD CPU grid"
     note = "DTD-owned CPU fixture"
     b = bytearray(b"PMX " + pack("fB", 2.0, 8) + bytes((0, 0, 4, 4, 4, 4, 4, 4)))
@@ -63,6 +63,7 @@ def main():
     for name, data in {
         "grid-16256.pmx": make_pmx(127),
         "grid-16384.pmx": make_pmx(128),
+        "grid-24576.pmx": make_pmx(192),
         "shared-loop.vmd": make_vmd(),
     }.items():
         with (target / name).open("xb") as f:

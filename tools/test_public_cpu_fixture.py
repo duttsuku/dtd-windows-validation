@@ -6,7 +6,7 @@ from make_public_cpu_fixture import make_pmx, make_vmd
 
 class CpuFixtureTest(unittest.TestCase):
     def test_mesh_dimensions_and_valid_indices(self):
-        for cols in (127, 128):
+        for cols in (127, 128, 192):
             data = make_pmx(cols)
             self.assertEqual(data[:17], b"PMX \x00\x00\x00@\x08\x00\x00\x04\x04\x04\x04\x04\x04")
             offset = 17

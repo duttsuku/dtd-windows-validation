@@ -33,10 +33,17 @@ if (!$CpuGrid -and !$VisualOnly -and !$EmptyTrace) {
  Write-Host "CPU fixture comparison: runner logical processors=$([Environment]::ProcessorCount)."
  # Match the exact same model; only the child OpenMP availability differs.
  $n=0
- foreach ($single in $false,$true,$false) {
+ $cases=@(
+  @{ Name='grid-16384.pmx'; Single=$false },
+  @{ Name='grid-24576.pmx'; Single=$false },
+  @{ Name='grid-24576.pmx'; Single=$true },
+  @{ Name='grid-16384.pmx'; Single=$false }
+ )
+ foreach ($case in $cases) {
   $n++
   try {
-   $name='grid-16384.pmx'
+   $name=$case.Name
+   $single=$case.Single
    Write-Host "Same-model worker comparison: case=$n; model=$name; one_worker=$single."
    & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu $name) -CpuMotion (Join-Path $cpu 'shared-loop.vmd') -DirectStartup:$DirectStartup -OneWorkerControl:$single
   } catch {
@@ -60,10 +67,10 @@ $model=Join-Path $root 'public-owned-smoke.pmx'
 if ($CpuGrid) {
  $fixtureComment='DTD-owned CPU fixture'
  $model=(Get-Item -LiteralPath $CpuGrid).FullName
- $expected=@('grid-16256.pmx','grid-16384.pmx' | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $root "public-cpu-fixture/$_")) })
+ $expected=@('grid-16256.pmx','grid-16384.pmx','grid-24576.pmx' | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $root "public-cpu-fixture/$_")) })
  if ($model -cnotin $expected) { throw 'Expected one of the two generated CPU scenes.' }
- if ($OneWorkerControl -and [IO.Path]::GetFileName($model) -cne 'grid-16384.pmx') {
-  throw 'The one-worker control must match the 16,384-vertex baseline model.'
+ if ($OneWorkerControl -and [IO.Path]::GetFileName($model) -cnotin 'grid-16384.pmx','grid-24576.pmx') {
+  throw 'The one-worker control must match a known baseline model.'
  }
 } elseif (!$EmptyTrace) {
  python (Join-Path $PSScriptRoot 'make_owned_probe_pmx.py') $model

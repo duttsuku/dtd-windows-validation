@@ -25,7 +25,7 @@ diff --git a/src/model/model_skinning.cpp b/src/model/model_skinning.cpp
 +    const int usefulWorkers = static_cast<int>(vertexCount / verticesPerWorker);
 +    const int available = omp_get_max_threads();
 +    const int limit = available < maxSkinningWorkers ? available : maxSkinningWorkers;
-+    return usefulWorkers < 2 ? 1 : (usefulWorkers < limit ? usefulWorkers : limit);
++    return usefulWorkers < 3 ? 1 : (usefulWorkers < limit ? usefulWorkers : limit);
 +}
 +#endif
 +
