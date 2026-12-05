@@ -125,12 +125,16 @@ def cli():
     a=p.parse_args()
     if a.self_test:
         demo(); return
-    req(a.zero and a.one,"both matched controls required")
-    out=[]
-    for visits,args in enumerate((a.zero,a.one)):
+    req(a.one,"owned one-model capture required")
+    def case(visits,args):
         path,pid,tid,start,end=args
-        # Expected maximum wire size is below ~3.7 MiB for all legal rows.
         f=Path(path); req(f.stat().st_size<=5_000_000,"file too large")
-        out.append(summarize(*decode(f.read_text(encoding="utf-8-sig"),int(pid),int(tid)),int(start),int(end),visits,a.min_pairs))
-    print(json.dumps(compare(*out),ensure_ascii=False))
+        return summarize(*decode(f.read_text(encoding="utf-8-sig"),int(pid),int(tid)),int(start),int(end),visits,a.min_pairs)
+    one=case(1,a.one)
+    if a.zero:
+        report=compare(case(0,a.zero),one)
+    else:
+        report={"zero_model":None,"one_model":one,"exploratory_incremental":None,
+                "qualification":"No accepted empty control. QPC wall intervals, not CPU time."}
+    print(json.dumps(report,ensure_ascii=False))
 if __name__=="__main__": cli()

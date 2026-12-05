@@ -213,6 +213,18 @@ public static class DtdPublicWindow {
    uint tid=GetWindowThreadProcessId(editor,out owner);
    return (owner == pid && editor != IntPtr.Zero && IsWindowVisible(editor) && IsWindowEnabled(editor)) ? tid : 0;
  }
+ public static string PoseMenuState(IntPtr editor, uint pid) {
+   if (EditorThread(editor,pid) == 0 || FindEditor(pid)!=editor) return "identity-or-window-not-ready";
+   IntPtr menu=GetMenu(editor);
+   if (menu==IntPtr.Zero) return "menu-not-ready";
+   uint mode=GetMenuState(menu,299,0);
+   if (mode==UInt32.MaxValue) return "normal-command-missing";
+   if ((mode&8)!=0) return "normal-command-checked";
+   uint mme=GetMenuState(menu,40006,0);
+   if (mme==UInt32.MaxValue) mme=GetMenuState(menu,40020,0);
+   if (mme==UInt32.MaxValue) return "mme-command-missing";
+   return (mme&8)==0 ? "ready" : "mme-checked";
+ }
  public static bool EmptyModeValid(IntPtr editor, uint pid, bool setMmeOff) {
    if (EditorThread(editor,pid) == 0) return false;
    IntPtr menu=GetMenu(editor);
@@ -798,10 +810,31 @@ function Read-EmptyThreadTimes($process) {
 }
 function Measure-EmptyDtd($process,[IntPtr]$editor) {
  $pidValue=[uint32]$process.Id
+ if ($PoseDirectory) {
+  $readyClock=[Diagnostics.Stopwatch]::StartNew()
+  $posted=$false
+  $readySamples=0
+  $why='not-observed'
+  do {
+   if ($process.HasExited) { throw 'Owned pose editor exited before normal mode could be checked.' }
+   $why=[DtdPublicWindow]::PoseMenuState($editor,$pidValue)
+   if ($why -ceq 'ready') { $readySamples++ } else { $readySamples=0 }
+   if ($readySamples -ge 2) { break }
+   if ($why -ceq 'mme-checked' -and !$posted) {
+    $posted=$true
+    if (![DtdPublicWindow]::EmptyModeValid($editor,$pidValue,$true)) { throw 'Owned pose editor MME-off command could not be posted.' }
+   }
+   Start-Sleep -Milliseconds 200
+  } while ($readyClock.Elapsed.TotalSeconds -lt 10)
+  if ($readySamples -lt 2) { throw ("Owned pose editor normal / MME-off readback unavailable: "+$why) }
+  Write-Host 'Owned pose editor normal / MME-off state confirmed twice.'
+ } else {
+  $tid=[DtdPublicWindow]::EditorThread($editor,$pidValue)
+  if ($tid -eq 0 -or ![DtdPublicWindow]::EmptyModeValid($editor,$pidValue,$true)) { throw 'Empty editor was not in the expected normal mode.' }
+  Start-Sleep -Milliseconds 750
+ }
  $tid=[DtdPublicWindow]::EditorThread($editor,$pidValue)
- if ($tid -eq 0 -or ![DtdPublicWindow]::EmptyModeValid($editor,$pidValue,$true)) { throw 'Empty editor was not in the expected normal mode.' }
- Start-Sleep -Milliseconds 750
- if (![DtdPublicWindow]::EmptyModeValid($editor,$pidValue,$false)) { throw 'Empty editor MME-off state was not confirmed.' }
+ if ($tid -eq 0 -or ![DtdPublicWindow]::EmptyModeValid($editor,$pidValue,$false)) { throw 'Empty editor MME-off state was not confirmed.' }
  $process.Refresh()
  $lifetime=$process.StartTime.ToFileTimeUtc()
  $processSeconds=$process.TotalProcessorTime.TotalSeconds
