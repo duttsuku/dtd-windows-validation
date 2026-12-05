@@ -174,8 +174,8 @@
 @@ -16,6 +16,7 @@
  #define WIN32_LEAN_AND_MEAN
  #define NOMINMAX
- #if defined(_M_IX86)
 +#include "mikudancestudio/dtd_render_tape.hpp"
+ #if defined(_M_IX86)
  #include "mikudancestudio/mmd_math.hpp"
  #endif
  #include <Windows.h>
