@@ -1,8 +1,8 @@
-name: Public DTD owned stopped physics scout
+name: Public DTD owned stopped stage CPU timing
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/thread-physics-owned-20261205]
+    branches: [diagnostics/stopped-stage-clock-20261205]
 permissions:
   contents: read
 jobs:
@@ -26,7 +26,7 @@ jobs:
         shell: pwsh
         run: |
           python ./tools/pump_parse.py --self-test
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedResidualPhysics.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-HourStageABA.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -34,7 +34,7 @@ jobs:
           }
       - name: Compile standalone owned physics observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -ResidualPhysics -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -ResidualPhysics -HourStages -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -50,11 +50,13 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Read owned stop and playback physics counts
+      - name: Calibrate native clocks and compare actual stage time
         shell: pwsh
         run: |
           $fixture=Join-Path $env:RUNNER_TEMP ('owned-physics-fixture-'+[guid]::NewGuid().ToString('N'))
           try {
+            ./tools/Measure-StageClockCalibration.ps1 -Mode time
+            ./tools/Measure-StageClockCalibration.ps1 -Mode cycles
             python ./fixture-tools/make_owned_bone_grid.py ./fixture-tools/public_grid_a30cfbc.py $fixture
-            ./tools/Run-OwnedResidualPhysics.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation") -SmokeScript ./tools/Smoke-PublicDTD.ps1 -FixtureDirectory $fixture
+            ./tools/Run-HourStageABA.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation") -SmokeScript ./tools/Smoke-PublicDTD.ps1 -FixtureDirectory $fixture -MeasuredClock both
           } finally { Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue }

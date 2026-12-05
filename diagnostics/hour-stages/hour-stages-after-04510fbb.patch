@@ -1,0 +1,218 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -237,6 +237,11 @@
+     target_compile_definitions(mikudancestudio_core PUBLIC DTD_VALIDATION_PUMP_PROBE=1 PRIVATE DTD_OWNED_PIPELINE_DIAG=1)
+ endif()
+ 
++option(DTD_VALIDATION_HOUR_STAGE_CPU "Enable opt-in bounded stage clock" OFF)
++if (DTD_VALIDATION_HOUR_STAGE_CPU)
++    target_compile_definitions(mikudancestudio_core PUBLIC DTD_DIAG_HOUR_STAGE_CPU=1)
++endif()
++
+ option(DTD_VALIDATION_RESIDUAL_PHYSICS
+        "Enable isolated owned-fixture physics observer" OFF)
+ if (DTD_VALIDATION_RESIDUAL_PHYSICS)
+--- a/include/mikudancestudio/NativeResidualRun.hpp
++++ b/include/mikudancestudio/NativeResidualRun.hpp
+@@ -13,6 +13,10 @@
+ #include "model.hpp"
+ #include "physics_scene.hpp"
+ #include "physics_world.hpp"
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++#include "HourStageCpu.hpp"
++#include "HourStageCpuWin.hpp"
++#endif
+ 
+ namespace mikudancestudio::native_residual {
+ struct Row {
+@@ -36,6 +40,17 @@
+     wchar_t path_[path_size]{}, output_[path_size]{};
+     Row rows_[cap]{};
+     Row pending_{};
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++    using HourCollector=dtd_diag::hour_stage::Collector;
++    using HourMeasure=dtd_diag::hour_stage::Measure;
++    enum class HourMode : unsigned { off=0, time=1, cycles=2 };
++    wchar_t hour_path_[path_size]{};
++    HourMode hour_mode_{HourMode::off};
++    bool hour_enabled_{};
++    std::optional<HourCollector> hour_;
++    std::optional<HourCollector::Bind> hour_bind_;
++    std::array<HourMeasure,3> hour_rows_[cap]{};
++#endif
+ 
+     static std::uint64_t combine(FILETIME t) noexcept {
+         return (static_cast<std::uint64_t>(t.dwHighDateTime)<<32) | t.dwLowDateTime;
+@@ -95,6 +110,9 @@
+     static bool start(const void* app, dtd_diag::ResidualCapture& c) noexcept {
+         auto& s=instance();
+         if (!s.live(app)) return false;
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++        if (s.hour_bind_) { s.overflow_=true; return false; }
++#endif
+         if (s.count_>=cap || s.sequence_==std::numeric_limits<std::uint64_t>::max()) {
+             s.overflow_=true; return false;
+         }
+@@ -110,6 +128,12 @@
+         s.pending_.q0=qpc();
+         s.pending_.playing=s.app_->PlaybackActive()!=0;
+         s.pending_.mode=s.model_->physicsMode;
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++        if (s.hour_enabled_) {
++            s.hour_->reset_frame();
++            s.hour_bind_.emplace(*s.hour_);
++        }
++#endif
+         return true;
+     }
+     static bool current(const void* app, const dtd_diag::ResidualCapture& c) noexcept {
+@@ -120,6 +144,12 @@
+     static void emit(const dtd_diag::ResidualPhysicsResult& r) noexcept {
+         auto& s=instance();
+         if (s.count_>=cap || s.count_+1!=r.id.frame_sequence) {s.overflow_=true;return;}
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++        if (s.hour_enabled_) {
++            s.hour_bind_.reset();
++            s.hour_rows_[s.count_]=s.hour_->by_stage;
++        }
++#endif
+         s.pending_.result=r;
+         s.pending_.q1=qpc();
+         if (!s.pending_.q0 || s.pending_.q1<=s.pending_.q0) s.overflow_=true;
+@@ -152,6 +182,21 @@
+         const auto win_tid=GetWindowThreadProcessId(static_cast<HWND>(app->Hwnd()),&image_pid);
+         if (image_pid!=GetCurrentProcessId() || win_tid!=GetCurrentThreadId()) return;
+         app_=app;pid_=image_pid;owner_=win_tid;frequency_=static_cast<std::uint64_t>(f.QuadPart);
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++        wchar_t mode[16]{};
++        if (env(L"DTD_HOUR_STAGE_MODE",mode,16) &&
++            env(L"DTD_HOUR_STAGE_OUTPUT",hour_path_,path_size) &&
++            (std::wcscmp(mode,L"off")==0 || std::wcscmp(mode,L"time")==0 || std::wcscmp(mode,L"cycles")==0)) {
++            hour_mode_=std::wcscmp(mode,L"time")==0 ? HourMode::time :
++                std::wcscmp(mode,L"cycles")==0 ? HourMode::cycles : HourMode::off;
++            using namespace dtd_diag::hour_stage;
++            ReadTicks clock=hour_mode_==HourMode::time ? &thread_cpu_100ns :
++                hour_mode_==HourMode::cycles ? &thread_cycles : nullptr;
++            // Fixed seed, continuation across frames and only in native fixture scope.
++            hour_.emplace(clock,0x0526cf31u,8);
++            hour_enabled_=true;
++        }
++#endif
+         armed_=true;
+     }
+ 
+@@ -205,8 +250,33 @@
+              static_cast<unsigned>(r.morph.reset_records),static_cast<unsigned>(r.morph.direct_accumulations)),
+              sizeof line);
+         }
+-        if (ok) (void)write(file,"END\n",4,5);
++        if (ok) ok=write(file,"END\n",4,5);
+         (void)CloseHandle(file);
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++        if (hour_enabled_ && ok && !overflow_) {
++            const auto hf=CreateFileW(hour_path_,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++            if (hf!=INVALID_HANDLE_VALUE) {
++                bool valid=write(hf,line,std::snprintf(line,sizeof line,
++                    "DTD_HOUR_UI_CPU/1,%016llx%016llx,%lu,%lu,%llu,%u,8,%u\n",
++                    fmt(nonce_hi_),fmt(nonce_lo_),static_cast<unsigned long>(pid_),
++                    static_cast<unsigned long>(owner_),fmt(frequency_),static_cast<unsigned>(hour_mode_),count_),sizeof line);
++                for (unsigned i=0;i<count_ && valid;++i) {
++                    const auto& row=rows_[i];
++                    for (unsigned z=0;z<3 && valid;++z) {
++                        const auto& x=hour_rows_[i][z];
++                        valid=write(hf,line,std::snprintf(line,sizeof line,
++                        "S,%llu,%llu,%llu,%d,%d,%u,%llu,%llu,%llu,%llu,%llu,%d\n",
++                        fmt(row.result.id.frame_sequence),fmt(row.q0),fmt(row.q1),
++                        row.result.completed?1:0,row.playing?1:0,z,fmt(x.calls),
++                        fmt(x.sampled),fmt(x.completed_samples),fmt(x.nonzero),
++                        fmt(x.tick_sum),x.clean()?1:0),sizeof line);
++                    }
++                }
++                if (valid) (void)write(hf,"END\n",4,5);
++                (void)CloseHandle(hf);
++            }
++        }
++#endif
+     }
+ };
+ } // namespace mikudancestudio::native_residual
+--- a/include/mikudancestudio/physics_world.hpp
++++ b/include/mikudancestudio/physics_world.hpp
+@@ -3,6 +3,9 @@
+ #include "BulletDynamics/Dynamics/btDiscreteDynamicsWorld.h"
+ #ifdef DTD_DIAG_IDLE_BULLET
+ #include "BulletFrameCounters.hpp"
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++#include "HourStageCpu.hpp"
++#endif
+ #endif
+ 
+ namespace mikudancestudio {
+@@ -22,7 +25,13 @@
+ 
+ protected:
+     void internalSingleStepSimulation(btScalar timeStep) override {
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++        dtd_diag::hour_stage::Collector::Scope hour(dtd_diag::hour_stage::Stage::actual_bullet);
++#endif
+         btDiscreteDynamicsWorld::internalSingleStepSimulation(timeStep);
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++        hour.finish();
++#endif
+         dtd_diag::BulletFrameCounters::completed_substep(this);
+     }
+ 
+--- a/src/model/model_skinning.cpp
++++ b/src/model/model_skinning.cpp
+@@ -33,6 +33,9 @@
+ #include "mikudancestudio/d3dx_api.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/model.hpp"
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++#include "mikudancestudio/HourStageCpu.hpp"
++#endif
+ #include "mikudancestudio/ported_funcs.hpp"
+ 
+ namespace mikudancestudio {
+@@ -625,6 +628,9 @@
+     if (vertices == nullptr || bones == nullptr || materials == nullptr)
+         return;
+ 
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++    dtd_diag::hour_stage::Collector::Scope hourPmx(dtd_diag::hour_stage::Stage::pmx_deformation);
++#endif
+     // x64 forks the stride workers through VCOMP90 (_vcomp_for_static_simple_
+     // init/end): the per-vertex loop is the original's default-schedule
+     // parallel region. MSVC /openmp (OpenMP 2.0) only accepts signed loop
+--- a/src/model/morph_apply.cpp
++++ b/src/model/morph_apply.cpp
+@@ -55,6 +55,9 @@
+ #include "mikudancestudio/model.hpp"
+ #ifdef DTD_DIAG_IDLE_BONE_MORPH
+ #include "mikudancestudio/BoneMorphIntegration.hpp"
++#ifdef DTD_DIAG_HOUR_STAGE_CPU
++#include "mikudancestudio/HourStageCpu.hpp"
++#endif
+ #endif
+ 
+ namespace mikudancestudio {
+@@ -252,6 +255,9 @@
+     mdl::BoneMorphOffsetRecord* work = m->boneMorphTable;
+     const int workCount = m->boneMorphCount;
+ 
++#if defined(DTD_DIAG_IDLE_BONE_MORPH) && defined(DTD_DIAG_HOUR_STAGE_CPU)
++    dtd_diag::hour_stage::Collector::Scope hourMorph(dtd_diag::hour_stage::Stage::bone_morph_guarded);
++#endif
+     // ---- 1. bone morph offsets into the work records ----------------------
+     for (int i = 0; i < workCount; ++i) {
+         mdl::BoneMorphOffsetRecord& record = work[i];
+@@ -290,6 +296,9 @@
+         }
+     }
+ 
++#if defined(DTD_DIAG_IDLE_BONE_MORPH) && defined(DTD_DIAG_HOUR_STAGE_CPU)
++    hourMorph.finish();
++#endif
+ #ifdef DTD_DIAG_IDLE_BONE_MORPH
+     observeBoneMorph.bone_stage_completed();
+ #endif

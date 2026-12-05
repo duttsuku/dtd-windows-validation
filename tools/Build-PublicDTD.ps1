@@ -1,8 +1,9 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$ResidualPhysics)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$ResidualPhysics,[switch]$HourStages)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
 if ($ResidualPhysics -and !$ResidualProbe) { throw 'Residual physics requires the pipeline/pump baseline.' }
+if ($HourStages -and !$ResidualPhysics) { throw 'Stage clocks require owned physics.' }
 $Root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Assets=Join-Path $Root 'assets'
 $Work=[IO.Path]::GetFullPath($Workspace)
@@ -56,6 +57,15 @@ if ($ResidualPhysics) {
     git -C $Source apply --check $probe
     git -C $Source apply $probe
 }
+if ($HourStages) {
+    $hourRoot=Join-Path $Root 'diagnostics/hour-stages'
+    foreach ($name in 'HourStageCpu.hpp','HourStageCpuWin.hpp') {
+        Copy-Item -LiteralPath (Join-Path $hourRoot $name) -Destination (Join-Path $Source "include/mikudancestudio/$name")
+    }
+    $hourPatch=Join-Path $hourRoot 'hour-stages-after-04510fbb.patch'
+    git -C $Source apply --check $hourPatch
+    git -C $Source apply $hourPatch
+}
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
 # This is a new temporary tree. Clear known stock resource payloads before configure;
@@ -80,6 +90,7 @@ try {
     if ($PoseProbe) { $pmxOpts+='-DDTD_VALIDATION_POSE_PROBE=ON' }
     if ($ResidualProbe) { $pmxOpts+='-DDTD_VALIDATION_PUMP_PROBE=ON' }
     if ($ResidualPhysics) { $pmxOpts+='-DDTD_VALIDATION_RESIDUAL_PHYSICS=ON' }
+    if ($HourStages) { $pmxOpts+='-DDTD_VALIDATION_HOUR_STAGE_CPU=ON' }
     cmake -S . -B out/ci/build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" -DBUILD_TESTING=OFF -DMIKUDANCESTUDIO_DIAG=OFF -DDTD_PUBLIC_VALIDATION=ON "-DDTD_PUBLIC_RESOURCE_DIR=$Pack" @pmxOpts
     cmake --build out/ci/build --config Release --target MikuDanceStudio MMDxShow --parallel 4
     $release=Join-Path $Source 'out/ci/build/Release'
