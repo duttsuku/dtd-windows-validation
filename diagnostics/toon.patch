@@ -1,0 +1,270 @@
+--- a/src/render/model_renderers.cpp
++++ b/src/render/model_renderers.cpp
+@@ -15,6 +15,11 @@
+ #include <cstdint>
+ #include <cstring>
+
++#if defined(DTD_VALIDATION_PUMP_PROBE) && defined(_M_X64)
++#include <xmmintrin.h>
++#include "dtd_exact_toon_cache.hpp"
++#include "dtd_owned_toon_tape.hpp"
++#endif
+ #include "fx_slots.hpp"
+ #include "model_materials.hpp"
+ #include "mikudancestudio/d3dx_api.hpp"
+@@ -27,6 +32,29 @@
+ namespace {
+
+ using Matrix = d3dx::D3DXMATRIXF;
++
++#if defined(DTD_VALIDATION_PUMP_PROBE) && defined(_M_X64)
++using ToonCalculationCache=diag::ToonPass<Matrix>;
++
++unsigned OwnedToonCalculationMode(MMDApp* app) {
++    static const unsigned mode=[] {
++        char toggle[2]{},runner[16]{},hosted[32]{};
++        if (GetEnvironmentVariableA("DTD_VALIDATION_TOON_CACHE",toggle,sizeof(toggle))!=1 ||
++            toggle[0]<'0' || toggle[0]>'2' ||
++            GetEnvironmentVariableA("GITHUB_ACTIONS",runner,sizeof(runner))!=4 || std::strcmp(runner,"true")!=0 ||
++            GetEnvironmentVariableA("RUNNER_ENVIRONMENT",hosted,sizeof(hosted))!=13 || std::strcmp(hosted,"github-hosted")!=0)
++            return 3u;
++        return static_cast<unsigned>(toggle[0]-'0');
++    }();
++    if (mode>2u || mme::EffectsActive()) return 3u;
++    HMENU menu=GetMenu(static_cast<HWND>(app->Hwnd()));
++    if (!menu) return 3u;
++    const UINT normal=GetMenuState(menu,299,MF_BYCOMMAND);
++    const UINT mme=GetMenuState(menu,40006,MF_BYCOMMAND);
++    return normal!=UINT(-1) && mme!=UINT(-1) &&
++        (normal&MF_CHECKED)==0 && (mme&MF_CHECKED)==0 ? mode : 3u;
++}
++#endif
+
+ // Porting-era material-state capture under MIKUDANCESTUDIO_VB_DUMP_DIR
+ // (CMake option MIKUDANCESTUDIO_DIAG, default OFF); the OFF stubs below
+@@ -442,7 +470,11 @@
+
+ void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* device,
+                              const mdl::ModelRecord* model,
+-                             const mdl::ModelMaterialRecord& record) {
++                             const mdl::ModelMaterialRecord& record
++#if defined(DTD_VALIDATION_PUMP_PROBE) && defined(_M_X64)
++                             , ToonCalculationCache* toonCache
++#endif
++                             ) {
+     const wchar_t* mainPath = record.texturePath;
+     const wchar_t* spherePath = record.spherePath;
+     DisableSphereTextureStage(device);
+@@ -565,7 +597,14 @@
+
+     // Toon stage 0 (LABEL_46): 0x491E41..0x492163
+     Matrix toonTransform;
+-    BuildToonTransform(app, &toonTransform);
++#if defined(DTD_VALIDATION_PUMP_PROBE) && defined(_M_X64)
++    if (toonCache) {
++        const auto& dir=app->SceneLight().Direction;
++        toonCache->Compute(dir.x,dir.y,dir.z,toonTransform,[]{return _mm_getcsr();},
++            [&](Matrix& result){BuildToonTransform(app,&result);});
++    } else
++#endif
++        BuildToonTransform(app, &toonTransform);
+     device->SetTransform(D3DTS_TEXTURE0, reinterpret_cast<const D3DMATRIX*>(&toonTransform));
+     device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
+     device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0x10000);
+@@ -800,6 +839,14 @@
+         const Matrix halfTexel = HalfTexelMatrix();
+         device->SetTransform(D3DTS_TEXTURE1, reinterpret_cast<const D3DMATRIX*>(&halfTexel));
+     }
++#if defined(DTD_VALIDATION_PUMP_PROBE) && defined(_M_X64)
++    static diag::ToonTape ownedToonTape;
++    const auto ownedToonMode=ownedToonTape.out && !effectPass && !shadowOnly &&
++        model->physicsMode==2 && state.vertexCount==480 && state.materialCount==120
++        ? OwnedToonCalculationMode(app) : 3u;
++    ToonCalculationCache ownedToonCache{ownedToonMode,(ownedToonTape.rows&7u)==0};
++    auto* fixedToonCache=ownedToonMode<=2u ? &ownedToonCache : nullptr;
++#endif
+     UINT firstIndex = 0;
+     state.currentMaterial = static_cast<std::uint32_t>(-1);
+     for (UINT i = 0; i < state.materialCount; ++i) {
+@@ -842,7 +889,11 @@
+                 device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+                 device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+                 device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+-                ConfigureMaterialStages(app, sub, device, model, record);
++                ConfigureMaterialStages(app, sub, device, model, record
++#if defined(DTD_VALIDATION_PUMP_PROBE) && defined(_M_X64)
++                                        ,fixedToonCache
++#endif
++                                        );
+                 device->SetFVF(fvf);
+                 bool stateDumped = false;
+                 const auto issueDraw = [&]() {
+@@ -949,6 +1000,9 @@
+     // 0x4925FD..0x49261D: terminate the fixed-function texture cascade at
+     // stage 1 before outlines, accessories, or the next model are submitted.
+     device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
++#if defined(DTD_VALIDATION_PUMP_PROBE) && defined(_M_X64)
++    if (fixedToonCache) ownedToonCache.Emit(ownedToonTape);
++#endif
+ }
+
+ void DrawModelEdgeGeometry(MMDApp* app, mdl::ModelRecord* model, bool projectedShadow) {
+--- /dev/null
++++ b/src/render/dtd_exact_toon_cache.hpp
+@@ -0,0 +1,56 @@
++#pragma once
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <type_traits>
++#include <utility>
++
++// Diagnostic only. Exact binary inputs, including signed zero, and output
++// reuse within one fixed DrawModelMaterials invocation. No cache crosses a
++// model pass, scene, MME callback, edit, or reset.
++namespace mikudancestudio::diag {
++constexpr bool FiniteFloatBits(std::uint32_t bits) noexcept {
++    return (bits&0x7f800000u)!=0x7f800000u;
++}
++constexpr bool SupportedMxcsr(std::uint32_t value) noexcept {
++    return (value&0x1f80u)==0x1f80u;
++}
++
++template<class Matrix>
++class ExactToonCache {
++    static_assert(sizeof(float)==4&&sizeof(Matrix)==16*sizeof(float)&&std::is_trivially_copyable_v<Matrix>);
++    using Key=std::array<std::uint32_t,4>;
++    Key key_{};
++    std::array<std::uint32_t,16> words_{};
++    bool valid_=false;
++public:
++    template<class FpMode,class Compute>
++    bool Load(const float& x,const float& y,const float& z,Matrix& out,FpMode&& fp,Compute&& compute) {
++        const std::uint32_t before=fp();
++        Key k{0,0,0,before};
++        std::memcpy(&k[0],&x,sizeof x);
++        std::memcpy(&k[1],&y,sizeof y);
++        std::memcpy(&k[2],&z,sizeof z);
++        if (!SupportedMxcsr(before)||!FiniteFloatBits(k[0])||
++            !FiniteFloatBits(k[1])||!FiniteFloatBits(k[2])) {
++            valid_=false;
++            compute(out);
++            return false;
++        }
++        if (valid_&&k==key_) {
++            std::memcpy(&out,words_.data(),sizeof out);
++            return true;
++        }
++        compute(out);
++        // Do not elide floating work that changed exception/control flags.
++        // The full MXCSR value, including sticky flags, is part of the key.
++        valid_=fp()==before;
++        if (valid_) {
++            std::memcpy(words_.data(),&out,sizeof out);
++            for (const auto w:words_) if (!FiniteFloatBits(w)) {valid_=false;break;}
++            if (valid_) key_=k;
++        }
++        return false;
++    }
++};
++}
+--- /dev/null
++++ b/src/render/dtd_owned_toon_tape.hpp
+@@ -0,0 +1,97 @@
++#pragma once
++#include <cstdio>
++#include <cstddef>
++#include <cwchar>
++#include <cstdint>
++// Runner-private count tape. One numeric row per matching fixed model call.
++// No render readback, window message, console output or D3D call is performed.
++namespace mikudancestudio::diag {
++struct ToonTape {
++    FILE* out=nullptr;
++    unsigned rows=0;
++    bool damaged=false;
++    ToonTape() {
++        wchar_t path[1024]{},root[1024]{},full[1024]{},runner[32]{},hosted[32]{};
++        const DWORD n=GetEnvironmentVariableW(L"DTD_VALIDATION_TOON_FILE",path,1024);
++        const DWORD r=GetEnvironmentVariableW(L"RUNNER_TEMP",root,1024);
++        if(n==0||n>=1024||r==0||r>=1022||
++           GetEnvironmentVariableW(L"GITHUB_ACTIONS",runner,32)!=4||wcscmp(runner,L"true")!=0||
++           GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||wcscmp(hosted,L"github-hosted")!=0)
++            return;
++        if(root[r-1]!=L'\\'){root[r]=L'\\';root[r+1]=0;}
++        const std::size_t base=wcslen(root);
++        const DWORD f=GetFullPathNameW(path,1024,full,nullptr);
++        auto* leaf=wcsrchr(full,L'\\');
++        if(f==0||f>=1024||_wcsicmp(path,full)!=0||_wcsnicmp(full,root,base)!=0||
++           !leaf||wcscmp(leaf+1,L"toon-native.csv")!=0)
++            return;
++        LARGE_INTEGER q{};
++        if(!QueryPerformanceFrequency(&q)||q.QuadPart<=0)
++            return;
++        if(_wfopen_s(&out,full,L"wbx")!=0||!out)return;
++        if(setvbuf(out,nullptr,_IOFBF,1u<<16)!=0||
++           std::fprintf(out,"header,1,%lu,%lld\n",static_cast<unsigned long>(GetCurrentProcessId()),
++                        static_cast<long long>(q.QuadPart))<0) damaged=true;
++    }
++    ~ToonTape() {
++        if(out) {
++            std::fprintf(out,"footer,%u,%u\n",rows,damaged?1u:0u);
++            std::fclose(out);
++        }
++    }
++    void add(unsigned mode,unsigned calls,unsigned builds,unsigned hits,unsigned checks,
++             unsigned mismatches,bool hasHash,std::uint64_t lightHash,std::uint64_t matrixHash) {
++        if(!out||damaged)return;
++        if(rows>=8192){damaged=true;return;}
++        LARGE_INTEGER q{};
++        if(!QueryPerformanceCounter(&q)||q.QuadPart<=0||
++           std::fprintf(out,"row,%lld,%lu,%u,%u,%u,%u,%u,%u,%u,%016llx,%016llx\n",
++             static_cast<long long>(q.QuadPart),static_cast<unsigned long>(GetCurrentThreadId()),
++             mode,calls,builds,hits,checks,mismatches,hasHash?1u:0u,
++             static_cast<unsigned long long>(lightHash),static_cast<unsigned long long>(matrixHash))<0) {
++            damaged=true;return;
++        }
++        ++rows;
++    }
++};
++inline void HashToonBytes(std::uint64_t& h,const void* data,std::size_t n) noexcept {
++    const auto* bytes=static_cast<const unsigned char*>(data);
++    while(n--) {h^=*bytes++;h*=1099511628211ull;}
++}
++template<class Matrix>
++struct ToonPass {
++    ExactToonCache<Matrix> cache;
++    static constexpr std::uint64_t Init=14695981039346656037ull;
++    unsigned mode,calls=0,builds=0,hits=0,checks=0,mismatches=0;
++    bool sample;
++    std::uint64_t lightHash=Init,matrixHash=Init;
++    ToonPass(unsigned m,bool s):mode(m),sample(s){}
++    template<class FP,class Fn>
++    void Compute(const float& x,const float& y,const float& z, Matrix& out,FP&& fp,Fn&& fn) {
++        ++calls;
++        const auto compute=[&](Matrix& m){++builds;fn(m);};
++        if(mode==0) compute(out);
++        else if(cache.Load(x,y,z,out,fp,compute)) {
++            ++hits;
++            if(mode==2) {
++                Matrix stock;
++                const auto before=fp();
++                compute(stock);
++                ++checks;
++                if(std::memcmp(&stock,&out,sizeof stock)!=0||before!=fp())++mismatches;
++                // The untimed audit always submits the freshly computed stock bytes.
++                std::memcpy(&out,&stock,sizeof out);
++            }
++        }
++        if(sample) {
++            HashToonBytes(lightHash,&x,sizeof x);
++            HashToonBytes(lightHash,&y,sizeof y);
++            HashToonBytes(lightHash,&z,sizeof z);
++            HashToonBytes(matrixHash,&out,sizeof out);
++        }
++    }
++    void Emit(ToonTape& tape) const {
++        tape.add(mode,calls,builds,hits,checks,mismatches,sample,sample?lightHash:0,sample?matrixHash:0);
++    }
++};
++}

@@ -176,6 +176,44 @@ public static class DtdCpuWindow {
             throw 'Could not confirm MME off without changing normal mode.'
         }
     }
+    # Independent fixed-frame pixel witness; runs before motion or CPU clocks.
+    if ($env:DTD_VALIDATION_TOON_VISUAL_DIR) {
+        $dir=Get-Item -LiteralPath $env:DTD_VALIDATION_TOON_VISUAL_DIR
+        if ($dir -isnot [IO.DirectoryInfo] -or $dir.LinkType -or
+            !$dir.FullName.StartsWith($root,[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid private toon pixel directory.' }
+        $capture=@()
+        foreach ($i in 0,1) {
+            Start-Sleep -Milliseconds 450
+            $v=& $read
+            if (!$v.NormalMode -or $v.MmeEnabled -or $v.Playing) { throw 'Fixed-frame toon witness state changed.' }
+            $rect=[DtdPublicWindow+R]::new()
+            $pt=[DtdPublicWindow+P]::new()
+            if (![DtdPublicWindow]::GetClientRect($Window,[ref]$rect) -or ![DtdPublicWindow]::ClientToScreen($Window,[ref]$pt)) { throw 'Owned view geometry unavailable.' }
+            $w=$rect.Right-$rect.Left; $h=$rect.Bottom-$rect.Top
+            $size=[Drawing.Size]::new([int]($w*.42),[int]($h*.46))
+            $layout="$($pt.X+[int]($w*.30)),$($pt.Y+[int]($h*.24)),$($size.Width),$($size.Height)"
+            if ($layout -cne $v.Layout -or $size.Width -lt 128 -or $size.Height -lt 120 -or
+                $size.Width -gt 1024 -or $size.Height -gt 1024) { throw 'Unstable owned view layout.' }
+            $png=Join-Path $dir.FullName "fixed-$i.png"
+            if (Test-Path -LiteralPath $png) { throw 'Unexpected existing pixel file.' }
+            $image=[Drawing.Bitmap]::new($size.Width,$size.Height)
+            $graphics=[Drawing.Graphics]::FromImage($image)
+            try {
+                $begin=[Diagnostics.Stopwatch]::GetTimestamp()
+                $graphics.CopyFromScreen(($pt.X+[int]($w*.30)),($pt.Y+[int]($h*.24)),0,0,$size)
+                $end=[Diagnostics.Stopwatch]::GetTimestamp()
+                $image.Save($png,[Drawing.Imaging.ImageFormat]::Png)
+            } finally { $graphics.Dispose(); $image.Dispose() }
+            $checked=& $read
+            if (!$checked.NormalMode -or $checked.MmeEnabled -or $checked.Playing -or
+                $checked.Layout -cne $layout -or [math]::Abs($checked.CursorProxy-$v.CursorProxy) -gt 1) {
+                throw 'Owned view changed during private pixel sample.'
+            }
+            $capture+=@{begin=$begin;end=$end;layout=$layout;sha=(Get-FileHash -LiteralPath $png -Algorithm SHA256).Hash.ToLowerInvariant()}
+        }
+        @{pid=$Editor.Id;tid=$tid;birth=$Editor.StartTime.ToFileTimeUtc();frequency=[Diagnostics.Stopwatch]::Frequency;captures=$capture} |
+            ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath (Join-Path $dir.FullName 'fixed.json') -Encoding utf8
+    }
     [DtdCpuWindow]::OpenMotionPicker($Window)
     $pickerWait=[Diagnostics.Stopwatch]::StartNew()
     do {
