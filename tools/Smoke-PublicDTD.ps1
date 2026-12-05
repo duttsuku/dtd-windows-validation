@@ -479,7 +479,7 @@ function Start-DtdMatchedChild {
    if ($ResidualScout) {
     $env:DTD_OWNED_PIPELINE_TAPE=$posePath
     $env:DTD_VALIDATION_PUMP_TRACE_FILE=Join-Path (Split-Path -Parent $posePath) 'pump.csv'
-   $env:DTD_VALIDATION_PUMP_DETAIL=if ($env:DTD_VMD_TAPE -ceq '1') {'0'} else {'1'}
+   $env:DTD_VALIDATION_PUMP_DETAIL=if ($env:DTD_VMD_TAPE -ceq '1' -or $env:DTD_VMD_TINY_ENABLE -ceq '1') {'0'} else {'1'}
    if ($env:DTD_DIRECT_THREAD_PROBE -ceq '1') { $env:DTD_OWNED_ADAPTER_TAPE=Join-Path (Split-Path -Parent $posePath) 'adapter.csv' }
    } else { $env:DTD_VALIDATION_POSE_TRACE_FILE=$posePath }
    if ($PoseCycles) { $env:DTD_VALIDATION_POSE_CYCLES='1' }
@@ -1074,6 +1074,17 @@ try {
  if ($PoseDirectory -and !$CpuGrid) {
   $poseWindow=Measure-EmptyDtd $app $hwnd
   return
+ }
+ if ($CpuGrid -and $env:DTD_VMD_TINY_ENABLE -ceq '1') {
+   if (!$ResidualScout -or !$PmxCpuOnly -or !$PoseDirectory -or $VerifyPmxMarker -or $OneWorkerControl -or
+       (Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash.ToLowerInvariant() -cne '2abdae8d082cad899a7fd8fa959fd468313a498563c781ccfc5f41bd45ca590f' -or
+       $env:DTD_VMD_TINY_OUTPUT_BASE -cne (Join-Path $poseDir.FullName 'tiny') -or $env:DTD_VMD_TAPE -ceq '1') {
+       throw 'Owned tiny VMD history requires exact dedicated model and paths.'
+   }
+   . (Join-Path $PSScriptRoot 'Invoke-TinyVmdHistory.ps1')
+   $history=Invoke-DtdTinyVmdHistory -Editor $app -Window $hwnd -Motion $CpuMotion
+   $poseWindow=@{pid=$history.pid;window_tid=$history.tid;process_created_100ns=$history.process_created_100ns;vmd_history=$history}
+   return
  }
  if ($CpuGrid -and $env:DTD_VMD_TAPE -ceq '1') {
    if (!$ResidualScout -or !$PmxCpuOnly -or !$PoseDirectory -or $VerifyPmxMarker -or $OneWorkerControl -or

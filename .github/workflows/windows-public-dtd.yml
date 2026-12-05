@@ -1,8 +1,8 @@
-name: Public DTD owned VMD long bone key import
+name: Public DTD owned VMD Undo, Redo and fallback
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-vmd-loader-20261205]
+    branches: [diagnostics/night-vmd-history-20261205]
 permissions:
   contents: read
 jobs:
@@ -26,6 +26,7 @@ jobs:
         shell: pwsh
         run: |
           python ./tools/pump_parse.py --self-test
+          python ./tools/test_tiny_vmd.py ./tools/reduce_tiny_vmd.py
           $case = Join-Path $env:RUNNER_TEMP ('dtd-vmd-preflight-'+[guid]::NewGuid().ToString('N'))
           try {
             $null = python ./tools/make_owned_vmd_fixtures.py $case
@@ -34,7 +35,7 @@ jobs:
             if (Test-Path -LiteralPath $case) { Remove-Item -LiteralPath $case -Recurse -Force }
           }
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedVmdTrial.ps1','tools/Import-DtdOwnedVmdOnly.ps1') {
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-OwnedVmdTiny.ps1','tools/Invoke-TinyVmdHistory.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -42,7 +43,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedVmdProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -OwnedVmdProbe -TinyVmdProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -58,6 +59,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Compare three owned VMD imports with native ordered state proof
+      - name: Verify true Undo, Redo and second import
         shell: pwsh
-        run: ./tools/Run-OwnedVmdTrial.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedVmdTiny.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")

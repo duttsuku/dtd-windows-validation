@@ -1,0 +1,79 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -68,6 +68,9 @@
+ 
+ #include "mikudancestudio/globals.hpp"
+ #include "mikudancestudio/model.hpp"
++#ifdef DTD_VALIDATION_VMD_TINY_GUARD_TAPE
++#include "mikudancestudio/VmdTinyGuardTape.hpp"
++#endif
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #ifdef DTD_VALIDATION_VMD_BONE_TAPE
+@@ -170,6 +173,9 @@
+ 
+ #ifdef DTD_VALIDATION_VMD_BONE_TAPE
+     vmd_tape::Load vmdBoneTape(fileHandle);
++#endif
++#ifdef DTD_VALIDATION_VMD_TINY_GUARD_TAPE
++    vmd_tiny::State::Import tinyGuard(app,model,fileHandle);
+ #endif
+     // header + model name (the name read overwrites the header buffer)
+     _read(fileHandle, text, 30);
+@@ -417,6 +423,9 @@
+ #ifdef DTD_VALIDATION_VMD_TAIL_HINT
+     tailTrial.admit(model,boneKeyCount);
+ #endif
++#ifdef DTD_VALIDATION_VMD_TINY_GUARD_TAPE
++    tinyGuard.before(boneKeyCount,static_cast<unsigned>(s.state.currentFrame));
++#endif
+     (void)rawKeys; // consumed by the registrar family (0x49D880 et al.)
+ 
+     // bone keys
+@@ -479,6 +488,14 @@
+         vmdBoneTape.finish(fileHandle,*model,boneOk!=0,0,false);
+ #endif
+     }
++#endif
++#ifdef DTD_VALIDATION_VMD_TINY_GUARD_TAPE
++#if defined(DTD_VALIDATION_VMD_TAIL_HINT) && defined(DTD_VALIDATION_VMD_BONE_TAPE)
++    tinyGuard.after(boneOk!=0,static_cast<unsigned>(s.state.currentFrame),tailTrial.tape_hits(),
++                    tailTrial.tape_admitted());
++#else
++    tinyGuard.after(boneOk!=0,static_cast<unsigned>(s.state.currentFrame),0,false);
++#endif
+ #endif
+     ResetMorphKeyCursor(model);
+ 
+--- a/src/window/command_frame_edit.cpp
++++ b/src/window/command_frame_edit.cpp
+@@ -20,6 +20,9 @@
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/model.hpp"
++#ifdef DTD_VALIDATION_VMD_TINY_GUARD_TAPE
++#include "mikudancestudio/VmdTinyGuardTape.hpp"
++#endif
+ #include "mikudancestudio/panel_controls.hpp"
+ #include "frame_clipboard.hpp"
+ #include "frame_key_selection.hpp"
+@@ -519,6 +522,9 @@
+     mdl::ModelRecord* model = ActiveModel(app);
+     mdl::ModelRecord& record = *model;
+     UndoModelEdit(model, app->state.currentFrame);
++#ifdef DTD_VALIDATION_VMD_TINY_GUARD_TAPE
++    vmd_tiny::State::action(app,model,vmd_tiny::Tag::undo,static_cast<unsigned>(app->state.currentFrame));
++#endif
+     const std::int32_t cnt = record.UndoCursor();
+     if (record.undoRings[0].slots[cnt].operation == mdl::UndoOperation::Empty) {
+         EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), FALSE);
+@@ -552,6 +558,9 @@
+     mdl::ModelRecord* model = ActiveModel(app);
+     mdl::ModelRecord& record = *model;
+     RedoModelEdit(model, app->state.currentFrame);
++#ifdef DTD_VALIDATION_VMD_TINY_GUARD_TAPE
++    vmd_tiny::State::action(app,model,vmd_tiny::Tag::redo,static_cast<unsigned>(app->state.currentFrame));
++#endif
+     if (record.UndoCursor() == record.LatestUndoCursor()) {
+         EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
+         record.redoDirty = 0;
