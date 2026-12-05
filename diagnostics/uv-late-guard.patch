@@ -1,0 +1,92 @@
+--- a/include/mikudancestudio/PmxUvTape.hpp
++++ b/include/mikudancestudio/PmxUvTape.hpp
+@@ -3,6 +3,7 @@
+ #include <cstdint>
+ #include <cstddef>
+ #include <cstring>
++#include <cwchar>
+ #include <io.h>
+ 
+ namespace mikudancestudio::uv_tape {
+@@ -14,6 +15,16 @@
+     std::int64_t rate_{};
+     std::uint32_t mask_{};
+     unsigned marks_{};
++    unsigned lateCase_{}; // zero selects the untouched legacy fixture lane
++    static unsigned late_case(const wchar_t* path, DWORD bytes) noexcept {
++        const wchar_t* name = std::wcsrchr(path,L'\\');
++        if (!name) return 0;
++        ++name;
++        if (bytes==1923235u && std::wcscmp(name,L"uv-late-moderate.pmx")==0) return 1;
++        if (bytes==1748605u && std::wcscmp(name,L"uv-late-high-disjoint.pmx")==0) return 2;
++        if (bytes==1747555u && std::wcscmp(name,L"uv-late-single.pmx")==0) return 3;
++        return 0;
++    }
+     bool armed_{}, done_{};
+     static bool env(const wchar_t* key, wchar_t* value, DWORD cap) noexcept {
+         const auto n = GetEnvironmentVariableW(key, value, cap);
+@@ -82,9 +93,14 @@
+         if (!file_info(reinterpret_cast<HANDLE>(raw), actual)) return;
+         pin_=CreateFileW(owned, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+-        if (!file_info(pin_, owned_) || !same_file(owned_, actual) || owned_.nFileSizeHigh ||
+-            (owned_.nFileSizeLow != 4194399u && owned_.nFileSizeLow != 1571511u &&
+-             owned_.nFileSizeLow != 1576621u)) return;
++        if (!file_info(pin_, owned_) || !same_file(owned_, actual) || owned_.nFileSizeHigh) return;
++        wchar_t late[2]{};
++        const auto lateSetting=GetEnvironmentVariableW(L"DTD_PMX_UV_TAPE_LATE_FIXTURE",late,2);
++        if (lateSetting!=0) {
++            if (lateSetting!=1 || late[0]!=L'1' ||
++                !(lateCase_=late_case(owned,owned_.nFileSizeLow))) return;
++        } else if (owned_.nFileSizeLow != 4194399u && owned_.nFileSizeLow != 1571511u &&
++                   owned_.nFileSizeLow != 1576621u) return;
+         LARGE_INTEGER f{};
+         if (!QueryPerformanceFrequency(&f) || f.QuadPart <= 0 || !read_time(qpc_[0])) return;
+         rate_=f.QuadPart;
+@@ -93,6 +109,7 @@
+     ~Load() { if (pin_ != INVALID_HANDLE_VALUE) CloseHandle(pin_); }
+     Load(const Load&)=delete;
+     Load& operator=(const Load&)=delete;
++    bool owned_late_fixture() const noexcept { return armed_ && lateCase_ != 0; }
+     void mark(unsigned m) noexcept {
+         if (!armed_) return;
+         if (m >= 4 || m != marks_ || !read_time(qpc_[m+1]) || qpc_[m+1]<qpc_[m]) {
+@@ -126,6 +143,10 @@
+             if (c<=0 || c>8192 || !model.uvMorphTables.byFamily[f+1]) return;
+             h.counts[f]=static_cast<std::uint32_t>(c);
+         }
++        if (lateCase_ != 0) {
++            constexpr std::uint32_t counts[3][2]={{2049,1024},{8192,4},{8192,4}};
++            if (h.counts[0]!=counts[lateCase_-1][0] || h.counts[1]!=counts[lateCase_-1][1]) return;
++        }
+         const HANDLE out=CreateFileW(out_,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+         if (out==INVALID_HANDLE_VALUE) return;
+         constexpr char seal[8]={'D','T','D','U','V','E','N','D'};
+--- a/src/model/pmx_load.cpp
++++ b/src/model/pmx_load.cpp
+@@ -943,9 +943,15 @@
+         GetEnvironmentVariableW(L"DTD_PMX_UV_FIRST_MORPH", uvTrialValue, 2) == 1 &&
+         uvTrialValue[0] == L'1';
+     wchar_t uvLateValue[2]{};
+-    const bool uvLateAdmission = uvTrial &&
++    const bool uvLateRequested = uvTrial &&
+         GetEnvironmentVariableW(L"DTD_PMX_UV_LATE_ADMISSION", uvLateValue, 2) == 1 &&
+         uvLateValue[0] == L'1';
++#ifdef DTD_VALIDATION_PMX_UV_TAPE
++    const bool uvOwnedLateFixture = uvTape.owned_late_fixture();
++#else
++    const bool uvOwnedLateFixture = false;
++#endif
++    const bool uvLateAdmission = uvLateRequested && uvOwnedLateFixture;
+     std::uint64_t uvPrefixRows[5]{};
+     bool uvPrefixInvalid[5]{};
+ #endif
+@@ -1157,7 +1163,7 @@
+                         }
+                     }
+                 }
+-                if (!uvLateAdmission && uvTrial && family > 0 && family <= model.pmxAdditionalUvCount &&
++                if (!uvLateRequested && !uvOwnedLateFixture && uvTrial && family > 0 && family <= model.pmxAdditionalUvCount &&
+                     cnt > 0 && !uvScratchTried[family]) {
+                     uvScratchTried[family] = true;
+                     if (vertCount > 0 &&

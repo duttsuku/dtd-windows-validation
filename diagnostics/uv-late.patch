@@ -1,0 +1,89 @@
+--- a/src/model/pmx_load.cpp
++++ b/src/model/pmx_load.cpp
+@@ -942,6 +942,12 @@
+     const bool uvTrial = model.pmxAdditionalUvCount <= 4 &&
+         GetEnvironmentVariableW(L"DTD_PMX_UV_FIRST_MORPH", uvTrialValue, 2) == 1 &&
+         uvTrialValue[0] == L'1';
++    wchar_t uvLateValue[2]{};
++    const bool uvLateAdmission = uvTrial &&
++        GetEnvironmentVariableW(L"DTD_PMX_UV_LATE_ADMISSION", uvLateValue, 2) == 1 &&
++        uvLateValue[0] == L'1';
++    std::uint64_t uvPrefixRows[5]{};
++    bool uvPrefixInvalid[5]{};
+ #endif
+     const std::uint8_t vertIdxSize = model.pmxVertexIndexSize;
+     const std::uint8_t morphIdxSize = model.pmxMorphIndexSize;
+@@ -1111,7 +1117,47 @@
+             case 7: { // addl UV4
+                 const int family = type - 3;
+ #ifdef DTD_VALIDATION_PMX_UV_FIRST_MORPH
+-                if (uvTrial && family > 0 && family <= model.pmxAdditionalUvCount &&
++                const bool trackPrefix = uvLateAdmission && family > 0 &&
++                    family <= model.pmxAdditionalUvCount;
++                if (trackPrefix && !uvScratchTried[family] && !uvPrefixInvalid[family] &&
++                    cnt >= 128 && vertCount > 0 && uvPrefixRows[family] >= 128) {
++                    const auto n = static_cast<std::uint64_t>(vertCount);
++                    const auto rows = static_cast<std::uint64_t>(cnt);
++                    // Compare P*C >= 8*N via division, with no multiplicative count overflow.
++                    if (uvPrefixRows[family] >= (8u*n + rows-1u)/rows) {
++                        uvScratchTried[family] = true;
++                        if (n <= uvScratchLeft / sizeof(std::int32_t)) {
++                            const auto count = static_cast<std::size_t>(n);
++                            std::unique_ptr<std::int32_t[]> seed(new(std::nothrow) std::int32_t[count]);
++                            if (seed) {
++                                // Burn the aggregate budget even if validation abandons this seed.
++                                uvScratchLeft -= count * sizeof(std::int32_t);
++                                std::fill_n(seed.get(), count, -1);
++                                bool seedOK = true;
++                                for (std::int32_t j=0; j<i && seedOK; ++j) {
++                                    const auto& prev = model.morphs[j];
++                                    if (prev.type != type) continue;
++                                    const auto priorCount = prev.uvCounts[family];
++                                    const auto* entries = prev.uvEntries[family];
++                                    if (priorCount < 0 || (priorCount > 0 && !entries)) {
++                                        seedOK = false;
++                                        break;
++                                    }
++                                    for (std::int32_t p=0; p<priorCount; ++p) {
++                                        const auto v = entries[p].vertexIndex;
++                                        if (v < 0 || v >= vertCount) {
++                                            seedOK = false;
++                                            break;
++                                        }
++                                        if (seed[v] < 0) seed[v] = j;
++                                    }
++                                }
++                                if (seedOK) uvFirstMorph[family].reset(seed.release());
++                            }
++                        }
++                    }
++                }
++                if (!uvLateAdmission && uvTrial && family > 0 && family <= model.pmxAdditionalUvCount &&
+                     cnt > 0 && !uvScratchTried[family]) {
+                     uvScratchTried[family] = true;
+                     if (vertCount > 0 &&
+@@ -1140,9 +1186,11 @@
+                     // counter increment)
+                     bool seen = false;
+ #ifdef DTD_VALIDATION_PMX_UV_FIRST_MORPH
+-                    if (uvFirstMorph[family] &&
+-                        (entry.vertexIndex < 0 || entry.vertexIndex >= vertCount))
++                    if ((trackPrefix || uvFirstMorph[family]) &&
++                        (entry.vertexIndex < 0 || entry.vertexIndex >= vertCount)) {
++                        if (trackPrefix) uvPrefixInvalid[family] = true;
+                         uvFirstMorph[family].reset();
++                    }
+                     if (uvFirstMorph[family]) {
+                         auto& first = uvFirstMorph[family][entry.vertexIndex];
+                         if (first < 0) first = i;
+@@ -1180,6 +1228,10 @@
+                         break;
+                     }
+                 }
++#ifdef DTD_VALIDATION_PMX_UV_FIRST_MORPH
++                if (trackPrefix && cnt > 0)
++                    uvPrefixRows[family] += static_cast<std::uint64_t>(cnt);
++#endif
+                 morph.offsetCount = 0;
+                 break;
+             }

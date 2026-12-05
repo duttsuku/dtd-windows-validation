@@ -166,6 +166,13 @@ if ($CpuGrid) {
     'uv-tiny.pmx'='0773fa52679a4ad33e5fd3d30c38ab82c252f0cccf1c3c3994744761c0df2c5c'
     'uv-disjoint.pmx'='f65251f0f03021d3d0ecfe09a7d62cfe6e723a5f2fd2d9e9b3fa5d1b01ee3dae'
   }
+  if ($env:DTD_PMX_UV_TAPE_LATE_FIXTURE -ceq '1') {
+    $digests=@{
+      'uv-late-moderate.pmx'='5a7b281d44f39db729fa3275dd2c73a2dc9afe3ee7b1f0ae6641eab34705013c'
+      'uv-late-high-disjoint.pmx'='fa226545e4737fc9cc8387c105ac290600ea6fe60fc2c4a7f7e5c72d98ce16a5'
+      'uv-late-single.pmx'='2ffc87271c4f34be6a639352be00c97e41e5ac2682d074738a493b5e28006e51'
+    }
+  }
   if ($fixture -isnot [IO.DirectoryInfo] -or $fixture.LinkType -or
       $owned -isnot [IO.FileInfo] -or $owned.LinkType -or $owned.Directory.FullName -cne $fixture.FullName -or
       !($digests.Keys -ccontains $owned.Name) -or
@@ -1095,6 +1102,13 @@ try {
  if ($PoseDirectory -and !$CpuGrid) {
   $poseWindow=Measure-EmptyDtd $app $hwnd
   return
+ }
+ if ($CpuGrid -and $env:DTD_PMX_UV_TAPE_LATE_FIXTURE -ceq '1' -and $env:DTD_PMX_UV_TAPE -ceq '1') {
+   if (!$PoseDirectory -or !$ResidualScout -or !$PmxCpuOnly) { throw 'Owned late UV context invalid.' }
+   $poseWindow=@{pid=$app.Id;window_tid=[DtdPublicWindow]::EditorThread($hwnd,[uint32]$app.Id);
+       process_created_100ns=$app.StartTime.ToFileTimeUtc();qpc_hz=[Diagnostics.Stopwatch]::Frequency;
+       ready_qpc=[Diagnostics.Stopwatch]::GetTimestamp();owned_model_visible=$true}
+   return
  }
  if ($CpuGrid) {
    if ($VerifyPmxMarker) {

@@ -1,0 +1,53 @@
+[
+  {
+    "filename": "uv-late-high-disjoint.pmx",
+    "bytes": 1748605,
+    "sha256": "fa226545e4737fc9cc8387c105ac290600ea6fe60fc2c4a7f7e5c72d98ce16a5",
+    "masks": {
+      "stock": 0,
+      "late": 1
+    },
+    "rows": [
+      8192,
+      4
+    ],
+    "canonical_20byte_sha256": [
+      "a773201fa73eb99058ce58792cf9cbd40dc925e7e6b68b4261ed5cadb92f1e47",
+      "176ad6f0f26850c7d5ddc6db899a2594ee751da45bb63a58ae71763fcccb72a9"
+    ]
+  },
+  {
+    "filename": "uv-late-moderate.pmx",
+    "bytes": 1923235,
+    "sha256": "5a7b281d44f39db729fa3275dd2c73a2dc9afe3ee7b1f0ae6641eab34705013c",
+    "masks": {
+      "stock": 0,
+      "late": 3
+    },
+    "rows": [
+      2049,
+      1024
+    ],
+    "canonical_20byte_sha256": [
+      "a977cd3bf03e6fe799ad3dbca97d2e697ab28f1f40fabc6dc1ece64864378812",
+      "0f7b5c0899db68d963406157d4217a4ca8f1e46192b2d4378715939895ce8872"
+    ]
+  },
+  {
+    "filename": "uv-late-single.pmx",
+    "bytes": 1747555,
+    "sha256": "2ffc87271c4f34be6a639352be00c97e41e5ac2682d074738a493b5e28006e51",
+    "masks": {
+      "stock": 0,
+      "late": 0
+    },
+    "rows": [
+      8192,
+      4
+    ],
+    "canonical_20byte_sha256": [
+      "6693d27800fa496b3969d59c85afb4b928876a098be2f2b1f98603cc0696ca39",
+      "bc7276394c06c5ede266a6decfdeac81c0ffb9a8ec6b69d0685ba1ac845860b8"
+    ]
+  }
+]

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedUvProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedUvProbe,[switch]$OwnedUvLateProbe)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -54,6 +54,14 @@ if ($OwnedUvProbe) {
     }
     Copy-Item -LiteralPath (Join-Path $Root 'diagnostics/PmxUvTape.hpp') -Destination (Join-Path $Source 'include/mikudancestudio/PmxUvTape.hpp')
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_PMX_UV_FIRST_MORPH=1 DTD_VALIDATION_PMX_UV_TAPE=1)"
+}
+if ($OwnedUvLateProbe) {
+    if (!$OwnedUvProbe) { throw 'Late UV is limited to the native owned probe.' }
+    foreach ($name in 'uv-late.patch','uv-late-guard.patch') {
+        $p=Join-Path $Root ('diagnostics/'+$name)
+        git -C $Source apply --check $p
+        git -C $Source apply $p
+    }
 }
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
