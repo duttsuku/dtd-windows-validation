@@ -217,6 +217,7 @@ public static class DtdPublicWindow {
  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int n);
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  private delegate bool EnumProc(IntPtr h, IntPtr unused);
  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr extra);
  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -1098,6 +1099,31 @@ try {
     $colorBytes=[Text.Encoding]::UTF8.GetBytes(($pixels -join ';'))
     $geometryPixelEvidence=@{width=$size.Width;height=$size.Height;green_samples=$hits;
       sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($colorBytes)).ToLowerInvariant()}
+    if ($env:DTD_GEOMETRY_COMPACT_CASE -cin '0','1') {
+      function Get-OwnedCropDigest([Drawing.Bitmap]$Bitmap) {
+       $memory=[IO.MemoryStream]::new()
+       try {
+        $Bitmap.Save($memory,[Drawing.Imaging.ImageFormat]::Bmp)
+        return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($memory.ToArray())).ToLowerInvariant()
+       } finally { $memory.Dispose() }
+      }
+      if ([DtdPublicWindow]::GetForegroundWindow() -ne $hwnd) { throw 'Owned central color crop lost foreground.' }
+      $d1=Get-OwnedCropDigest $image
+      Start-Sleep -Milliseconds 170
+      $p2=[DtdPublicWindow+P]::new()
+      $rect2=[DtdPublicWindow+R]::new()
+      if (![DtdPublicWindow]::ClientToScreen($hwnd,[ref]$p2) -or ![DtdPublicWindow]::GetClientRect($hwnd,[ref]$rect2) -or
+          $p2.X -ne $pt.X -or $p2.Y -ne $pt.Y -or $rect2.Right -ne $dim.Right -or $rect2.Bottom -ne $dim.Bottom -or
+          [DtdPublicWindow]::GetForegroundWindow() -ne $hwnd) { throw 'Owned central color crop moved.' }
+      $im2=[Drawing.Bitmap]::new($size.Width,$size.Height)
+      $dr2=[Drawing.Graphics]::FromImage($im2)
+      try {
+        $dr2.CopyFromScreen($x,$y,0,0,$size)
+        $d2=Get-OwnedCropDigest $im2
+      } finally { $dr2.Dispose(); $im2.Dispose() }
+      if ([DtdPublicWindow]::GetForegroundWindow() -ne $hwnd -or $d1 -cne $d2) { throw 'Owned central color crop did not remain stable.' }
+      $geometryPixelEvidence['central_exact_rgb_sha256']=$d1
+    }
    }
  } finally { $canvas.Dispose(); $image.Dispose() }
  }

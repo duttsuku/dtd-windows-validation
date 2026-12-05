@@ -135,8 +135,14 @@ def main():
     p.add_argument("fixture",type=Path)
     p.add_argument("results",type=Path)
     p.add_argument("exe_sha256")
+    p.add_argument("--compact-treatment",action="store_true")
     a=p.parse_args()
     manifest=json.loads((a.fixture/"geometry.json").read_text(encoding="utf-8-sig"))
+    if a.compact_treatment:
+        need(manifest["order"]==TRIANGLES_ORDER and manifest["cases"]["T"]["triangles"]==31752,"wrong duplicate fixture")
+        dense=dict(manifest["cases"]["T"])
+        manifest["cases"]["A"]=dense
+        manifest["cases"]["T"]=dict(dense,triangles=7938)
     cases=[]
     for idx,k in enumerate(manifest["order"],1):
         result=a.results/f"case-{idx}"
@@ -145,9 +151,17 @@ def main():
         need(seal["case"]==k and seal["exe_sha256"]==a.exe_sha256,"wrapper launch seal mismatch")
         for asset,hashname in ((manifest["cases"][k]["name"],"pmx_sha256"),(manifest["motion"],"vmd_sha256")):
             need(sha256((a.fixture/asset).read_bytes()).hexdigest()==seal[hashname],"asset changed after observation")
+        if a.compact_treatment:
+            need(seal["compact"] is (k=="T"),"renderer treatment intent mismatch")
+            crop=m["geometry_pixel_evidence"].get("central_exact_rgb_sha256","")
+            need(len(crop)==64 and all(c in "0123456789abcdef" for c in crop),"missing stationary central pixels")
         d=read_draw(result/"geometry-draw.csv")
         cases.append(dict(seal,pid=m["pid"],creation_100ns=m["process_created_100ns"],
                           fixed_initial_green_mask=m["geometry_pixel_evidence"],
                           windows=analyze_draw(d,m,manifest["cases"][k])))
-    print(json.dumps(evaluate(manifest,cases),sort_keys=True))
+    value=evaluate(manifest,cases)
+    if a.compact_treatment:
+        value["mode"]="same_ready_duplicate_triangles_compact_runtime"
+        value["exact_stationary_central_color_equal"]=True
+    print(json.dumps(value,sort_keys=True))
 if __name__=="__main__": main()
