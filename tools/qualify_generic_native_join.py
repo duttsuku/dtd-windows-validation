@@ -15,6 +15,19 @@ ROWS = {
     'full15-off': (0,0,0,0,0xffffffff,0,0),
     'full15-on': (1,0,0,9,7,0,1285),
 }
+GATES = frozenset({
+    'route seal','route independent identity','route requested/actual/reason/count',
+    'route original fd cursor','route/graph action join','route case set','arguments',
+    'wire seal or length','empty native digest','six sibling arms','case metadata','held assets',
+    'same matching native seed','fresh binaries and UI','reopened history','loader graph phase',
+    'authored scene did not change all regions','ordered UI history','UI history state',
+    'action time enclosure','native actual action','loader before GUI caller',
+    'historical morph and display survival','normalized preexisting bone restored',
+    'exact committed or redone state','owned process did not exit after history',
+    'sibling graph, ordered Undo or action payload mismatch','distinct held A/B native seeds',
+    'sequential owned children','duplicate metadata','private file boundary',
+    'unexpected evidence file size or change','pinned authored corpus','private root','private arm boundary',
+})
 
 def route(raw, name, join, want_sha):
     graph.need(len(raw)==192 and raw[184:]==b'DTDVGEND','route seal')
@@ -26,7 +39,28 @@ def route(raw, name, join, want_sha):
         'route requested/actual/reason/count')
     graph.need((declared,initial,post_prepare,commit,bone_end,closing,file_len)==
             (9,54,54,1053 if engaged else 54,1053,1285,1285),'route original fd cursor')
-    graph.need(join['begin']<=q0<=join['core']<=q1<=join['caller']<=join['end'],'route/graph action join')
+    graph.need(join['begin']<=q0<=q1<=join['end'],'route/graph action join')
+    if 'core' in join:
+        graph.need(q0<=join['core']<=q1<=join['caller'],'route/graph action join')
+
+def routes_only(corpus, root):
+    import hashlib
+    raw=graph.private(corpus,131072)
+    graph.need(hashlib.sha256(raw).hexdigest()==graph.CORPUS_SHA,'pinned authored corpus')
+    known=json.loads(raw)['fixtures']
+    actual=json.loads(graph.private(root/'manifest.json',32768).decode('utf-8-sig'),object_pairs_hook=graph.unique)
+    graph.need(set(actual)==set(ROWS),'route case set')
+    for name, c in actual.items():
+        base=name.rsplit('-',1)[0]
+        expected=known[{'a':'canonical-a','b':'canonical-b','full15':'late-full15'}[base]]['sha']
+        graph.need(c['vmd']==c['vmd_after']==expected,'held assets')
+        a=c['actions'][0]
+        trace=graph.private(root/name/'vmd-generic-route.bin',192)
+        route(trace,name,dict(nonce=c['nonce'],pid=c['pid'],tid=c['tid'],frequency=c['frequency'],
+                   begin=a['begin'],end=a['end']),expected)
+    return {'status':'owned_generic_actual_routes_and_cursors_only','windows_cases':6,
+            'snapshot_rows_in_each_canonical_on':9,'authorized_full15_fallback_actual':True,
+            'storage_history_required_separately':True}
 
 def run(corpus, root):
     out=graph.run(corpus,root)
@@ -44,11 +78,11 @@ def run(corpus, root):
 if __name__=='__main__':
     try:
         graph.need(len(sys.argv)==3,'arguments')
-        print(json.dumps(run(*map(Path,sys.argv[1:])),separators=(',',':')))
+        args=tuple(map(Path,sys.argv[1:]))
+        print(json.dumps(routes_only(*args),separators=(',',':')),flush=True)
+        print(json.dumps(run(*args),separators=(',',':')))
     except (OSError,ValueError,TypeError,KeyError,UnicodeError,struct.error) as exc:
         # Only stable, evidence-shape reasons are permitted in public output.
-        reason = str(exc) if type(exc) is ValueError and str(exc) in {
-          'route seal','route independent identity','route requested/actual/reason/count',
-          'route original fd cursor','route/graph action join','route case set','arguments'} else 'storage_or_envelope'
+        reason = str(exc) if type(exc) is ValueError and str(exc) in GATES else 'storage_or_envelope'
         print(json.dumps({'status':'owned_generic_vmd_unverified','gate':reason},separators=(',',':')))
         sys.exit(2)
