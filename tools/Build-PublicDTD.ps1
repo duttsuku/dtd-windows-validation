@@ -58,7 +58,7 @@ if ($Core01DrawReopen) {
 if ($StockPace) {
     if ($Core01DrawReopen -or $ResidualProbe -or $PoseProbe -or $PmxObservedTeam -or
         $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-        $env:GITHUB_REF_NAME -cne 'diagnostics/night-stock-pacing-qpc-20261206') { throw 'Isolated pacing recipe required.' }
+        $env:GITHUB_REF_NAME -cne 'diagnostics/pacing-mono-20261206') { throw 'Isolated pacing recipe required.' }
     $diagnosticPins=[ordered]@{
         'stock-pacing-tape-v2-public17.patch'='01a5665a2794d6c2c81efc6f92657cbdfb281049b11e2518b75d490930a1c208'
         'stock-pacing-common-after-v2-public17.patch'='36d20892657c40aee314a405fa62e499a67d4ef53d407f0efec317edca03c4b7'

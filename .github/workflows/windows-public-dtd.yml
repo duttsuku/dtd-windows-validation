@@ -1,8 +1,8 @@
-name: Public DTD owned stock pacing QPC wall phases
+name: Public DTD mono stock pacing receipt preflight only
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-stock-pacing-qpc-20261206]
+    branches: [diagnostics/pacing-mono-20261206]
 permissions:
   contents: read
 jobs:
@@ -31,7 +31,7 @@ jobs:
           python -m py_compile ./tools/qualify_owned_uv_colors.py ./tools/freeze_owned_uv_regions.py
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/UvColorNative.cs').Path
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in @('tools/Build-PublicDTD.ps1','tools/Run-IsolatedStockPaceCampaign.ps1','tools/stock-pace-owned/Run-OwnedPacingSupervisor.ps1') + @(Get-ChildItem -LiteralPath 'tools/core01-native-draw' -Filter '*.ps1' | ForEach-Object FullName)) {
+          foreach ($path in @('tools/Build-PublicDTD.ps1','tools/Run-IsolatedMonoPacePilot.ps1','tools/stock-pace-owned/Run-OwnedMonoPacingPilot.ps1') + @(Get-ChildItem -LiteralPath 'tools/core01-native-draw' -Filter '*.ps1' | ForEach-Object FullName)) {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -55,6 +55,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Measure stock playback wall phases on fixed matched scenes
+      - name: Check one stock OFF receipt and a measured quiet deadline
         shell: pwsh
-        run: ./tools/Run-IsolatedStockPaceCampaign.ps1 -EnableHostedPacingDiagnostic -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-IsolatedMonoPacePilot.ps1 -EnableHostedPacingDiagnostic -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
