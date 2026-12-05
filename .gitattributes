@@ -4,3 +4,4 @@
 tools/UvColorNative.cs text eol=lf
 tools/make_owned_uv_colors.py text eol=lf
 tools/make_owned_uv_contrast.py text eol=lf
+diagnostics/PmxUvTape.hpp text eol=lf
