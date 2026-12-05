@@ -26,7 +26,8 @@ public static class DtdPublicWindow {
  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder text, int size);
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder text, int size);
- [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+ [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr extra);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr h, uint message, UIntPtr capacity, [Out] StringBuilder text, uint flags, uint milliseconds, out UIntPtr result);
  [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, uint command);
  [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr h, int id);
  [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr h, uint message, IntPtr wparam, IntPtr lparam);
@@ -46,6 +47,24 @@ public static class DtdPublicWindow {
    }, IntPtr.Zero);
    return editor;
  }
+ private static bool HasFixtureText(IntPtr dialog) {
+   bool matches = false;
+   EnumChildWindows(dialog, (h, unused) => {
+     if (!String.Equals(ClassName(h), "Static", StringComparison.OrdinalIgnoreCase)) return true;
+     var text = new StringBuilder(128);
+     UIntPtr length;
+     IntPtr sent = SendMessageTimeout(h, 0x000D, new UIntPtr((uint)text.Capacity), text, 0x0022, 150, out length);
+     matches = sent != IntPtr.Zero && text.ToString() == "DTD-owned smoke fixture";
+     return !matches;
+   }, IntPtr.Zero);
+   return matches;
+ }
+ private static bool HasFixtureTitle(IntPtr dialog) {
+   var title = new StringBuilder(128);
+   GetWindowText(dialog, title, title.Capacity);
+   return title.ToString() == "Model Infomation" ||
+          title.ToString() == "\u30E2\u30C7\u30EB\u60C5\u5831";
+ }
  public static bool ConfirmFixtureDialog(uint pid) {
    IntPtr editor = FindEditor(pid);
    if (editor == IntPtr.Zero) return false;
@@ -55,11 +74,7 @@ public static class DtdPublicWindow {
      GetWindowThreadProcessId(h, out ownerPid);
      if (ownerPid != pid || ClassName(h) != "#32770" || !IsWindowVisible(h) ||
          GetWindow(h, 4) != editor) return true;
-     var title = new StringBuilder(128);
-     GetWindowText(h, title, title.Capacity);
-     if (title.ToString() != "Model Infomation" &&
-         title.ToString() != "\u30E2\u30C7\u30EB\u60C5\u5831") return true;
-     if (FindWindowEx(h, IntPtr.Zero, "Static", "DTD-owned smoke fixture") == IntPtr.Zero) return true;
+     if (!HasFixtureTitle(h) || !HasFixtureText(h)) return true;
      IntPtr ok = GetDlgItem(h, 1);
      if (ok == IntPtr.Zero || GetDlgItem(h, 2) == IntPtr.Zero) return true;
      accepted = PostMessage(h, 0x0111, new IntPtr(1), ok);
@@ -69,6 +84,8 @@ public static class DtdPublicWindow {
  }
  public static string DescribeEditorWindows(uint pid) {
    int editor = 0, visibleEditor = 0, dialogs = 0, other = 0;
+   int visibleDialogs = 0, ownedDialogs = 0, fixtureTitles = 0, fixtureTexts = 0, okCancel = 0;
+   IntPtr main = FindEditor(pid);
    EnumWindows((h, unused) => {
      uint ownerPid;
      GetWindowThreadProcessId(h, out ownerPid);
@@ -77,11 +94,17 @@ public static class DtdPublicWindow {
      if (cls == "Polygon Movie Maker") {
        ++editor;
        if (IsWindowVisible(h)) ++visibleEditor;
-     } else if (cls == "#32770") ++dialogs;
-     else ++other;
+     } else if (cls == "#32770") {
+       ++dialogs;
+       if (IsWindowVisible(h)) ++visibleDialogs;
+       if (main != IntPtr.Zero && GetWindow(h, 4) == main) ++ownedDialogs;
+       if (HasFixtureTitle(h)) ++fixtureTitles;
+       if (HasFixtureText(h)) ++fixtureTexts;
+       if (GetDlgItem(h, 1) != IntPtr.Zero && GetDlgItem(h, 2) != IntPtr.Zero) ++okCancel;
+     } else ++other;
      return true;
    }, IntPtr.Zero);
-   return String.Format("editor={0}; visibleEditor={1}; dialogs={2}; other={3}", editor, visibleEditor, dialogs, other);
+   return String.Format("editor={0}; visibleEditor={1}; dialogs={2}; other={3}; visibleDialogs={4}; ownedDialogs={5}; fixtureTitle={6}; fixtureText={7}; okCancel={8}", editor, visibleEditor, dialogs, other, visibleDialogs, ownedDialogs, fixtureTitles, fixtureTexts, okCancel);
  }
 }
 '@
