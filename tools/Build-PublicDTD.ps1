@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe,[switch]$VmdMultisectionProbe,[switch]$OwnedVmdReimport)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe,[switch]$VmdMultisectionProbe,[switch]$OwnedVmdReimport,[switch]$OwnedVmdGeneric)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -99,6 +99,17 @@ if ($VmdBoundaryProbe) {
     Copy-Item -LiteralPath (Join-Path $Root 'diagnostics/VmdPackedBoneBoundaryTrial.hpp') -Destination (Join-Path $Source 'include/mikudancestudio/VmdPackedBoneTrial.hpp') -Force
     Copy-Item -LiteralPath (Join-Path $Root 'diagnostics/VmdPackedBoundaryTape.hpp') -Destination (Join-Path $Source 'include/mikudancestudio/VmdPackedBoundary.hpp')
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_PACKED_BOUNDARY=1)"
+}
+if ($OwnedVmdGeneric) {
+    if (!$ResidualProbe -or $OwnedVmdProbe -or $VmdPackedProbe -or $VmdMultisectionProbe -or $VmdBoundaryProbe -or $OwnedVmdReimport) {
+        throw 'Select only the generic owned motion lane.'
+    }
+    foreach ($name in 'generic-integrated-receipt.patch','generic-history.patch') {
+        $p=Join-Path $Root ("diagnostics/"+$name)
+        git -C $Source apply --check --whitespace=error-all $p
+        git -C $Source apply --whitespace=error-all $p
+    }
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT=1 DTD_VALIDATION_VMD_GENERIC_RECEIPT=1 DTD_VALIDATION_VMD_GENERIC_HISTORY=1)"
 }
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check

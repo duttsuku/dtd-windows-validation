@@ -1,0 +1,481 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -68,6 +68,9 @@
+ 
+ #include "mikudancestudio/globals.hpp"
+ #include "mikudancestudio/model.hpp"
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++#include "mikudancestudio/VmdGenericHistoryTape.hpp"
++#endif
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+@@ -364,6 +367,9 @@
+     _read(fileHandle, &count, 4);
+ #endif
+     const unsigned int boneKeyCount = count;
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++    vmd_generic_oracle::Tape genericHistory(app,fileHandle,ver==2,boneKeyCount,model,s.state.currentFrame);
++#endif
+ #ifdef DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT
+     // No original-reader seek or model write occurs during prepare. The
+     // only successful original seek happens here before marks/Undo change.
+@@ -518,6 +524,9 @@
+     genericReceipt.atBoneEnd();
+ #endif
+ #endif
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++    genericHistory.mark(1,boneOk!=0);
++#endif
+     ResetMorphKeyCursor(model);
+ 
+     // morph keys
+@@ -543,11 +552,17 @@
+     if (s.LastRegisteredFrame() < modelMax)
+         s.LastRegisteredFrame() = modelMax;
+ 
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++    genericHistory.mark(2,morphOk!=0);
++#endif
+     // camera/light/self-shadow counts are parsed and discarded
+     _read(fileHandle, &count, 4);
+     _read(fileHandle, &count, 4);
+     _read(fileHandle, &count, 4);
+     if (_read(fileHandle, &count, 4) > 0) {
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++        genericHistory.mark(3,count==4);
++#endif
+         ResetDisplayKeyCursor(model);
+         unsigned char ikOk = 1;
+         for (unsigned int k = 0; k < count; ++k) {
+@@ -584,8 +599,14 @@
+         modelMax = record.maxFrame;
+         if (s.LastRegisteredFrame() < modelMax)
+             s.LastRegisteredFrame() = modelMax;
+-    }
+-
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++        genericHistory.mark(4,ikOk!=0);
++#endif
++    }
++
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++    genericHistory.finish(model,s.state.currentFrame);
++#endif
+ #ifdef DTD_VALIDATION_VMD_LEGACY_GENERIC_SNAPSHOT
+ #ifdef DTD_VALIDATION_VMD_GENERIC_RECEIPT
+     genericReceipt.publish(genericBoneSnapshot.records());
+--- a/src/window/command_impl.cpp
++++ b/src/window/command_impl.cpp
+@@ -32,6 +32,9 @@
+ 
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/model.hpp"
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++#include "mikudancestudio/VmdGenericHistoryTape.hpp"
++#endif
+ #include "mikudancestudio/ported_funcs.hpp"
+ 
+ namespace mikudancestudio {
+@@ -443,6 +446,10 @@
+     if (mayHaveModified) {
+         app->SceneModified() = 1;       // 0x46C2A0 [0xA1B31]
+         app->PhysicsResetPending() = 1; // 0x469B0D [0x9FCC1]
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++        vmd_generic_oracle::Tape::action(app,app->SelectedModel(),1,app->state.currentFrame,
++            app->SceneModified()!=0,app->PhysicsResetPending()!=0);
++#endif
+     }
+ }
+ 
+--- a/src/window/command_frame_edit.cpp
++++ b/src/window/command_frame_edit.cpp
+@@ -19,6 +19,9 @@
+ #include "mikudancestudio/global_key_layout.hpp"
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++#include "mikudancestudio/VmdGenericHistoryTape.hpp"
++#endif
+ #include "mikudancestudio/model.hpp"
+ #include "mikudancestudio/panel_controls.hpp"
+ #include "frame_clipboard.hpp"
+@@ -519,6 +522,9 @@
+     mdl::ModelRecord* model = ActiveModel(app);
+     mdl::ModelRecord& record = *model;
+     UndoModelEdit(model, app->state.currentFrame);
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++    vmd_generic_oracle::Tape::action(app,model,2,app->state.currentFrame);
++#endif
+     const std::int32_t cnt = record.UndoCursor();
+     if (record.undoRings[0].slots[cnt].operation == mdl::UndoOperation::Empty) {
+         EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), FALSE);
+@@ -552,6 +558,9 @@
+     mdl::ModelRecord* model = ActiveModel(app);
+     mdl::ModelRecord& record = *model;
+     RedoModelEdit(model, app->state.currentFrame);
++#ifdef DTD_VALIDATION_VMD_GENERIC_HISTORY
++    vmd_generic_oracle::Tape::action(app,model,3,app->state.currentFrame);
++#endif
+     if (record.UndoCursor() == record.LatestUndoCursor()) {
+         EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
+         record.redoDirty = 0;
+--- /dev/null
++++ b/include/mikudancestudio/VmdGenericHistoryTape.hpp
+@@ -0,0 +1,356 @@
++#pragma once
++#ifndef DTD_VALIDATION_VMD_GENERIC_HISTORY
++#error Private exact reimport tape only.
++#endif
++#include <Windows.h>
++#include <bcrypt.h>
++#include <cstdint>
++#include <cstring>
++#include <cwchar>
++#include <io.h>
++#include "mikudancestudio/model.hpp"
++#include "mikudancestudio/undo_layout.hpp"
++#pragma comment(lib,"bcrypt.lib")
++namespace mikudancestudio::vmd_generic_oracle {
++class Tape {
++    HANDLE pin_{INVALID_HANDLE_VALUE};
++    BY_HANDLE_FILE_INFORMATION identity_{};
++    wchar_t output_[1024]{};
++    char nonce_[32]{};
++    int fd_{-1};
++    DWORD tid_{};
++    bool armed_{},fast_{};
++    unsigned phase_{};
++    std::int64_t rate_{},cursor_[5]{};
++    const mdl::ModelRecord* model_{};
++    struct Digests { unsigned char bytes[3][32]; };
++    Digests pre_{},pre_clear_bone_{};
++    unsigned id_{},frame_{};
++
++#pragma pack(push,1)
++    struct Head {
++        char magic[8],nonce[32];
++        std::uint32_t pid,tid,mode,profile,frame,undo_count,selectors,ring;
++        std::int64_t hz,qpc,cursor[5];
++    };
++    struct Action {
++        char magic[8],nonce[32];
++        std::uint32_t pid,tid,tag,frame,ring,flag0,flag1;
++        std::int64_t hz,qpc;
++    };
++    struct DisplayBytes {
++        std::uint32_t frame,previous,next;
++        std::uint8_t visible,reserved0[3],allocated,reserved1[3],ik;
++    };
++#pragma pack(pop)
++    static_assert(sizeof(Head)==128 && sizeof(Action)==84 && sizeof(DisplayBytes)==21);
++    static_assert(sizeof(mdl::BoneKey)==60 && sizeof(mdl::MorphKey)==20 &&
++                  sizeof(mdl::BoneKeyUndoEntry)==64 && sizeof(mdl::BonePoseSnapshot)==36);
++    struct History {
++        const void* app{};
++        const mdl::ModelRecord* model{};
++        wchar_t output[1024]{};
++        char nonce[32]{};
++        DWORD tid{};
++        std::int64_t hz{};
++        unsigned phase{},ring{},id{},frame{};
++        Digests before{},after{};
++    };
++    static History& history() noexcept {static thread_local History h;return h;}
++    class Sha {
++        BCRYPT_ALG_HANDLE algo_{};
++        BCRYPT_HASH_HANDLE hash_{};
++        unsigned char object_[2048]{};
++    public:
++        bool init() noexcept {
++            ULONG need=0,wrote=0;
++            return BCryptOpenAlgorithmProvider(&algo_,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0 &&
++                BCryptGetProperty(algo_,BCRYPT_OBJECT_LENGTH,reinterpret_cast<PUCHAR>(&need),
++                                  sizeof need,&wrote,0)>=0 && wrote==sizeof need &&
++                need>0 && need<=sizeof object_ &&
++                BCryptCreateHash(algo_,&hash_,object_,need,nullptr,0,0)>=0;
++        }
++        bool add(const void* p,ULONG cb) noexcept {
++            return BCryptHashData(hash_,const_cast<PUCHAR>(static_cast<const unsigned char*>(p)),cb,0)>=0;
++        }
++        bool finish(unsigned char (&out)[32]) noexcept {
++            return BCryptFinishHash(hash_,out,sizeof out,0)>=0;
++        }
++        ~Sha() {
++            if(hash_) BCryptDestroyHash(hash_);
++            if(algo_) BCryptCloseAlgorithmProvider(algo_,0);
++        }
++    };
++
++    static bool env(const wchar_t* name,wchar_t* dest,DWORD cap) noexcept {
++        const DWORD n=GetEnvironmentVariableW(name,dest,cap);
++        return n && n<cap;
++    }
++    static bool file_info(HANDLE h,BY_HANDLE_FILE_INFORMATION& f) noexcept {
++        return h && h!=INVALID_HANDLE_VALUE && GetFileType(h)==FILE_TYPE_DISK &&
++            GetFileInformationByHandle(h,&f) &&
++            !(f.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) &&
++            (f.nFileIndexHigh||f.nFileIndexLow);
++    }
++    static bool same_file(const BY_HANDLE_FILE_INFORMATION& a,const BY_HANDLE_FILE_INFORMATION& b) noexcept {
++        return a.dwVolumeSerialNumber==b.dwVolumeSerialNumber && a.nFileIndexHigh==b.nFileIndexHigh &&
++            a.nFileIndexLow==b.nFileIndexLow && a.nFileSizeHigh==b.nFileSizeHigh &&
++            a.nFileSizeLow==b.nFileSizeLow &&
++            a.ftLastWriteTime.dwLowDateTime==b.ftLastWriteTime.dwLowDateTime &&
++            a.ftLastWriteTime.dwHighDateTime==b.ftLastWriteTime.dwHighDateTime;
++    }
++    bool pair() const noexcept {
++        const auto raw=_get_osfhandle(fd_);
++        BY_HANDLE_FILE_INFORMATION a{},b{};
++        return raw!=-1 && raw!=-2 && file_info(reinterpret_cast<HANDLE>(raw),a) &&
++               file_info(pin_,b) && same_file(a,identity_) && same_file(b,identity_);
++    }
++
++    static std::uint32_t bits(float f) noexcept {std::uint32_t x;std::memcpy(&x,&f,4);return x;}
++    static bool write(HANDLE h,const void* p,DWORD n) noexcept {
++        DWORD wrote=0;return WriteFile(h,p,n,&wrote,nullptr)&&wrote==n;
++    }
++    static bool stamp(std::int64_t& q) noexcept {
++        LARGE_INTEGER t{};if(!QueryPerformanceCounter(&t)||t.QuadPart<=0)return false;
++        q=t.QuadPart;return true;
++    }
++    static bool dos(const wchar_t* p) noexcept {
++        return ((p[0]>=L'A'&&p[0]<=L'Z')||(p[0]>=L'a'&&p[0]<=L'z')) && p[1]==L':' && p[2]==L'\\';
++    }
++    static bool fresh(const wchar_t* p) noexcept {
++        return GetFileAttributesW(p)==INVALID_FILE_ATTRIBUTES&&GetLastError()==ERROR_FILE_NOT_FOUND;
++    }
++    static bool seal(const wchar_t* path,const void* a,DWORD cb,const void* b,DWORD n) noexcept {
++        if(!fresh(path))return false;
++        HANDLE f=CreateFileW(path,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++        if(f==INVALID_HANDLE_VALUE)return false;
++        constexpr char end[8]={'D','T','D','V','R','E','N','D'};
++        const bool ok=write(f,a,cb)&&write(f,b,n)&&FlushFileBuffers(f)&&write(f,end,sizeof end);
++        CloseHandle(f);return ok;
++    }
++    static bool identity(const mdl::ModelRecord* m) noexcept {
++        if(!m||m->physicsMode!=2||m->boneCount!=6||m->morphCount!=1||m->ikChainCount!=1||
++           !m->boneTable||!m->morphs||!m->ikChains||!m->boneKeys||!m->morphKeys||!m->displayKeys ||
++           m->ikChains[0].boneIndex!=4||m->ikChains[0].targetBone!=3||m->ikChains[0].linkCount!=1||
++           !m->ikChains[0].links||m->ikChains[0].links[0]!=2||std::strcmp(m->morphs[0].name,"Lift"))
++            return false;
++        constexpr const char* n[]={"\x52\x6f\x6f\x74","\x92\xb7\x96\xbc\x8d\x9c\x8a\x69\x8c\x9f\x8f\xd8\x97\x70","\x4c\x69\x6e\x6b","\x54\x69\x70","\x47\x6f\x61\x6c","\x92\xb7\x96\xbc\x8d\x9c\x8a\x69\x8c\x9f\x8f\xd8\x97\x70\x58"};
++        for(unsigned i=0;i<6;++i)if(std::strcmp(m->boneTable[i].name,n[i]))return false;
++        return m->boneOrderCount>0&&m->boneOrderCount<=7;
++    }
++    struct Row { std::uint32_t f;float value;std::uint8_t flag; };
++    struct List { const Row* row;unsigned n; };
++    struct Disp { std::uint32_t f;std::uint8_t visible,ik; };
++    static bool bone_digest(const mdl::ModelRecord* m,unsigned id,bool after,bool normalize_alloc,unsigned char (&out)[32]) noexcept {
++        static constexpr Row A_pre_b0[]={{38,0.125f,1},{42,1.5f,1},{46,-1.0f,0}};
++        static constexpr Row A_pre_b1[]={{39,1.25f,1},{43,-0.25f,0},{48,0.5f,0}};
++        static constexpr Row A_pre_b4[]={{41,0.5f,0},{45,0.625f,0}};
++        static constexpr List A_pre[]={{A_pre_b0,3},{A_pre_b1,3},{nullptr,0},{nullptr,0},{A_pre_b4,2},{nullptr,0}};
++        static constexpr Row A_post_b0[]={{38,0.125f,0},{42,0.5f,0},{46,-0.75f,1}};
++        static constexpr Row A_post_b1[]={{39,-0.25f,0},{43,0.25f,0},{48,1.125f,1}};
++        static constexpr Row A_post_b4[]={{40,-0.125f,0},{41,0.5f,0},{45,0.375f,0}};
++        static constexpr List A_post[]={{A_post_b0,3},{A_post_b1,3},{nullptr,0},{nullptr,0},{A_post_b4,3},{nullptr,0}};
++        static constexpr Row B_pre_b0[]={{38,0.125f,0},{42,0.5f,0},{46,-0.75f,1}};
++        static constexpr Row B_pre_b1[]={{39,-0.25f,0},{43,0.25f,0},{48,1.125f,1}};
++        static constexpr Row B_pre_b4[]={{40,-0.125f,0},{45,0.375f,0}};
++        static constexpr List B_pre[]={{B_pre_b0,3},{B_pre_b1,3},{nullptr,0},{nullptr,0},{B_pre_b4,2},{nullptr,0}};
++        static constexpr Row B_post_b0[]={{38,0.125f,0},{42,0.125f,1},{46,1.5f,1},{50,-1.0f,0}};
++        static constexpr Row B_post_b1[]={{39,-0.25f,0},{43,1.25f,1},{47,-0.25f,0},{48,1.125f,1},{52,0.5f,0}};
++        static constexpr Row B_post_b4[]={{40,-0.125f,0},{45,0.5f,0},{49,0.625f,0}};
++        static constexpr List B_post[]={{B_post_b0,4},{B_post_b1,5},{nullptr,0},{nullptr,0},{B_post_b4,3},{nullptr,0}};
++        static constexpr Row F_pre_b0[]={{38,0.125f,1},{42,1.5f,1},{46,-1.0f,0}};
++        static constexpr Row F_pre_b1[]={{39,1.25f,1},{43,-0.25f,0},{48,0.5f,0}};
++        static constexpr Row F_pre_b4[]={{41,0.5f,0},{45,0.625f,0}};
++        static constexpr List F_pre[]={{F_pre_b0,3},{F_pre_b1,3},{nullptr,0},{nullptr,0},{F_pre_b4,2},{nullptr,0}};
++        static constexpr Row F_post_b0[]={{38,0.125f,0},{42,0.5f,0},{46,-0.75f,1}};
++        static constexpr Row F_post_b1[]={{39,-0.25f,0},{43,0.25f,0},{48,0.5f,0}};
++        static constexpr Row F_post_b4[]={{40,-0.125f,0},{41,0.5f,0},{45,0.375f,0}};
++        static constexpr Row F_post_b5[]={{48,1.125f,1}};
++        static constexpr List F_post[]={{F_post_b0,3},{F_post_b1,3},{nullptr,0},{nullptr,0},{F_post_b4,3},{F_post_b5,1}};
++        const List* shape=id==1?(after?A_post:A_pre):id==2?(after?B_post:B_pre):(after?F_post:F_pre);
++        Sha d;if(!d.init())return false;
++        unsigned records=0;
++        for(unsigned head=0;head<6;++head){
++            auto idx=head;
++            unsigned previous=0;
++            for(unsigned k=0;k<=shape[head].n;++k){
++                if(idx>=mdl::kBoneKeyCapacity || (k&&idx<6))return false;
++                auto key=m->boneKeys[idx];
++                if(key.previous!=previous)return false;
++                if(k){
++                    const auto& x=shape[head].row[k-1];
++                    if(key.frame!=x.f||bits(key.position[0])!=bits(x.value)||key.physicsDisabled!=x.flag)return false;
++                    ++records;
++                }else if(key.frame!=0)return false;
++                if(key.reserved[0]||key.reserved[1]||key.allocated>1)return false;
++                if(normalize_alloc)key.allocated=0;
++                if(!d.add(&idx,sizeof idx)||!d.add(&key,sizeof key))return false;
++                if((k==shape[head].n)!=(key.next==0))return false;
++                previous=idx;idx=key.next;
++            }
++        }
++        unsigned active=0;
++        for(unsigned i=6;i<mdl::kBoneKeyCapacity;++i)if(m->boneKeys[i].frame)++active;
++        return active==records&&d.finish(out);
++    }
++    static bool morph_digest(const mdl::ModelRecord* m,unsigned id,bool after,unsigned char (&out)[32]) noexcept {
++        constexpr Row A_pre[]={{38,0.375f,0},{41,1.0f,0},{45,0.75f,0}};
++        constexpr Row A_post[]={{38,0.25f,0},{41,0.5f,0},{45,0.875f,0}};
++        constexpr Row B_pre[]={{38,0.25f,0},{41,0.5f,0},{45,0.875f,0}};
++        constexpr Row B_post[]={{38,0.25f,0},{41,0.5f,0},{42,0.375f,0},{45,1.0f,0},{49,0.75f,0}};
++        constexpr Row F_pre[]={{38,0.375f,0},{41,1.0f,0},{45,0.75f,0}};
++        constexpr Row F_post[]={{38,0.25f,0},{41,0.5f,0},{45,0.875f,0}};
++        const auto* rows = id==1?(after?A_post:A_pre):id==2?(after?B_post:B_pre):(after?F_post:F_pre);
++        const unsigned n = id==1?(after?_countof(A_post):_countof(A_pre)):id==2?(after?_countof(B_post):_countof(B_pre)):(after?_countof(F_post):_countof(F_pre));
++        Sha d;if(!d.init())return false;
++        unsigned idx=0,prev=0;
++        for(unsigned j=0;j<=n;++j){
++            if(idx>=mdl::kMorphKeyCapacity||(j&&idx==0))return false;
++            const auto& k=m->morphKeys[idx];
++            if(k.previous!=prev||k.frame!=(j?rows[j-1].f:0u)||
++               (j&&bits(k.value)!=bits(rows[j-1].value))||(j==n)!=(k.next==0))return false;
++            if(!d.add(&idx,sizeof idx)||!d.add(&k,sizeof k))return false;
++            prev=idx;idx=k.next;
++        }
++        unsigned active=0;for(unsigned i=1;i<mdl::kMorphKeyCapacity;++i)if(m->morphKeys[i].frame)++active;
++        return n==active&&d.finish(out);
++    }
++    static bool display_digest(const mdl::ModelRecord* m,unsigned id,bool after,unsigned char (&out)[32]) noexcept {
++        constexpr Disp A_pre[]={{38,1,0},{42,0,1},{46,1,0},{49,1,1}};
++        constexpr Disp A_post[]={{38,1,1},{42,1,0},{46,0,1},{49,1,1}};
++        constexpr Disp B_pre[]={{38,1,1},{42,1,0},{46,0,1},{49,1,1}};
++        constexpr Disp B_post[]={{38,1,1},{42,1,0},{46,0,1},{49,1,1},{50,1,0},{53,1,1}};
++        constexpr Disp F_pre[]={{38,1,0},{42,0,1},{46,1,0},{49,1,1}};
++        constexpr Disp F_post[]={{38,1,1},{42,1,0},{46,0,1},{49,1,1}};
++        const auto* rows = id==1?(after?A_post:A_pre):id==2?(after?B_post:B_pre):(after?F_post:F_pre);
++        const unsigned n = id==1?(after?_countof(A_post):_countof(A_pre)):id==2?(after?_countof(B_post):_countof(B_pre)):(after?_countof(F_post):_countof(F_pre));
++        Sha d;if(!d.init())return false;
++        unsigned idx=0,prev=0;const unsigned sel=m->boneOrderCount;
++        if(!d.add(&sel,sizeof sel))return false;
++        for(unsigned j=0;j<=n;++j){
++            if(idx>=mdl::kDisplayKeyCapacity||(j&&idx==0))return false;
++            const auto& k=m->displayKeys[idx];
++            const auto* ik=mdl::IkStates(k);const auto* selector=mdl::SelectorStates(k);
++            if(!ik||!selector||k.previous!=prev||k.frame!=(j?rows[j-1].f:0u)||
++               (j&&(k.visible!=rows[j-1].visible||*ik!=rows[j-1].ik))||(j==n)!=(k.next==0))return false;
++            const DisplayBytes canonical{k.frame,k.previous,k.next,k.visible,
++                   {k.reserved0[0],k.reserved0[1],k.reserved0[2]},k.allocated,
++                   {k.reserved1[0],k.reserved1[1],k.reserved1[2]},*ik};
++            if(!d.add(&idx,sizeof idx)||!d.add(&canonical,sizeof canonical)||!d.add(selector,sel*sizeof(*selector)))
++                return false;
++            prev=idx;idx=k.next;
++        }
++        unsigned active=0;for(unsigned i=1;i<mdl::kDisplayKeyCapacity;++i)if(m->displayKeys[i].frame)++active;
++        return n==active&&d.finish(out);
++    }
++    static bool raw_digest(const void* p,ULONG n,unsigned char (&out)[32]) noexcept {
++        Sha d;return d.init()&&d.add(p,n)&&d.finish(out);
++    }
++    static bool digest(const mdl::ModelRecord* m,unsigned id,bool after,Digests& out) noexcept {
++        return identity(m)&&bone_digest(m,id,after,false,out.bytes[0])&&morph_digest(m,id,after,out.bytes[1])&&
++               display_digest(m,id,after,out.bytes[2]);
++    }
++    static bool suffix(wchar_t (&path)[1024],const wchar_t* src,const wchar_t* end) noexcept {
++        unsigned i=0;while(i<1010&&src[i]){path[i]=src[i];++i;}
++        if(i>=1010)return false;
++        for(unsigned j=0;j<=8;++j){path[i+j]=end[j];if(!end[j])return true;}
++        return false;
++    }
++public:
++    Tape(const void* app,int fd,bool v2,unsigned count,const mdl::ModelRecord* m,int frame) noexcept:fd_(fd) {
++        wchar_t flag[2]{},path[1024]{},nonce[33]{},mode[2]{},tail[2]{},profile[2]{};
++        if(GetEnvironmentVariableW(L"DTD_VMD_GENERIC_HISTORY_PROFILE",profile,2)!=1||
++           GetEnvironmentVariableW(L"DTD_VMD_LEGACY_GENERIC_SNAPSHOT",mode,2)!=1||
++           (mode[0]!=L'0'&&mode[0]!=L'1'))return;
++        id_=profile[0]==L'A'?1u:profile[0]==L'B'?2u:profile[0]==L'F'?3u:0u;
++        frame_=id_==2?41u:37u;
++        if(!id_||!v2||count!=9||static_cast<unsigned>(frame)!=frame_||!identity(m)||history().phase||
++           !env(L"DTD_VMD_GENERIC_HISTORY_TAPE",flag,2)||flag[0]!=L'1'||
++           !env(L"DTD_VMD_GENERIC_HISTORY_VMD",path,1024)||!dos(path)||
++           !env(L"DTD_VMD_GENERIC_HISTORY_OUTPUT",output_,1024)||!dos(output_)||
++           !env(L"DTD_VMD_GENERIC_HISTORY_NONCE",nonce,33)||
++           (env(L"DTD_VMD_TAIL_HINT",tail,2)&&tail[0]==L'1'))return;
++        bool any=false;
++        for(unsigned i=0;i<32;++i){
++            const auto c=nonce[i];if(!((c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f')))return;
++            nonce_[i]=static_cast<char>(c);any|=c!=L'0';
++        }
++        if(!any||!fresh(output_))return;
++        pin_=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
++                         FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
++        if(!file_info(pin_,identity_)||!pair()||identity_.nFileSizeHigh||identity_.nFileSizeLow!=1285||
++           _telli64(fd_)!=54)return;
++        wchar_t expected[65]{};
++        if(GetEnvironmentVariableW(L"DTD_VMD_GENERIC_HISTORY_CASE_SHA256",expected,65)!=64) return;
++        static constexpr wchar_t pins[][65]={L"4a730aeb1fbe02e8999c8678b232a8ec885aec3853ed956c9a3792b2850b602f",L"a8ab1a5f78a28ebefa3b83cb5e7fc6936911caacb5b45bc59559d55be439fb94",L"a9517274e8ef3bccb8133d55e517221b91900c36a95248b8f118e930f35760f6"};
++        if(std::wcscmp(expected,pins[id_-1]))return;
++        unsigned char raw[1285]{},actual[32]{};
++        DWORD got=0;
++        if(!ReadFile(pin_,raw,sizeof raw,&got,nullptr)||got!=sizeof raw||
++           !raw_digest(raw,sizeof raw,actual)||!pair()||_telli64(fd_)!=54)return;
++        auto nibble=[](wchar_t c)->unsigned {return c<=L'9'?unsigned(c-L'0'):unsigned(c-L'a'+10);};
++        for(unsigned i=0;i<32;++i)
++            if(actual[i]!=((nibble(expected[2*i])<<4)|nibble(expected[2*i+1])))return;
++        LARGE_INTEGER hz{};if(!QueryPerformanceFrequency(&hz)||hz.QuadPart<=0)return;
++        model_=m;tid_=GetCurrentThreadId();rate_=hz.QuadPart;
++        fast_=mode[0]==L'1';
++        if(!digest(m,id_,false,pre_)||!bone_digest(m,id_,false,true,pre_clear_bone_.bytes[0]))return;
++        history().app=app;
++        armed_=true;mark(0,true);
++    }
++    ~Tape(){if(pin_!=INVALID_HANDLE_VALUE)CloseHandle(pin_);}
++    Tape(const Tape&)=delete;
++    Tape& operator=(const Tape&)=delete;
++    void mark(unsigned n,bool valid) noexcept {
++        constexpr std::int64_t marks[]={54,1053,1149,1165,1285};
++        if(!armed_)return;
++        if(!valid||n>=5||n!=phase_||tid_!=GetCurrentThreadId()||
++           (cursor_[n]=_telli64(fd_))!=marks[n]){armed_=false;return;}
++        ++phase_;
++    }
++    void finish(const mdl::ModelRecord* m,int frame) noexcept {
++        if(!armed_||phase_!=5||static_cast<unsigned>(frame)!=frame_||m!=model_||tid_!=GetCurrentThreadId()||
++           !pair()||m->UndoCursor()>=mdl::kUndoHistoryDepth)return;
++        const auto& u=m->undoRings[0].slots[m->UndoCursor()];
++        if(static_cast<unsigned>(u.frame)!=frame_||u.operation!=mdl::UndoOperation::BoneKeys||!u.bonePose||!u.keySnapshots||
++           u.recordCount<1||u.recordCount>27||m->maxFrame!=(id_==1?49u:id_==2?53u:49u))return;
++        struct Payload {Digests before,after;unsigned char undo_keys[32],undo_pose[32],normalized_bone[32];} payload{};
++        payload.before=pre_;
++        std::memcpy(payload.normalized_bone,pre_clear_bone_.bytes[0],32);
++        if(!digest(m,id_,true,payload.after)||
++           !raw_digest(u.keySnapshots,static_cast<ULONG>(u.recordCount)*sizeof(*u.keySnapshots),payload.undo_keys)||
++           !raw_digest(u.bonePose,6*sizeof(*u.bonePose),payload.undo_pose))return;
++        std::int64_t now=0;if(!stamp(now))return;
++        Head h{{'D','T','D','V','R','G','0','1'},{},GetCurrentProcessId(),tid_,fast_?1u:0u,
++             id_,frame_,static_cast<unsigned>(u.recordCount),m->boneOrderCount,m->UndoCursor(),rate_,now,{}};
++        std::memcpy(h.nonce,nonce_,32);std::memcpy(h.cursor,cursor_,sizeof cursor_);
++        armed_=false;
++        if(!seal(output_,&h,sizeof h,&payload,sizeof payload))return;
++        auto& hist=history();hist.model=m;hist.phase=1;hist.ring=m->UndoCursor();hist.id=id_;hist.frame=frame_;
++        hist.before=pre_clear_bone_;hist.after=payload.after;hist.tid=tid_;hist.hz=rate_;
++        std::memcpy(hist.output,output_,sizeof output_);std::memcpy(hist.nonce,nonce_,sizeof nonce_);
++    }
++    // Tag 1 after the ordinary accepted caller, 2 after actual Undo, 3 after actual Redo.
++    static void action(const void* app,const mdl::ModelRecord* m,unsigned tag,int frame,
++                       bool first_flag=false,bool second_flag=false) noexcept {
++        auto& h=history();
++        if(h.phase!=tag || m!=h.model || h.app!=app || static_cast<unsigned>(frame)!=h.frame ||
++           GetCurrentThreadId()!=h.tid || tag<1 || tag>3)return;
++        const unsigned ring=tag==2?(h.ring+mdl::kUndoHistoryDepth-1u)%mdl::kUndoHistoryDepth:h.ring;
++        if(m->UndoCursor()!=ring)return;
++        Digests sampled{};
++        if(!identity(m)||!bone_digest(m,h.id,tag!=2,false,sampled.bytes[0])||
++           !morph_digest(m,h.id,true,sampled.bytes[1])||!display_digest(m,h.id,true,sampled.bytes[2]))return;
++        const auto* expect=tag==2?h.before.bytes[0]:h.after.bytes[0];
++        if(std::memcmp(expect,sampled.bytes[0],32)||
++           std::memcmp(h.after.bytes+1,sampled.bytes+1,64))return;
++        wchar_t leaf[1024]{};
++        const auto* extension=tag==1?L".caller":tag==2?L".undo":L".redo";
++        std::int64_t now=0;if(!suffix(leaf,h.output,extension)||!stamp(now))return;
++        Action x{{'D','T','D','V','R','G','0','2'},{},GetCurrentProcessId(),h.tid,tag,h.frame,ring,
++                 first_flag?1u:0u,second_flag?1u:0u,h.hz,now};
++        std::memcpy(x.nonce,h.nonce,32);
++        if(seal(leaf,&x,sizeof x,&sampled,sizeof sampled))++h.phase;
++    }
++};
++}
