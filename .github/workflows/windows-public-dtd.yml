@@ -1,8 +1,8 @@
-name: Public DTD packed VMD valid name boundary restoration
+name: Public DTD packed VMD boundary first reject
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-vmd-boundary-20261205]
+    branches: [diagnostics/night-vmd-boundary-reject-20261206]
 permissions:
   contents: read
 jobs:

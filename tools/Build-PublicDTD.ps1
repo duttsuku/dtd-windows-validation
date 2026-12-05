@@ -75,7 +75,7 @@ if ($VmdBoundaryProbe) {
     git -C $Source apply $p
     Copy-Item -LiteralPath (Join-Path $Root 'diagnostics/VmdPackedBoneBoundaryTrial.hpp') -Destination (Join-Path $Source 'include/mikudancestudio/VmdPackedBoneTrial.hpp') -Force
     Copy-Item -LiteralPath (Join-Path $Root 'diagnostics/VmdPackedBoundaryTape.hpp') -Destination (Join-Path $Source 'include/mikudancestudio/VmdPackedBoundary.hpp')
-    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_PACKED_BOUNDARY=1)"
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_PACKED_BOUNDARY=1 DTD_VALIDATION_VMD_BOUNDARY_REJECT=1)"
 }
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
