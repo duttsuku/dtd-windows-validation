@@ -70,12 +70,12 @@ if ($VmdPackedProbe) {
 }
 if ($OwnedFullscreenReset) {
     if ($ResidualProbe -or $OwnedVmdProbe) { throw 'Select the isolated owned fullscreen observer only.' }
-    foreach ($name in 'reset-observer.patch','fullscreen-rgb.patch','fullscreen-scene.patch') {
+    foreach ($name in 'reset-observer.patch','fullscreen-rgb.patch','fullscreen-scene.patch','fullscreen-baseline-enum.patch') {
         $p=Join-Path $Root ('diagnostics/'+$name)
         git -C $Source apply --check $p
         git -C $Source apply $p
     }
-    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_OWNED_FULLSCREEN_RESET_OBSERVER=1 DTD_OWNED_FULLSCREEN_RGB_FENCE=1)"
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_OWNED_FULLSCREEN_RESET_OBSERVER=1 DTD_OWNED_FULLSCREEN_RGB_FENCE=1 DTD_OWNED_FULLSCREEN_BASELINE_ENUM=1)"
 }
 if ($VmdBoundaryProbe) {
     if (!$VmdPackedProbe) { throw 'Packed boundary requires both owned observers.' }
