@@ -1,55 +1,51 @@
-name: Public DTD stopped pose cost scout
+name: Public native owned ETL loss-reader smoke
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/pose-cost-scout-20261205]
+    branches: [diagnostics/residual-owned-etl-20261205]
 permissions:
   contents: read
 jobs:
-  editor:
+  etl-smoke:
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Install pinned validation dependencies
-        shell: pwsh
-        run: python -m pip install --disable-pip-version-check -r requirements-windows.txt
-      - name: Check CPU attribution logic
-        shell: pwsh
-        run: python -m unittest discover -s tools -p 'test_*.py' -v
-      - name: Check ETW loss parser
-        shell: pwsh
-        run: ./tools/Test-EtwTraceLoss.ps1
-      - name: Verify pose recorder wire and native PowerShell syntax
+      - name: Compile both Windows SDK helpers
         shell: pwsh
         run: |
-          python ./tools/pose_parse.py --self-test
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-PoseScout.ps1') {
-            $tokens=$null
-            $errors=$null
-            $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
-            if ($errors.Count) { throw ("Invalid script syntax in " + $path + ": " + ($errors -join "; ")) }
-          }
-      - name: Compile standalone pose observer
-        shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -PoseProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
-      - name: Install Microsoft DirectX legacy runtime for this test only
+          $exe=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $exe -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+          if (!$vs) { throw 'MSVC not found.' }
+          $dev=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          & cmd.exe /d /c ('call "{0}" && cl /nologo /std:c++17 /EHsc diagnostics\make_owned_etl_smoke.cpp advapi32.lib && cl /nologo /std:c++17 /EHsc diagnostics\read_owned_etl_loss.cpp advapi32.lib' -f $dev)
+          if ($LASTEXITCODE -ne 0) { throw 'Owned ETL smoke helpers failed to build.' }
+      - name: Qualify reader on isolated user events, not DTD
         shell: pwsh
         run: |
-          $dx = Join-Path $env:RUNNER_TEMP 'directx_Jun2010_redist.exe'
-          $unpack = Join-Path $env:RUNNER_TEMP 'directx_Jun2010'
-          $null = New-Item -ItemType Directory -Path $unpack
-          Invoke-WebRequest -Uri 'https://download.microsoft.com/download/8/4/a/84a35bf1-dafe-4ae8-82af-ad2ae20b6b14/directx_Jun2010_redist.exe' -OutFile $dx -TimeoutSec 90
-          $sign = Get-AuthenticodeSignature -LiteralPath $dx
-          if ($sign.Status -ne 'Valid' -or $sign.SignerCertificate.Subject -notmatch 'Microsoft Corporation') {
-              throw 'The legacy Microsoft runtime signature was not validated.'
-          }
-          $p = Start-Process -FilePath $dx -ArgumentList "/Q /T:$unpack" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
-          $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Observe two stopped pose passes in empty and owned one-model controls
-        shell: pwsh
-        run: ./tools/Run-PoseScout.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $tag=[guid]::NewGuid().ToString('N')
+          $leaf='dtd-cpu-'+$tag
+          $dir=Join-Path $env:RUNNER_TEMP $leaf
+          $null=New-Item -ItemType Directory -Path $dir
+          try {
+            ./make_owned_etl_smoke.exe ('DTD-Owned-'+$tag) (Join-Path $dir 'kernel.etl')
+            if ($LASTEXITCODE -ne 0) { throw 'Owned synthetic user trace failed.' }
+            $positive=./read_owned_etl_loss.exe $leaf kernel
+            $pcode=$LASTEXITCODE
+            $p=$positive | ConvertFrom-Json
+            if ($p.source -cne 'kernel' -or $p.schema -ne 1 -or
+                ($pcode -eq 0 -and ($p.status -cne 'verified' -or $p.events_lost -ne 0 -or $p.buffers_lost -ne 0)) -or
+                ($pcode -eq 2 -and ($p.status -cne 'unknown' -or $null -ne $p.events_lost -or $null -ne $p.buffers_lost)) -or
+                ($pcode -eq 3 -and $p.status -cne 'lost') -or $pcode -notin 0,2,3) { throw 'Invalid positive reader contract.' }
+            Write-Host "Owned user-only ETL reader on sealed file: $positive"
+            $negative=./read_owned_etl_loss.exe $leaf merged
+            $ncode=$LASTEXITCODE
+            $n=$negative | ConvertFrom-Json
+            if ($ncode -ne 2 -or $n.source -cne 'merged' -or $n.status -cne 'unknown' -or
+                $null -ne $n.events_lost -or $null -ne $n.buffers_lost) { throw 'Missing-file control was not rejected.' }
+            Write-Host "Owned ETL reader on deliberately missing file: $negative"
+          } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
