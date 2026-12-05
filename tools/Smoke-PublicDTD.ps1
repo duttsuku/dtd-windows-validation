@@ -349,6 +349,69 @@ function Add-DtdTraceMark($trace,[int]$i) {
  if ($m.Code -eq 0 -and $q1 -gt $q0) { [pscustomobject]@{ Q0=$q0; Q1=$q1 } }
 }
 
+
+# Observe the stock D3D9 API events independently; never alter the render path.
+# Event identities: Intel PresentMon's Microsoft_Windows_D3D9 provider schema.
+function Get-DtdWallClockBracket {
+ $q0=[Diagnostics.Stopwatch]::GetTimestamp()
+ $fileTime=[DateTime]::UtcNow.ToFileTimeUtc()
+ $q1=[Diagnostics.Stopwatch]::GetTimestamp()
+ [pscustomobject]@{ Q0=$q0; Q1=$q1; FileTime=$fileTime }
+}
+function Write-DtdPresentSummary($presentTrace,$first,$last,$windows) {
+ if ($windows.Count -ne 3 -or $first.Q1 -ge $windows[0].inner_begin -or $last.Q0 -le $windows[-1].inner_end) { return }
+ $ticksPerQpc=1e7/[Diagnostics.Stopwatch]::Frequency
+ $delta=$last.FileTime-$first.FileTime
+ $lo=($last.Q0-$first.Q1)*$ticksPerQpc-300000
+ $hi=($last.Q1-$first.Q0)*$ticksPerQpc+300000
+ if ($delta -lt $lo -or $delta -gt $hi -or
+     ($last.Q1-$last.Q0)*$ticksPerQpc -gt 100000 -or ($first.Q1-$first.Q0)*$ticksPerQpc -gt 100000) {
+  Write-Host 'D3D9 timing: clock bracket rejected.'
+  return
+ }
+ $timeline=@(foreach ($w in $windows) {
+  if ($w.frequency -ne [Diagnostics.Stopwatch]::Frequency -or $w.pid -ne $windows[0].pid -or $w.window_tid -ne $windows[0].window_tid) { return }
+  @{
+   Label=$w.label
+   Start=$first.FileTime+[long](($w.inner_begin-$first.Q0)*$ticksPerQpc)+1500000
+   End=$first.FileTime+[long](($w.inner_end-$first.Q0)*$ticksPerQpc)-1500000
+   Begins=0; Ends=0; Ambiguous=0; Pending=[long]0; Times=[Collections.Generic.List[double]]::new()
+  }
+ })
+ if ($timeline.Count -ne 3) { return }
+ $eventCount=0
+ $provider=[Guid]'783aca0a-790e-4d7f-8451-aa850511c6b9'
+ Get-WinEvent -Path $presentTrace -Oldest -ErrorAction SilentlyContinue | ForEach-Object {
+  $event=$_
+  try {
+   if ($event.ProviderId -ne $provider -or $event.Id -notin 1,2 -or
+       $event.ProcessId -ne $windows[0].pid -or $event.ThreadId -ne $windows[0].window_tid -or !$event.TimeCreated) { return }
+   $eventCount++
+   $stamp=$event.TimeCreated.ToFileTimeUtc()
+   foreach ($phase in $timeline) {
+    if ($stamp -lt $phase.Start -or $stamp -ge $phase.End) { continue }
+    if ($event.Id -eq 1) {
+     $phase.Begins++
+     if ($phase.Pending -ne 0) { $phase.Ambiguous++ }
+     $phase.Pending=$stamp
+    } else {
+     $phase.Ends++
+     if ($phase.Pending -gt 0 -and $stamp -ge $phase.Pending) { $phase.Times.Add(($stamp-$phase.Pending)/10000.0) }
+     $phase.Pending=0
+    }
+   }
+  } finally { $event.Dispose() }
+ }
+ if ($eventCount -eq 0) { Write-Host 'D3D9 timing: no matched runtime events; not zero present rate.'; return }
+ foreach ($phase in $timeline) {
+  $sorted=@($phase.Times | Sort-Object)
+  $seconds=($phase.End-$phase.Start)/1e7
+  $valid=$phase.Ambiguous -eq 0 -and $sorted.Count -ge 5 -and $sorted.Count -ge ([Math]::Max($phase.Begins,$phase.Ends)-2)
+  [ordered]@{ phase=$phase.Label; present_calls_per_second=[Math]::Round($phase.Begins/$seconds,2); paired_calls=$sorted.Count;
+             api_p95_ms=$(if ($valid) { [Math]::Round($sorted[[int][Math]::Ceiling(.95*$sorted.Count)-1],3) } else {$null});
+             qualification='D3D9 API call starts and paired return times, not compositor frames or GPU execution.' } | ConvertTo-Json -Compress | Write-Host
+ }
+}
 function Read-DtdModules($app) {
  $out=@{}
  $app.Refresh()
@@ -549,6 +612,9 @@ function Measure-EmptyDtd($process,[IntPtr]$editor) {
 }
 $traceState=$null
 $traceOwn=$false
+$presentOwn=$false
+$presentName=$null
+$presentFile=$null
 try {
  if ($CpuGrid -or $EmptyTrace) {
   $wpt=Join-Path $([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10/Windows Performance Toolkit/xperf.exe'
@@ -564,6 +630,13 @@ try {
     $start=Invoke-DtdWpt $wpt @('-on','PROC_THREAD+LOADER+PROFILE','-stackwalk','Profile','-BufferSize','256','-MinBuffers','16','-MaxBuffers','64','-f',(Join-Path $dir 'kernel.etl'))
     $traceOwn=$start.Code -eq 0
     Write-Host "Trace: owned session started=$traceOwn."
+    if ($CpuGrid) {
+     $presentName="DTD-D3D9-$token"
+     $presentFile=Join-Path $dir 'present.etl'
+     $presentStart=Invoke-DtdWpt $wpt @('-start',$presentName,'-on','{783ACA0A-790E-4D7F-8451-AA850511C6B9}:0x8000000000000002:0','-f',$presentFile)
+     $presentOwn=$presentStart.Code -eq 0
+     Write-Host "D3D9 timing: owned session started=$presentOwn."
+    }
    }
   }
  }
@@ -742,7 +815,17 @@ try {
     Start-Sleep -Milliseconds 200
     $traceMarks+=Add-DtdTraceMark $traceState 2
    }
+   $wallBefore=Get-DtdWallClockBracket
    $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion)
+   $wallAfter=Get-DtdWallClockBracket
+   if ($presentOwn) {
+    $result=Invoke-DtdWpt $traceState.Tool @('-stop',$presentName)
+    $presentOwn=$false
+    if ($result.Code -eq 0 -and (Test-Path -LiteralPath $presentFile -PathType Leaf)) {
+     try { Write-DtdPresentSummary $presentFile $wallBefore $wallAfter $windows }
+     catch { Write-Host 'D3D9 timing: local ETW export unsupported.' }
+    } else { Write-Host 'D3D9 timing: owned session stop failed or incomplete.' }
+   }
    if ($traceOwn) {
     $traceMarks+=Add-DtdTraceMark $traceState 3
     Start-Sleep -Milliseconds 200
@@ -765,6 +848,7 @@ try {
    finally { foreach ($record in $records) { Remove-Item -LiteralPath $record -Force } }
  }
 } finally {
+ if ($presentOwn) { $null=Invoke-DtdWpt $traceState.Tool @('-stop',$presentName) }
  if ($traceOwn) { $null=Invoke-DtdWpt $traceState.Tool @('-stop','NT Kernel Logger','-d',(Join-Path $traceState.Dir 'cpu.etl')) }
  if ($traceState) { Remove-Item -LiteralPath $traceState.Dir -Recurse -Force -ErrorAction SilentlyContinue }
  if ($app -and !$app.HasExited) {
