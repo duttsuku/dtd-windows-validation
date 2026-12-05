@@ -205,7 +205,7 @@
      if (device == nullptr || materials == nullptr || vertices == nullptr || indices == nullptr)
          return;
 +#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
-+    auto* scout = StartTextureScout(model, effectPass, shadowOnly);
++    auto* scout = app->state.selfShadowEnabled ? nullptr : StartTextureScout(model, effectPass, shadowOnly);
 +#endif
  
      DWORD fvf;

@@ -215,6 +215,27 @@ public static class DtdPublicWindow {
    uint tid=GetWindowThreadProcessId(editor,out owner);
    return (owner == pid && editor != IntPtr.Zero && IsWindowVisible(editor) && IsWindowEnabled(editor)) ? tid : 0;
  }
+[DllImport("user32.dll", EntryPoint="GetMenuStringW", CharSet=CharSet.Unicode)]
+private static extern int GetMenuString(IntPtr menu, uint id, StringBuilder fill, int capacity, uint flags);
+public static string TextureSelfShadowState(IntPtr editor,uint pid) {
+  if (PoseMenuState(editor,pid)!="ready") return "not-normal-or-mme-off";
+  IntPtr menu=GetMenu(editor);
+  if (menu==IntPtr.Zero) return "missing";
+  var label=new StringBuilder(64);
+  int len=GetMenuString(menu,279,label,label.Capacity,0u);
+  string actual=label.ToString();
+  if (len<=0 || (actual!="self-shadow(&P)" &&
+                 actual!="\u30BB\u30EB\u30D5\u30B7\u30E3\u30C9\u30A6\u8868\u793A(&P)")) return "missing";
+  uint flags=GetMenuState(menu,279,0u);
+  if (flags==UInt32.MaxValue) return "missing";
+  if ((flags&8u)==0) return "off";
+  return (flags&3u)==0?"on-enabled":"on-disabled";
+}
+public static bool PostTextureSelfShadowOff(IntPtr editor,uint pid) {
+  return TextureSelfShadowState(editor,pid)=="on-enabled" &&
+         PostMessage(editor,0x0111,new IntPtr(279),IntPtr.Zero);
+}
+
  public static string PoseMenuState(IntPtr editor, uint pid) {
    if (EditorThread(editor,pid) == 0 || FindEditor(pid)!=editor) return "identity-or-window-not-ready";
    IntPtr menu=GetMenu(editor);
@@ -917,6 +938,10 @@ try {
  $modelPickerOpened=$false
  $modelPathSubmitted=$false
  $textureAsked=$false
+ $shadowAsked=$false
+ $shadowChecked=0
+ $shadowObservedWindow=[IntPtr]::Zero
+ $shadowObservedTid=0
  $ready=$false
  do {
   Start-Sleep -Milliseconds 400
@@ -951,6 +976,22 @@ try {
      continue
     }
     if ($status -cne 'ready') { continue }
+    $tid=[DtdPublicWindow]::EditorThread($hwnd,[uint32]$app.Id)
+    if ($tid -eq 0) { throw 'Texture scout editor lost ownership.' }
+    if ($shadowObservedWindow -eq [IntPtr]::Zero) { $shadowObservedWindow=$hwnd; $shadowObservedTid=$tid }
+    elseif ($shadowObservedWindow -ne $hwnd -or $shadowObservedTid -ne $tid) { throw 'Texture scout editor identity changed.' }
+    $shadow=[DtdPublicWindow]::TextureSelfShadowState($hwnd,[uint32]$app.Id)
+    if ($shadow -ceq 'on-enabled') {
+     $shadowChecked=0
+     if (!$shadowAsked) {
+      if (![DtdPublicWindow]::PostTextureSelfShadowOff($hwnd,[uint32]$app.Id)) { throw 'Owned stock self-shadow command did not post.' }
+      $shadowAsked=$true
+     }
+     continue
+    }
+    if ($shadow -cne 'off') { throw 'Stock self-shadow menu state unavailable for fixed-path scout.' }
+    if ((++$shadowChecked) -lt 2) { continue }
+    Write-Host 'Owned fixed-path scout confirmed MME and self-shadow disabled.'
    }
    if (![DtdPublicWindow]::OpenModelPicker($hwnd,[uint32]$app.Id)) { throw 'Could not open the native Load Model picker.' }
    $modelPickerOpened=$true
@@ -1092,14 +1133,26 @@ try {
        $env:DTD_OWNED_TEXTURE_LOOKUP_OUT -cne (Join-Path $poseDir.FullName 'lookup.json')) { throw 'Texture scout requires dedicated owned scope.' }
    $pidValue=[uint32]$app.Id
    $tid=[DtdPublicWindow]::EditorThread($hwnd,$pidValue)
-   if ($tid -eq 0 -or [DtdPublicWindow]::PoseMenuState($hwnd,$pidValue) -cne 'ready') { throw 'Texture scout normal MME-off state not proven.' }
+   if ($tid -eq 0 -or $hwnd -ne $shadowObservedWindow -or $tid -ne $shadowObservedTid -or [DtdPublicWindow]::TextureSelfShadowState($hwnd,$pidValue) -cne 'off') { throw 'Texture scout verified fixed controls were not preserved.' }
    $timeout=[Diagnostics.Stopwatch]::StartNew()
+   $complete=$false
    do {
     if ($app.HasExited) { throw 'Editor exited before its texture scout receipt.' }
-    if (Test-Path -LiteralPath $env:DTD_OWNED_TEXTURE_LOOKUP_OUT -PathType Leaf) { break }
+    if (Test-Path -LiteralPath $env:DTD_OWNED_TEXTURE_LOOKUP_OUT -PathType Leaf) {
+     try {
+      $file=[IO.File]::Open($env:DTD_OWNED_TEXTURE_LOOKUP_OUT,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+      try {
+       if ($file.Length -gt 8192) { throw 'Texture scout receipt oversize.' }
+       $reader=[IO.StreamReader]::new($file)
+       try { $native=$reader.ReadToEnd() | ConvertFrom-Json }
+       finally { $reader.Dispose() }
+       if ($native.complete -eq $true -and $native.pid -eq $pidValue -and $native.tid -eq $tid) { $complete=$true; break }
+      } finally { $file.Dispose() }
+     } catch [System.IO.IOException] {}
+    }
     Start-Sleep -Milliseconds 100
    } while ($timeout.Elapsed.TotalSeconds -lt 12)
-   if (!(Test-Path -LiteralPath $env:DTD_OWNED_TEXTURE_LOOKUP_OUT -PathType Leaf)) { throw 'No native texture scout receipt.' }
+   if (!$complete -or [DtdPublicWindow]::TextureSelfShadowState($hwnd,$pidValue) -cne 'off') { throw 'No closed owned fixed-path scout receipt.' }
    @{pid=$pidValue;tid=$tid;birth=$app.StartTime.ToUniversalTime().ToFileTimeUtc();green=$hits;normal_effects_off=$true} |
     ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $poseDir.FullName 'texture-ui.json') -Encoding utf8
    return
