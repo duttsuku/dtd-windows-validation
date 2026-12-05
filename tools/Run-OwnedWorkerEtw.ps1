@@ -4,6 +4,7 @@ $PSNativeCommandUseErrorActionPreference=$true
 $work=(Resolve-Path -LiteralPath $Workspace).Path
 $d=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../diagnostics')).Path
 . (Join-Path $d 'OwnedWorkerTrace.ps1')
+. (Join-Path $d 'CoarseOwnedProfile.ps1')
 . (Join-Path $PSScriptRoot 'EtwTraceLoss.ps1')
 $owned=$null
 $tag=[guid]::NewGuid().ToString('N')
@@ -22,7 +23,8 @@ try {
     python "$PSScriptRoot/make_public_cpu_fixture.py" $fixtures
     $env:DTD_DIRECT_THREAD_PROBE='1'
     $owned=Start-TraceOwnedWorkerSession -Xperf $xperf -XperfSha (Get-Sha $xperf) -OwnerHelper $owner -OwnerSha (Get-Sha $owner) -SnapshotHelper $snap -SnapshotSha (Get-Sha $snap)
-    & "$PSScriptRoot/Smoke-PublicDTD.ps1" -Workspace $work -PoseDirectory $case -ResidualScout -PmxCpuOnly -CpuGrid (Join-Path $fixtures 'grid-24576.pmx') -CpuMotion (Join-Path $fixtures 'shared-loop.vmd')
+    $markWitness=@{}
+    & "$PSScriptRoot/Smoke-PublicDTD.ps1" -OwnedProfileTrace $owned -OwnedProfileMarks $markWitness -Workspace $work -PoseDirectory $case -ResidualScout -PmxCpuOnly -CpuGrid (Join-Path $fixtures 'grid-24576.pmx') -CpuMotion (Join-Path $fixtures 'shared-loop.vmd')
     $sealed=Stop-TraceOwnedWorkerSession -Trace $owned
     if (($sealed.raw.file.file_id -ceq $sealed.merged.file.file_id) -or
         ($sealed.raw.file.sha256 -ceq $sealed.merged.file.sha256)) { throw 'Trace raw and merge are not independent.' }
@@ -41,6 +43,14 @@ try {
         Write-Host 'Thread CPU measured independently during ETW run'
         python "$PSScriptRoot/merge_direct_thread_cpu.py" $native
     } catch { Write-Host 'Independent ETW-run native thread snapshot unavailable.' }
+    $marks=@(foreach ($i in 1..4) { if ($null -ne $markWitness[$i]) { $markWitness[$i] } })
+    if ($marks.Count -ne 4) {
+        Write-Host 'DTD_ETW_COARSE {"status":"four_marks_unavailable"}'
+    } else {
+        $moduleSummary=Measure-DtdOwnedCoarseProfile -Trace $owned -Stopped $sealed -Marks $marks -Window $stop `
+            -LossHelper $loss -LossHelperSha (Get-Sha $loss) -Parser (Join-Path $d 'coarse_xperf_profile.py')
+        Write-Host ("DTD_ETW_COARSE "+($moduleSummary | ConvertTo-Json -Depth 5 -Compress))
+    }
     $allGood=$true
     foreach ($role in 'kernel','merged') {
         $nativeLoss=Invoke-TraceNativeBounded -Exe $loss -Arguments @($owned.Leaf,$role)

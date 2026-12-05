@@ -7,7 +7,8 @@ function Invoke-PublicDtdCpuAba {
         [Parameter(Mandatory)][Diagnostics.Process]$Editor,
         [Parameter(Mandatory)][IntPtr]$Window,
         [Parameter(Mandatory)][string]$Motion,
-        [ValidateRange(8,20)][int]$Seconds=12
+        [ValidateRange(8,20)][int]$Seconds=12,
+        [hashtable]$OwnedProfileTrace, [Collections.IDictionary]$OwnedProfileMarks
     )
     if (!$env:RUNNER_TEMP -or !$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
         throw 'Requires the hosted Windows smoke-test runner.'
@@ -197,7 +198,21 @@ public static class DtdCpuWindow {
             $null=[DtdCpuWindow]::EditorThread($Window,[uint32]$Editor.Id)
             [DtdCpuWindow]::SetPlayState($Window,($phase -ne 'ray-off-stopped'))
             Start-Sleep -Seconds 1
+            if ($phase -ceq 'ray-off-stopped' -and $OwnedProfileTrace -and $null -ne $OwnedProfileMarks) {
+                foreach ($index in 1,2) {
+                    try { $OwnedProfileMarks[$index]=New-DtdOwnedProfileMark $OwnedProfileTrace $index }
+                    catch { $OwnedProfileMarks[$index]=$null }
+                    if ($index -eq 1) { Start-Sleep -Milliseconds 200 }
+                }
+            }
             Measure-PublicDtdCpu -Editor $Editor -EditorThread $tid -ReadState $read -Label $phase -Seconds $Seconds
+            if ($phase -ceq 'ray-off-stopped' -and $OwnedProfileTrace -and $null -ne $OwnedProfileMarks) {
+                foreach ($index in 3,4) {
+                    try { $OwnedProfileMarks[$index]=New-DtdOwnedProfileMark $OwnedProfileTrace $index }
+                    catch { $OwnedProfileMarks[$index]=$null }
+                    if ($index -eq 3) { Start-Sleep -Milliseconds 200 }
+                }
+            }
         }
     } finally {
         try {

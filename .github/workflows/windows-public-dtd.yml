@@ -1,8 +1,8 @@
-name: Public DTD owned ETW worker scout
+name: Public DTD owned stopped-module profile
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/thread-etw-owned-20261205]
+    branches: [diagnostics/owned-stop-modules-20261205]
 permissions:
   contents: read
 jobs:
@@ -41,6 +41,11 @@ jobs:
           if ($errors.Count) { throw ('ETW launcher syntax: '+($errors -join "; ")) }
           $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath 'diagnostics/OwnedWorkerTrace.ps1').Path,[ref]$tokens,[ref]$errors)
           if ($errors.Count) { throw ('ETW controller syntax: '+($errors -join "; ")) }
+          foreach ($path in 'diagnostics/CoarseOwnedProfile.ps1','tools/Invoke-PublicDtdCpuAba.ps1') {
+            $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { throw ('Coarse module parser integration syntax invalid: '+$path) }
+          }
+          python -m unittest discover -s diagnostics -p 'test_coarse_xperf_profile.py'
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
           $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs=(& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)

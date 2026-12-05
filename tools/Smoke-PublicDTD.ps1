@@ -7,6 +7,8 @@ param(
  [switch]$EmptyTrace,
  [string]$PoseDirectory,
  [switch]$ResidualScout,
+ [hashtable]$OwnedProfileTrace,
+ [Collections.IDictionary]$OwnedProfileMarks,
  [switch]$PoseCycles,
  [switch]$OneWorkerControl,
  [switch]$PmxLocalComparison,
@@ -1115,7 +1117,7 @@ try {
     $traceMarks+=Add-DtdTraceMark $traceState 2
    }
    $wallBefore=Get-DtdWallClockBracket
-   try { $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion) }
+   try { $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion -OwnedProfileTrace $OwnedProfileTrace -OwnedProfileMarks $OwnedProfileMarks) }
    catch {
     $app.Refresh()
     if ($app.HasExited) {
