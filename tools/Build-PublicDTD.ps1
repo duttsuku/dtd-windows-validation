@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe,[switch]$VmdBoundaryProbe,[switch]$OwnedTextureScout)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -67,6 +67,12 @@ if ($VmdPackedProbe) {
         git -C $Source apply $p
     }
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_PACKED_BONES=1 DTD_VALIDATION_VMD_PACKED_EVIDENCE=1)"
+}
+if ($OwnedTextureScout) {
+    $p=Join-Path $Root 'diagnostics/texture-scout.patch'
+    git -C $Source apply --check $p
+    git -C $Source apply $p
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_OWNED_TEXTURE_LOOKUP_SCOUT=1)"
 }
 if ($VmdBoundaryProbe) {
     if (!$VmdPackedProbe) { throw 'Packed boundary requires both owned observers.' }

@@ -1,0 +1,231 @@
+--- a/src/render/model_renderers.cpp
++++ b/src/render/model_renderers.cpp
+@@ -271,6 +271,136 @@
+     return nullptr;
+ }
+ 
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++enum LookupRole : unsigned { MainRole, Sphere2Role, Sphere1Role, ToonRole, LookupRoleCount };
++enum LookupResult : unsigned { EmptyPath, SentinelMiss, FullMiss, HitNull, HitLive, LookupResultCount };
++struct TextureLookupScout {
++    struct Bin {
++        unsigned long long calls{}, compares{};
++        unsigned maxCompared{};
++    };
++    Bin bins[LookupRoleCount][LookupResultCount]{};
++    wchar_t out[1024]{};
++    char mode{};
++    unsigned warm{}, draws{}, errors{};
++    unsigned long long cycles{}, sampleBegin{};
++    const mdl::ModelRecord* held{};
++    bool done{};
++};
++
++TextureLookupScout& TextureScoutState() {
++    static thread_local TextureLookupScout scout;
++    return scout;
++}
++
++TextureLookupScout* StartTextureScout(const mdl::ModelRecord* model,
++                                     bool effectPass, bool shadowOnly) {
++    constexpr char owned[] = "DTD Texture Lab";
++    if (effectPass || shadowOnly || model->physicsMode != 2 || model->materialCount != 240 ||
++        std::memcmp(model->name, owned, sizeof(owned)) != 0)
++        return nullptr;
++    auto& s = TextureScoutState();
++    if (s.done || mme::EffectsActive())
++        return nullptr;
++    if (s.mode == 0) {
++        char mode[2]{};
++        const DWORD m = GetEnvironmentVariableA("DTD_OWNED_TEXTURE_LOOKUP_MODE", mode, 2);
++        const DWORD p = GetEnvironmentVariableW(L"DTD_OWNED_TEXTURE_LOOKUP_OUT", s.out, 1024);
++        if (m != 1 || (mode[0] != 'N' && mode[0] != 'C' && mode[0] != 'T') ||
++            p <= 3 || p >= 1024 || s.out[1] != L':' || s.out[2] != L'\\') {
++            s.done = true;
++            return nullptr;
++        }
++        s.mode = mode[0];
++        s.held = model;
++    }
++    if (model != s.held) {
++        s.done = true;
++        return nullptr;
++    }
++    if (s.warm < 4) {
++        ++s.warm;
++        return nullptr;
++    }
++    if (s.mode == 'T' && !QueryThreadCycleTime(GetCurrentThread(), &s.sampleBegin)) {
++        ++s.errors;
++        s.sampleBegin = 0;
++    }
++    return &s;
++}
++
++void EndTextureScout(TextureLookupScout* s) {
++    if (s == nullptr)
++        return;
++    if (s->mode == 'T') {
++        unsigned long long end{};
++        if (!s->sampleBegin || !QueryThreadCycleTime(GetCurrentThread(), &end) ||
++            end <= s->sampleBegin)
++            ++s->errors;
++        else
++            s->cycles += end - s->sampleBegin;
++    }
++    if (++s->draws != 16)
++        return;
++    s->done = true;
++    FILE* f = nullptr;
++    if (_wfopen_s(&f, s->out, L"wbx") != 0 || !f)
++        return;
++    int ok = std::fprintf(f, "{\"schema\":1,\"mode\":\"%c\",\"pid\":%lu,\"tid\":%lu,"
++                             "\"warm\":%u,\"draws\":%u,\"errors\":%u,\"cycles\":%llu,\"bins\":[",
++                         s->mode, static_cast<unsigned long>(GetCurrentProcessId()),
++                         static_cast<unsigned long>(GetCurrentThreadId()), s->warm, s->draws,
++                         s->errors, s->cycles);
++    if (ok >= 0) {
++        for (unsigned role = 0; role < LookupRoleCount && ok >= 0; ++role)
++            for (unsigned result = 0; result < LookupResultCount && ok >= 0; ++result) {
++                const auto& b = s->bins[role][result];
++                ok = std::fprintf(f, "%s[%u,%u,%llu,%llu,%u]",
++                                  (role || result) ? "," : "", role, result,
++                                  b.calls, b.compares, b.maxCompared);
++            }
++    }
++    if (ok >= 0)
++        std::fputs("],\"complete\":true}\n", f);
++    if (std::fclose(f) != 0)
++        DeleteFileW(s->out);
++}
++
++IDirect3DTexture9* ObserveTexture(TextureLookupScout* s, LookupRole role,
++                                 D3DRenderer* sub, const wchar_t* path) {
++    if (s == nullptr || s->mode != 'C')
++        return FindCachedTexture(sub, path);
++    unsigned compares = 0;
++    const auto emit = [&](IDirect3DTexture9* result, LookupResult outcome) {
++        auto& b = s->bins[role][outcome];
++        ++b.calls;
++        b.compares += compares;
++        b.maxCompared = std::max(b.maxCompared, compares);
++        return result;
++    };
++    if (!path || !path[0])
++        return emit(nullptr, EmptyPath);
++    for (unsigned i = 0; i < 10000; ++i) {
++        const auto* name = static_cast<const wchar_t*>(sub->resourcePool[i].heapBuffer);
++        if (!name)
++            return emit(nullptr, SentinelMiss);
++        ++compares;
++        if (wcscmp(name, path) == 0) {
++            auto* result = reinterpret_cast<IDirect3DTexture9*>(sub->resourcePool[i].comObject);
++            return emit(result, result ? HitLive : HitNull);
++        }
++    }
++    return emit(nullptr, FullMiss);
++}
++#define DTD_TEX_SCOUT_PARAM , TextureLookupScout* scout
++#define DTD_TEX_SCOUT_ARG , scout
++#define DTD_TEX_OBSERVE(role, sub, path) ObserveTexture(scout, role, sub, path)
++#else
++#define DTD_TEX_SCOUT_PARAM
++#define DTD_TEX_SCOUT_ARG
++#define DTD_TEX_OBSERVE(role, sub, path) FindCachedTexture(sub, path)
++#endif
++
+ void CachedTextureColor(D3DRenderer* sub, const wchar_t* path, float out[4]) {
+     out[0] = out[1] = out[2] = out[3] = 1.0f;
+     if (path == nullptr || path[0] == L'\0')
+@@ -321,7 +451,7 @@
+ }
+ 
+ IDirect3DTexture9* ToonTexture(MMDApp* app, D3DRenderer* sub, const mdl::ModelRecord* model,
+-                               const mdl::ModelMaterialRecord& record) {
++                               const mdl::ModelMaterialRecord& record DTD_TEX_SCOUT_PARAM) {
+     // 0x491E8B..0x492163: toonReference == -1 -> shared table slot 0; a
+     // model whose indexed toon file name IS "toonNN.bmp" -> slot N+1; any
+     // other name resolves the texture itself (PMX: the material toon path
+@@ -338,7 +468,7 @@
+     }
+     if (model->physicsMode == 2) {
+         // PMX custom toon (0x4920D7): cached texture for material+0x4C0.
+-        return FindCachedTexture(sub, record.toonPath);
++        return DTD_TEX_OBSERVE(ToonRole, sub, record.toonPath);
+     }
+     if (index >= 0 && index < 10) {
+         // PMD custom toon (0x492111..0x492157): model directory + the
+@@ -442,7 +572,7 @@
+ 
+ void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* device,
+                              const mdl::ModelRecord* model,
+-                             const mdl::ModelMaterialRecord& record) {
++                             const mdl::ModelMaterialRecord& record DTD_TEX_SCOUT_PARAM) {
+     const wchar_t* mainPath = record.texturePath;
+     const wchar_t* spherePath = record.spherePath;
+     DisableSphereTextureStage(device);
+@@ -461,7 +591,7 @@
+             device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
+             device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
+             device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
+-            device->SetTexture(1, FindCachedTexture(sub, mainPath));
++            device->SetTexture(1, DTD_TEX_OBSERVE(MainRole, sub, mainPath));
+             // PMX sphere map on stage 2: 0x491530..0x4916B3
+             const unsigned char sphereMode = record.sphereMode;
+             if (spherePath[0] != L'\0' && sphereMode != 0) {
+@@ -487,7 +617,7 @@
+                 default:
+                     break; // 0x491558 default: bind only, no stage change
+                 }
+-                device->SetTexture(2, FindCachedTexture(sub, spherePath));
++                device->SetTexture(2, DTD_TEX_OBSERVE(Sphere2Role, sub, spherePath));
+             }
+         } else if (spherePath[0] != L'\0' && record.sphereMode != 0) {
+             // PMX sphere map promoted to stage 1: 0x4916DC..0x491835
+@@ -514,7 +644,7 @@
+             default:
+                 break;
+             }
+-            device->SetTexture(1, FindCachedTexture(sub, spherePath));
++            device->SetTexture(1, DTD_TEX_OBSERVE(Sphere1Role, sub, spherePath));
+         } else {
+             device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+         }
+@@ -571,7 +701,7 @@
+     device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0x10000);
+     device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+     device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+-    device->SetTexture(0, ToonTexture(app, sub, model, record));
++    device->SetTexture(0, ToonTexture(app, sub, model, record DTD_TEX_SCOUT_ARG));
+ }
+ 
+ // Loop-tail stage-1 reset for ".sp*" main paths: 0x4925CE..0x4925E5.
+@@ -784,6 +914,9 @@
+     auto* indices = model->indexBuffer;
+     if (device == nullptr || materials == nullptr || vertices == nullptr || indices == nullptr)
+         return;
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++    auto* scout = StartTextureScout(model, effectPass, shadowOnly);
++#endif
+ 
+     DWORD fvf;
+     UINT stride;
+@@ -842,7 +975,7 @@
+                 device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+                 device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+                 device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+-                ConfigureMaterialStages(app, sub, device, model, record);
++                ConfigureMaterialStages(app, sub, device, model, record DTD_TEX_SCOUT_ARG);
+                 device->SetFVF(fvf);
+                 bool stateDumped = false;
+                 const auto issueDraw = [&]() {
+@@ -949,6 +1082,9 @@
+     // 0x4925FD..0x49261D: terminate the fixed-function texture cascade at
+     // stage 1 before outlines, accessories, or the next model are submitted.
+     device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
++#ifdef DTD_OWNED_TEXTURE_LOOKUP_SCOUT
++    EndTextureScout(scout);
++#endif
+ }
+ 
+ void DrawModelEdgeGeometry(MMDApp* app, mdl::ModelRecord* model, bool projectedShadow) {

@@ -916,6 +916,7 @@ try {
  $audioNotice=$false
  $modelPickerOpened=$false
  $modelPathSubmitted=$false
+ $textureAsked=$false
  $ready=$false
  do {
   Start-Sleep -Milliseconds 400
@@ -940,6 +941,17 @@ try {
    break
   }
   if (!$DirectStartup -and !$modelPickerOpened -and $editorEnabled) {
+   if ($env:DTD_OWNED_TEXTURE_LOOKUP_MODE -ceq 'C') {
+    $status=[DtdPublicWindow]::PoseMenuState($hwnd,[uint32]$app.Id)
+    if ($status -ceq 'mme-checked') {
+     if (!$textureAsked) {
+      $textureAsked=$true
+      if (![DtdPublicWindow]::EmptyModeValid($hwnd,[uint32]$app.Id,$true)) { throw 'Texture scout could not set MME-off.' }
+     }
+     continue
+    }
+    if ($status -cne 'ready') { continue }
+   }
    if (![DtdPublicWindow]::OpenModelPicker($hwnd,[uint32]$app.Id)) { throw 'Could not open the native Load Model picker.' }
    $modelPickerOpened=$true
    Write-Host 'Empty editor is visible; loading the owned model from its native button.'
@@ -1074,6 +1086,23 @@ try {
  if ($PoseDirectory -and !$CpuGrid) {
   $poseWindow=Measure-EmptyDtd $app $hwnd
   return
+ }
+ if ($env:DTD_OWNED_TEXTURE_LOOKUP_MODE -ceq 'C') {
+   if (!$CpuGrid -or !$ResidualScout -or !$PmxCpuOnly -or !$PoseDirectory -or $OneWorkerControl -or $VerifyPmxMarker -or
+       $env:DTD_OWNED_TEXTURE_LOOKUP_OUT -cne (Join-Path $poseDir.FullName 'lookup.json')) { throw 'Texture scout requires dedicated owned scope.' }
+   $pidValue=[uint32]$app.Id
+   $tid=[DtdPublicWindow]::EditorThread($hwnd,$pidValue)
+   if ($tid -eq 0 -or [DtdPublicWindow]::PoseMenuState($hwnd,$pidValue) -cne 'ready') { throw 'Texture scout normal MME-off state not proven.' }
+   $timeout=[Diagnostics.Stopwatch]::StartNew()
+   do {
+    if ($app.HasExited) { throw 'Editor exited before its texture scout receipt.' }
+    if (Test-Path -LiteralPath $env:DTD_OWNED_TEXTURE_LOOKUP_OUT -PathType Leaf) { break }
+    Start-Sleep -Milliseconds 100
+   } while ($timeout.Elapsed.TotalSeconds -lt 12)
+   if (!(Test-Path -LiteralPath $env:DTD_OWNED_TEXTURE_LOOKUP_OUT -PathType Leaf)) { throw 'No native texture scout receipt.' }
+   @{pid=$pidValue;tid=$tid;birth=$app.StartTime.ToUniversalTime().ToFileTimeUtc();green=$hits;normal_effects_off=$true} |
+    ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $poseDir.FullName 'texture-ui.json') -Encoding utf8
+   return
  }
  if ($CpuGrid -and $env:DTD_VMD_PACKED_BOUNDARY_TAPE -ceq '1') {
    if (!$ResidualScout -or !$PmxCpuOnly -or !$PoseDirectory -or $VerifyPmxMarker -or $OneWorkerControl -or
