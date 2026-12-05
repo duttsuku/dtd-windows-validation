@@ -1,2 +1,4 @@
 # Patch context must use LF: the pinned MDS checkout uses LF.
 *.patch text eol=lf
+# Exact same-child validation helpers are SHA-pinned.
+tools/core01-native-pair/* text eol=lf

@@ -1,8 +1,8 @@
-name: Public DTD owned effect mapping visual contrast
+name: Public DTD native automatic PMM EMM and no-sidecar reopen control
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/night-uv-mapping-held-20261206]
+    branches: [diagnostics/night-core01-native-autopair-20261206]
 permissions:
   contents: read
 jobs:
@@ -30,7 +30,7 @@ jobs:
           python -m py_compile ./tools/qualify_owned_uv_colors.py ./tools/freeze_owned_uv_regions.py
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/UvColorNative.cs').Path
           Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD-MappingHeld.ps1','tools/Run-OwnedUvMappingOnly-Held.ps1','tools/Invoke-OwnedUvMappingOnly.ps1','tools/Run-OwnedUvColors.ps1','tools/Invoke-OwnedUvColorCompatibility.ps1') {
+          foreach ($path in @('tools/Build-PublicDTD.ps1','tools/Run-OwnedCore01NativePair.ps1') + @(Get-ChildItem -LiteralPath 'tools/core01-native-pair' -Filter '*.ps1' | ForEach-Object FullName)) {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -54,6 +54,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Observe owned effect application and removal at fixed frame zero
+      - name: Verify actual ordinary Save As pair and fresh positive / no-sidecar reopen
         shell: pwsh
-        run: ./tools/Run-OwnedUvMappingOnly-Held.ps1 -EnableHeldMappingOnly -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-OwnedCore01NativePair.ps1 -EnableHeldSyntheticAutosave -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
