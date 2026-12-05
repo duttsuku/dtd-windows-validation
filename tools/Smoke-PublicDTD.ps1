@@ -633,9 +633,9 @@ try {
     if ($CpuGrid) {
      $presentName="DTD-D3D9-$token"
      $presentFile=Join-Path $dir 'present.etl'
-     $presentStart=Invoke-DtdWpt $wpt @('-start',$presentName,'-on','{783ACA0A-790E-4D7F-8451-AA850511C6B9}:0x8000000000000002:0','-f',$presentFile)
+     $presentStart=Invoke-DtdWpt 'logman.exe' @('create','trace',$presentName,'-p','Microsoft-Windows-D3D9','0x2','0xff','-o',$presentFile,'-ct','perf','-ets')
      $presentOwn=$presentStart.Code -eq 0
-     Write-Host "D3D9 timing: owned session started=$presentOwn."
+     Write-Host "D3D9 timing: owned session started=$presentOwn (code=$($presentStart.Code))."
     }
    }
   }
@@ -816,10 +816,19 @@ try {
     $traceMarks+=Add-DtdTraceMark $traceState 2
    }
    $wallBefore=Get-DtdWallClockBracket
-   $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion)
+   try { $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion) }
+   catch {
+    $app.Refresh()
+    if ($app.HasExited) {
+     Write-OwnedEditorCrashSummary -ProcessId $app.Id -NotBefore $startedAt -Executable $exe -ExitCode $app.ExitCode
+     throw "Editor process exited during the CPU case (exit $($app.ExitCode))."
+    }
+    [DtdPublicWindow]::WriteStartupDialogDiagnostic([uint32]$app.Id,'cpu-case')
+    throw
+   }
    $wallAfter=Get-DtdWallClockBracket
    if ($presentOwn) {
-    $result=Invoke-DtdWpt $traceState.Tool @('-stop',$presentName)
+    $result=Invoke-DtdWpt 'logman.exe' @('stop',$presentName,'-ets')
     $presentOwn=$false
     if ($result.Code -eq 0 -and (Test-Path -LiteralPath $presentFile -PathType Leaf)) {
      try { Write-DtdPresentSummary $presentFile $wallBefore $wallAfter $windows }
@@ -848,7 +857,7 @@ try {
    finally { foreach ($record in $records) { Remove-Item -LiteralPath $record -Force } }
  }
 } finally {
- if ($presentOwn) { $null=Invoke-DtdWpt $traceState.Tool @('-stop',$presentName) }
+ if ($presentOwn) { $null=Invoke-DtdWpt 'logman.exe' @('stop',$presentName,'-ets') }
  if ($traceOwn) { $null=Invoke-DtdWpt $traceState.Tool @('-stop','NT Kernel Logger','-d',(Join-Path $traceState.Dir 'cpu.etl')) }
  if ($traceState) { Remove-Item -LiteralPath $traceState.Dir -Recurse -Force -ErrorAction SilentlyContinue }
  if ($app -and !$app.HasExited) {
