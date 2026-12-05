@@ -1,14 +1,28 @@
-param([Parameter(Mandatory)][string]$Workspace)
+param(
+ [Parameter(Mandatory)][string]$Workspace,
+ [string]$CpuGrid,
+ [string]$CpuMotion
+)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
-if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows') {
+if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
  throw 'Run this smoke only on a disposable GitHub Windows runner.'
 }
 $root=(Resolve-Path -LiteralPath $Workspace).Path
 $exe=Join-Path $root 'source/out/ci/build/Release/MikuDanceStudio.exe'
+if ([bool]$CpuGrid -ne [bool]$CpuMotion) { throw 'Specify both CPU fixtures or neither.' }
+$fixtureComment='DTD-owned smoke fixture'
 $model=Join-Path $root 'public-owned-smoke.pmx'
-python (Join-Path $PSScriptRoot 'make_owned_probe_pmx.py') $model
+if ($CpuGrid) {
+ $fixtureComment='DTD-owned CPU fixture'
+ $model=(Get-Item -LiteralPath $CpuGrid).FullName
+ $expected=[IO.Path]::GetFullPath((Join-Path $root 'public-cpu-fixture/grid-16256.pmx'))
+ if ($model -cne $expected) { throw 'Expected the generated below-threshold CPU scene.' }
+} else {
+ python (Join-Path $PSScriptRoot 'make_owned_probe_pmx.py') $model
+}
 Add-Type -AssemblyName System.Drawing
+if (!('DtdPublicWindow' -as [type])) {
 Add-Type @'
 using System;
 using System.Text;
@@ -65,7 +79,7 @@ public static class DtdPublicWindow {
    return title.ToString() == "Model Infomation" ||
           title.ToString() == "\u30E2\u30C7\u30EB\u60C5\u5831";
  }
- public static bool ConfirmFixtureDialog(uint pid) {
+ public static bool ConfirmFixtureDialog(uint pid, string expectedComment) {
    IntPtr editor = FindEditor(pid);
    if (editor == IntPtr.Zero) return false;
    bool accepted = false;
@@ -74,7 +88,7 @@ public static class DtdPublicWindow {
      GetWindowThreadProcessId(h, out ownerPid);
      if (ownerPid != pid || ClassName(h) != "#32770" || !IsWindowVisible(h) ||
          GetWindow(h, 4) != editor) return true;
-     if (!HasFixtureTitle(h) || !HasStaticText(h, "DTD-owned smoke fixture")) return true;
+     if (!HasFixtureTitle(h) || !HasStaticText(h, expectedComment)) return true;
      IntPtr ok = GetDlgItem(h, 1);
      if (ok == IntPtr.Zero || GetDlgItem(h, 2) == IntPtr.Zero) return true;
      accepted = PostMessage(h, 0x0111, new IntPtr(1), ok);
@@ -172,6 +186,7 @@ public static class DtdPublicWindow {
  }
 }
 '@
+}
 $app=$null
 try {
  $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList ('"{0}"' -f $model) -PassThru
@@ -186,7 +201,7 @@ try {
    $audioNotice=$true
    Write-Host 'Acknowledged the runner-only DirectSound unavailable notice; audio is not part of this visual test.'
   }
-  if (!$confirmed -and [DtdPublicWindow]::ConfirmFixtureDialog([uint32]$app.Id)) {
+  if (!$confirmed -and [DtdPublicWindow]::ConfirmFixtureDialog([uint32]$app.Id,$fixtureComment)) {
    $confirmed=$true
    Write-Host 'Accepted the expected owned-model information dialog.'
   }
@@ -252,9 +267,27 @@ try {
  }
  if ($hits -lt 120) { throw 'Owned colored PMX was not verified on screen.' }
  Write-Host "PASS: visible DTD and owned model pixels (sampled pixels=$hits)"
+ if ($CpuGrid) {
+   . (Join-Path $PSScriptRoot 'Invoke-PublicDtdCpuAba.ps1')
+   $windows=@(Invoke-PublicDtdCpuAba -Editor $app -Window $hwnd -Motion $CpuMotion)
+   if ($windows.Count -ne 3) { throw 'Incomplete A/B/A Windows measurement.' }
+   $records=foreach ($phase in $windows) {
+     $record=Join-Path $root ($phase.label+'.json')
+     $phase | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $record -Encoding utf8 -ErrorAction Stop
+     $record
+   }
+   try { python (Join-Path $PSScriptRoot 'public_cpu_summary.py') @records }
+   finally { foreach ($record in $records) { Remove-Item -LiteralPath $record -Force } }
+ }
 } finally {
  if ($app -and !$app.HasExited) {
   $null=$app.CloseMainWindow()
   if (!$app.WaitForExit(2000)) { Stop-Process -Id $app.Id -Force }
  }
+}
+
+if (!$CpuGrid -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Invoke-PublicDtdCpuAba.ps1') -PathType Leaf)) {
+ $cpu=Join-Path $root 'public-cpu-fixture'
+ python (Join-Path $PSScriptRoot 'make_public_cpu_fixture.py') $cpu
+ & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu 'grid-16256.pmx') -CpuMotion (Join-Path $cpu 'shared-loop.vmd')
 }
