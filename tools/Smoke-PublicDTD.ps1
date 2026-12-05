@@ -1,7 +1,8 @@
 param(
  [Parameter(Mandatory)][string]$Workspace,
  [string]$CpuGrid,
- [string]$CpuMotion
+ [string]$CpuMotion,
+ [switch]$DirectStartup
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -46,6 +47,67 @@ public static class DtdPublicWindow {
  [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, uint command);
  [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr h, int id);
  [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr h, uint message, IntPtr wparam, IntPtr lparam);
+ [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+ [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr h);
+ [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr h);
+ [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", CharSet=CharSet.Unicode)] private static extern IntPtr SetControlText(IntPtr h, uint msg, IntPtr w, string value, uint flags, uint ms, out IntPtr result);
+ public static bool OpenModelPicker(IntPtr editor, uint pid) {
+   IntPtr button = GetDlgItem(editor, 435);
+   uint owner = 0;
+   if (button != IntPtr.Zero) GetWindowThreadProcessId(button, out owner);
+   return owner == pid && IsWindowEnabled(button) && IsWindowEnabled(editor) &&
+          FindEditor(pid) == editor && PostMessage(editor, 0x0111, new IntPtr(435), button);
+ }
+ public static IntPtr FindModelPicker(IntPtr editor, uint pid) {
+   IntPtr result = IntPtr.Zero;
+   EnumWindows((h, unused) => {
+     uint owner;
+     GetWindowThreadProcessId(h, out owner);
+     if (owner != pid || !IsWindowVisible(h) || ClassName(h) != "#32770" || GetWindow(h, 4) != editor) return true;
+     var title = new StringBuilder(96);
+     GetWindowText(h, title, title.Capacity);
+     if (title.ToString() != "load model" && title.ToString() != "\u30D5\u30A1\u30A4\u30EB\u3092\u958B\u304F") return true;
+     result = h;
+     return false;
+   }, IntPtr.Zero);
+   return result;
+ }
+ public static void SubmitModelPicker(IntPtr editor, uint pid, IntPtr picker, string path) {
+   if (picker == IntPtr.Zero || FindModelPicker(editor, pid) != picker)
+      throw new InvalidOperationException("The owned model picker changed before input.");
+   IntPtr named = IntPtr.Zero, edit = IntPtr.Zero;
+   int namedCount = 0, editCount = 0;
+   EnumChildWindows(picker, (h, unused) => {
+     uint owner;
+     GetWindowThreadProcessId(h, out owner);
+     if (owner != pid || !IsWindowVisible(h) || !IsWindowEnabled(h) ||
+         !String.Equals(ClassName(h), "Edit", StringComparison.OrdinalIgnoreCase)) return true;
+     edit = h;
+     ++editCount;
+     bool match = GetDlgCtrlID(h) == 0x480;
+     for (IntPtr parent = GetParent(h); parent != IntPtr.Zero && parent != picker; parent = GetParent(parent)) {
+       if (GetDlgCtrlID(parent) == 0x47c) { match = true; break; }
+     }
+     if (match) { named = h; ++namedCount; }
+     return true;
+   }, IntPtr.Zero);
+   if (namedCount == 1) edit = named;
+   else if (namedCount != 0 || editCount != 1) edit = IntPtr.Zero;
+   IntPtr ok = GetDlgItem(picker, 1);
+   uint okOwner = 0;
+   if (ok != IntPtr.Zero) GetWindowThreadProcessId(ok, out okOwner);
+   IntPtr sent;
+   if (edit == IntPtr.Zero || ok == IntPtr.Zero || okOwner != pid ||
+       SetControlText(edit, 12, IntPtr.Zero, path, 0x22, 1500, out sent) == IntPtr.Zero || sent == IntPtr.Zero)
+     throw new InvalidOperationException("The owned model picker filename field was not set.");
+   var echoed = new StringBuilder(path.Length + 2);
+   UIntPtr size;
+   if (SendMessageTimeout(edit, 13, new UIntPtr((uint)echoed.Capacity), echoed, 0x22, 1500, out size) == IntPtr.Zero ||
+       size.ToUInt64() != (ulong)path.Length || !String.Equals(echoed.ToString(), path, StringComparison.Ordinal))
+     throw new InvalidOperationException("The owned model picker did not echo the fixture path.");
+   if (FindModelPicker(editor, pid) != picker || !IsWindowEnabled(ok) || !PostMessage(picker, 0x0111, new IntPtr(1), ok))
+     throw new InvalidOperationException("The owned model picker could not accept the fixture.");
+ }
  private static string ClassName(IntPtr h) {
    var text = new StringBuilder(128);
    GetClassName(h, text, text.Capacity);
@@ -221,10 +283,17 @@ function Write-OwnedEditorCrashSummary {
 
 try {
  $startedAt=Get-Date
- $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList ('"{0}"' -f $model) -PassThru
+ if ($DirectStartup) {
+  $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList ('"{0}"' -f $model) -PassThru
+ } else {
+  $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -PassThru
+ }
  $limit=[Diagnostics.Stopwatch]::StartNew()
  $confirmed=$false
  $audioNotice=$false
+ $modelPickerOpened=$false
+ $modelPathSubmitted=$false
+ $ready=$false
  do {
   Start-Sleep -Milliseconds 400
   $app.Refresh()
@@ -241,8 +310,29 @@ try {
    Write-Host 'Accepted the expected owned-model information dialog.'
   }
   $hwnd=[DtdPublicWindow]::FindEditor([uint32]$app.Id)
- } while ((!$hwnd -or ![DtdPublicWindow]::IsWindowVisible($hwnd)) -and $limit.Elapsed.TotalSeconds -lt 40)
- if (!$hwnd -or ![DtdPublicWindow]::IsWindowVisible($hwnd)) {
+  $editorVisible=$hwnd -ne [IntPtr]::Zero -and [DtdPublicWindow]::IsWindowVisible($hwnd)
+  $editorEnabled=$editorVisible -and [DtdPublicWindow]::IsWindowEnabled($hwnd)
+  if (!$DirectStartup -and !$modelPickerOpened -and $editorEnabled) {
+   if (![DtdPublicWindow]::OpenModelPicker($hwnd,[uint32]$app.Id)) { throw 'Could not open the native Load Model picker.' }
+   $modelPickerOpened=$true
+   Write-Host 'Empty editor is visible; loading the owned model from its native button.'
+   continue
+  }
+  if (!$DirectStartup -and $modelPickerOpened -and !$modelPathSubmitted -and $editorVisible) {
+   $picker=[DtdPublicWindow]::FindModelPicker($hwnd,[uint32]$app.Id)
+   if ($picker -ne [IntPtr]::Zero) {
+    [DtdPublicWindow]::SubmitModelPicker($hwnd,[uint32]$app.Id,$picker,$model)
+    $modelPathSubmitted=$true
+    Write-Host 'The owned model picker accepted the generated fixture path.'
+   }
+  }
+  $ready=$editorEnabled -and $confirmed -and ($DirectStartup -or $modelPathSubmitted)
+ } while (!$ready -and $limit.Elapsed.TotalSeconds -lt 40)
+ if (!$ready) {
+  if (!$DirectStartup) {
+   $windowState=[DtdPublicWindow]::DescribeEditorWindows([uint32]$app.Id)
+   throw "Empty-first model load timed out (visible=$editorVisible; pickerOpened=$modelPickerOpened; pathSubmitted=$modelPathSubmitted; fixtureConfirmed=$confirmed; $windowState)."
+  }
   $windowState=[DtdPublicWindow]::DescribeEditorWindows([uint32]$app.Id)
   [DtdPublicWindow]::WriteStartupDialogDiagnostic([uint32]$app.Id,'model')
   # A no-argument control separates editor initialization from loading the test PMX.
@@ -353,5 +443,5 @@ try {
 if (!$CpuGrid -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Invoke-PublicDtdCpuAba.ps1') -PathType Leaf)) {
  $cpu=Join-Path $root 'public-cpu-fixture'
  python (Join-Path $PSScriptRoot 'make_public_cpu_fixture.py') $cpu
- & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu 'grid-16256.pmx') -CpuMotion (Join-Path $cpu 'shared-loop.vmd')
+ & $PSCommandPath -Workspace $root -CpuGrid (Join-Path $cpu 'grid-16256.pmx') -CpuMotion (Join-Path $cpu 'shared-loop.vmd') -DirectStartup:$DirectStartup
 }
