@@ -131,6 +131,7 @@ public static class DtdOwnedCameraLoad {
 }
 '@
  }
+ if (!('DtdCpuWindow' -as [type])) { $null=Add-Type -Path (Join-Path $PSScriptRoot 'DtdCpuWindow.owned-vmd.cs') }
  $Editor.Refresh()
  if ($Editor.HasExited -or $Editor.ProcessName -cne 'MikuDanceStudio') { throw 'Camera profile editor identity unavailable.' }
  $pidNumber=[uint32]$Editor.Id
@@ -143,14 +144,14 @@ public static class DtdOwnedCameraLoad {
    $ready=[DtdOwnedCameraLoad]::Ready($Window,$pidNumber)
  } until ($ready -or $clock.Elapsed.TotalSeconds -ge 5)
  if (!$ready) { throw 'Camera profile did not establish paused frame zero.' }
- [DtdOwnedCameraLoad]::Open($Window,$pidNumber)
+ [DtdCpuWindow]::OpenMotionPicker($Window)
  $clock.Restart()
  do {
    Start-Sleep -Milliseconds 100
-   $picker=[DtdOwnedCameraLoad]::Picker($Window,$pidNumber)
+   $picker=[DtdCpuWindow]::FindMotionPicker($Window,$pidNumber)
  } until ($picker -or $clock.Elapsed.TotalSeconds -ge 10)
  if (!$picker) { throw 'Owned camera motion picker unavailable.' }
- [DtdOwnedCameraLoad]::Submit($Window,$picker,$pidNumber,$motionFile.FullName)
+ [DtdCpuWindow]::SubmitMotionPicker($Window,$pidNumber,$picker,$motionFile.FullName)
  $clock.Restart()
  do {
    Start-Sleep -Milliseconds 250
