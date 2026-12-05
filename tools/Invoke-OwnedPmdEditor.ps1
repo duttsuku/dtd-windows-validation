@@ -92,7 +92,7 @@ function Invoke-DtdOwnedPmdEditor {
                 if($p -ne [IntPtr]::Zero -and $p -ne $expected){throw 'Owned picker replaced.'}
                 if($p -eq [IntPtr]::Zero) {
                     if($model -and !$fixtureInfo.confirmed -and
-                       ([DtdPublicWindow]::ConfirmFixtureDialog($id,'DTD-owned PMD compatibility witness'))) {
+                       ([DtdOwnedPmdUi]::ConfirmPmdFixture($hwnd,$id,$tid))) {
                         $fixtureInfo.confirmed=$true
                         Start-Sleep -Milliseconds 30
                         continue
@@ -103,7 +103,9 @@ function Invoke-DtdOwnedPmdEditor {
                 }
                 Start-Sleep -Milliseconds 20
             } until($clock.ElapsedMilliseconds -ge 10000)
-            throw 'Owned editor did not complete picker action.'
+            if($model -and !$fixtureInfo.confirmed){throw 'pmd_owned_lowercase_info_not_confirmed'}
+            if($model){throw 'pmd_owned_editor_not_ready_after_info'}
+            throw 'pmd_owned_vmd_picker_not_completed'
         }
         function Assert-Model {
             Assert-Editor

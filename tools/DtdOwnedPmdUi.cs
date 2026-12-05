@@ -86,6 +86,33 @@ public static class DtdOwnedPmdUi {
  [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] private static extern int GetClassNameW(IntPtr h,StringBuilder s,int size);
  private delegate bool WndEnum(IntPtr h,IntPtr data);
  [DllImport("user32.dll")] private static extern bool EnumWindows(WndEnum f,IntPtr data);
+ [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr h,WndEnum f,IntPtr data);
+ [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr h);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] private static extern int GetWindowTextW(IntPtr h,StringBuilder s,int size);
+ [DllImport("user32.dll",ExactSpelling=true)] private static extern bool PostMessageW(IntPtr h,uint m,IntPtr w,IntPtr l);
+ public static bool ConfirmPmdFixture(IntPtr editor,uint pid,uint tid) {
+    var d=GetForegroundWindow();
+    uint owner;
+    if(d==IntPtr.Zero||d==editor||GetWindowThreadProcessId(editor,out owner)!=tid||owner!=pid||
+       GetWindowThreadProcessId(d,out owner)!=tid||owner!=pid||GetWindow(d,4)!=editor||!IsWindowVisible(d))return false;
+    var cls=new StringBuilder(32); var title=new StringBuilder(64);
+    if(GetClassNameW(d,cls,cls.Capacity)<=0||cls.ToString()!="#32770"||
+       GetWindowTextW(d,title,title.Capacity)<=0)return false;
+    if(title.ToString()!="model infomation"&&title.ToString()!="\u30e2\u30c7\u30eb\u60c5\u5831")return false;
+    int matches=0;
+    EnumChildWindows(d,(h,_)=>{
+        uint current;
+        var kind=new StringBuilder(32);var read=new StringBuilder(100);
+        if(GetWindowThreadProcessId(h,out current)==tid&&current==pid&&GetParent(h)==d&&
+           GetClassNameW(h,kind,kind.Capacity)>0&&kind.ToString()=="Static"&&
+           GetWindowTextW(h,read,read.Capacity)>0&&read.ToString()=="DTD-owned PMD compatibility witness")++matches;
+        return true;
+    },IntPtr.Zero);
+    var yes=GetDlgItem(d,1);var no=GetDlgItem(d,2);
+    return matches==1&&yes!=IntPtr.Zero&&no!=IntPtr.Zero&&IsWindowVisible(yes)&&IsWindowEnabled(yes)&&
+       GetWindowThreadProcessId(yes,out owner)==tid&&owner==pid&&GetForegroundWindow()==d&&GetWindow(d,4)==editor&&
+       PostMessageW(d,0x111,new IntPtr(1),yes);
+ }
  public static bool NoOwnedModal(IntPtr editor,uint pid) {
     bool modal=false;
     EnumWindows((w,_)=>{
