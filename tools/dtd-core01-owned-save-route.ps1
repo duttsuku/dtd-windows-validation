@@ -64,25 +64,36 @@ public static class Core01OwnedNative {
   var b=GetDlgItem(dlg,id);
   return Same(b,p,t) && IsWindowVisible(b) && IsWindowEnabled(b) && Post(dlg,0x111,(IntPtr)id,b);
  }
- public static bool HasFilename(IntPtr dlg,uint p,uint t) {
-  int hits=0;
-  EnumChildWindows(dlg,(h,l)=>{if(Same(h,p,t) && Cls(h)=="Edit" && IsWindowVisible(h) && IsWindowEnabled(h)){
-    if(GetDlgCtrlID(h)==0x480){++hits;return true;}
-    for(var q=GetParent(h);q!=IntPtr.Zero&&q!=dlg;q=GetParent(q)) if(GetDlgCtrlID(q)==0x47c){++hits;break;}
+ private static IntPtr FilenameControl(IntPtr dlg,uint p,uint t,out int namedCount,out int visibleCount) {
+  var named=new List<IntPtr>(); var eligible=new List<IntPtr>();
+  EnumChildWindows(dlg,(h,l)=>{if(Same(h,p,t)&&Cls(h)=="Edit"&&IsWindowVisible(h)&&IsWindowEnabled(h)){
+    eligible.Add(h);
+    if(GetDlgCtrlID(h)==0x480) {named.Add(h);return true;}
+    for(var q=GetParent(h);q!=IntPtr.Zero&&q!=dlg;q=GetParent(q)){
+      if(GetDlgCtrlID(q)==0x47c) {named.Add(h);break;}
+    }
   }return true;},IntPtr.Zero);
-  return hits==1;
+  namedCount=named.Count;visibleCount=eligible.Count;
+  // Same selection contract as the previously accepted owned PMX/VMD chooser:
+  // one explicit classic/Explorer control; else no label and exactly one eligible edit.
+  if(named.Count==1) return named[0];
+  if(named.Count==0 && eligible.Count==1) return eligible[0];
+  return IntPtr.Zero;
+ }
+ public static string FilenameCounts(IntPtr dlg,uint p,uint t) {
+  if(!Same(dlg,p,t))return "unknown";
+  int named,eligible; FilenameControl(dlg,p,t,out named,out eligible);
+  return "named="+Math.Min(named,32)+" eligible="+Math.Min(eligible,32);
+ }
+ public static bool HasFilename(IntPtr dlg,uint p,uint t) {
+  if(!Same(dlg,p,t))return false;
+  int named,eligible; return FilenameControl(dlg,p,t,out named,out eligible)!=IntPtr.Zero;
  }
  public static bool Filename(IntPtr e,IntPtr dlg,uint p,uint t,string title,string path) {
   if(dlg==IntPtr.Zero || Dialog(e,e,p,t,title)!=dlg) return false;
-  var hits=new List<IntPtr>();
-  EnumChildWindows(dlg,(h,l)=>{if(Same(h,p,t)&&Cls(h)=="Edit"&&IsWindowVisible(h)&&IsWindowEnabled(h)){
-    if(GetDlgCtrlID(h)==0x480) {hits.Add(h);return true;}
-    for(var q=GetParent(h);q!=IntPtr.Zero&&q!=dlg;q=GetParent(q)){
-     if(GetDlgCtrlID(q)==0x47c) {hits.Add(h);break;}
-    }
-  }return true;},IntPtr.Zero);
-  if(hits.Count!=1) return false;
-  var edit=hits[0]; UIntPtr n;
+  int named,eligible; var edit=FilenameControl(dlg,p,t,out named,out eligible);
+  if(edit==IntPtr.Zero)return false;
+  UIntPtr n;
   if(Set(edit,12,IntPtr.Zero,path,0x22,1200,out n)==IntPtr.Zero || n==UIntPtr.Zero) return false;
   var echoed=new StringBuilder(path.Length+2);
   return Read(edit,13,(UIntPtr)(uint)echoed.Capacity,echoed,0x22,1200,out n)!=IntPtr.Zero &&
