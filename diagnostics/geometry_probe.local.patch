@@ -33,7 +33,7 @@
 -                    mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
 -                                              firstIndex, indexCount / 3);
 +                    const auto submitted=DTD_OWNED_COMPACT_COUNT(state.vertexCount,state.materialCount,
-+                       firstIndex,indexCount,state.pmxVertices!=nullptr&&d3dMaterial.Diffuse.a==1.0f&&state.displayState==0&&state.postLoadFlag2==0);
++                       firstIndex,indexCount,state.indices,state.indexCount,indices,state.pmxVertices!=nullptr&&d3dMaterial.Diffuse.a==1.0f&&state.displayState==0&&state.postLoadFlag2==0);
 +                    DTD_GEOMETRY_DRAW(dtd_geometry::Kind::Fixed, state.vertexCount, state.materialCount,
 +                                      submitted, mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
 +                                              firstIndex, submitted));
@@ -47,7 +47,7 @@
 -                mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
 -                                          firstIndex, indexCount / 3);
 +                const auto submitted=DTD_OWNED_COMPACT_COUNT(state.vertexCount,state.materialCount,
-+                   firstIndex,indexCount,!shadowOnly&&state.pmxVertices!=nullptr&&d3dMaterial.Diffuse.a==1.0f&&state.displayState==0&&state.postLoadFlag2==0);
++                   firstIndex,indexCount,state.indices,state.indexCount,indices,!shadowOnly&&state.pmxVertices!=nullptr&&d3dMaterial.Diffuse.a==1.0f&&state.displayState==0&&state.postLoadFlag2==0);
 +                DTD_GEOMETRY_DRAW(shadowOnly ? dtd_geometry::Kind::Shadow : dtd_geometry::Kind::Effect, state.vertexCount, state.materialCount,
 +                                  submitted, mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
 +                                          firstIndex, submitted));
@@ -107,7 +107,7 @@
          mdl::EdgeVertex& edge = edgeVertices[i];
 --- /dev/null
 +++ b/include/mikudancestudio/dtd_geometry_tape.hpp
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,170 @@
 +#pragma once
 +// Opt-in disposable Windows trace; no calls, writes or storage in default build.
 +#ifdef DTD_VALIDATION_GEOMETRY_MATRIX
@@ -139,12 +139,23 @@
 +            compact_=GetEnvironmentVariableW(L"DTD_GEOMETRY_COMPACT_CASE",value,2)==1&&value[0]==L'1';
 +        }
 +    }
-+    unsigned maybe_compact(unsigned nv,unsigned nm,unsigned first,unsigned count,bool opaque) const noexcept {
-+        // The hosted launcher verifies the exact synthetic four-copy PMX hash in every case.
-+        // No generic source-model rewrite, effects change, or vertex update bypass.
-+        if(active_&&compact_&&tid_==GetCurrentThreadId()&&depth_==1&&opaque&&nv==32768&&nm==1&&first==0&&count==95256)
-+            return 7938;
-+        return count/3;
++    unsigned maybe_compact(unsigned nv,unsigned nm,unsigned first,unsigned count,
++                           const std::int32_t* raw,unsigned total,const void* nativeIB,bool opaque) noexcept {
++        // Calibration only. The launcher holds precisely one immutable geometry fixture per PID.
++        // Do not read the D3D index buffer and do not rewrite the CPU or uploaded source indices.
++        if(!active_||!compact_||tid_!=GetCurrentThreadId()||depth_!=1||!opaque||nv!=32768||
++           nm!=1||first!=0||count!=95256||count!=total||!raw||!nativeIB)return count/3;
++        if(raw!=lastIndex_||nativeIB!=lastNativeIB_) {
++            lastIndex_=raw; lastNativeIB_=nativeIB; lastRepeat_=true;
++            constexpr unsigned unit=23814;
++            for(unsigned i=0;i<count;++i) {
++               const auto value=raw[i];
++               if(value<0||static_cast<unsigned>(value)>=nv||(i>=unit&&value!=raw[i%unit])) {
++                   lastRepeat_=false;break;
++               }
++            }
++        }
++        return lastRepeat_?7938:count/3;
 +    }
 +    bool enter(bool playing) noexcept {
 +        if (!active_) return false;
@@ -232,6 +243,7 @@
 +    std::array<Frame,32768> slots_{};
 +    std::size_t count_{};
 +    bool compact_{};
++    const std::int32_t* lastIndex_{}; const void* lastNativeIB_{}; bool lastRepeat_{};
 +    wchar_t filename_[MAX_PATH]{};
 +    LARGE_INTEGER hz_{};
 +    DWORD tid_{};
@@ -255,13 +267,13 @@
 +}
 +} // namespace dtd_geometry
 +#define DTD_GEOMETRY_FRAME(playing) dtd_geometry::FrameScope dtdGeometryFrame(playing)
-+#define DTD_OWNED_COMPACT_COUNT(v,m,f,c,g) dtd_geometry::Get().maybe_compact((v),(m),(f),(c),(g))
++#define DTD_OWNED_COMPACT_COUNT(v,m,f,c,a,n,b,g) dtd_geometry::Get().maybe_compact((v),(m),(f),(c),(a),(n),(b),(g))
 +#define DTD_GEOMETRY_DRAW(kind,v,m,c,call) dtd_geometry::Observe((call),(kind),(v),(m),(c))
 +#define DTD_GEOMETRY_PRESENT(call) dtd_geometry::ObservePresent((call))
 +#define DTD_GEOMETRY_TEAM(i,n,t) do { if ((i)==0) dtd_geometry::Get().observe_team((n),(t)); } while(false)
 +#else
 +#define DTD_GEOMETRY_FRAME(playing) ((void)0)
-+#define DTD_OWNED_COMPACT_COUNT(v,m,f,c,g) ((c)/3)
++#define DTD_OWNED_COMPACT_COUNT(v,m,f,c,a,n,b,g) ((c)/3)
 +#define DTD_GEOMETRY_DRAW(kind,v,m,c,call) (call)
 +#define DTD_GEOMETRY_PRESENT(call) (call)
 +#define DTD_GEOMETRY_TEAM(i,n,t) ((void)0)

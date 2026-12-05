@@ -1,4 +1,4 @@
-name: Public DTD duplicate triangles matched-cadence replication
+name: Public DTD native repeated-index proof with matched cadence
 on:
   workflow_dispatch:
     inputs:
@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [diagnostics/geometry-exact-duplicates-matched-cadence-20261205]
+    branches: [diagnostics/geometry-exact-duplicates-validated-source-20261205]
     paths:
       - .github/workflows/windows-geometry-causal.yml
       - diagnostics/geometry_probe.local.patch
@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   editor:
-    if: github.ref_name == 'diagnostics/geometry-exact-duplicates-matched-cadence-20261205'
+    if: github.ref_name == 'diagnostics/geometry-exact-duplicates-validated-source-20261205'
     runs-on: windows-2022
     timeout-minutes: 40
     steps:
