@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$OwnedVmdProbe,[switch]$VmdPackedProbe)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -55,6 +55,18 @@ if ($OwnedVmdProbe) {
         git -C $Source apply $p
     }
     Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_TAIL_HINT=1 DTD_VALIDATION_VMD_BONE_TAPE=1)"
+}
+if ($VmdPackedProbe) {
+    if (!$OwnedVmdProbe) { throw 'Packed VMD checking requires its existing owned evidence scope.' }
+    foreach ($name in 'VmdPackedBoneTrial.hpp','VmdPackedEvidence.hpp') {
+        Copy-Item -LiteralPath (Join-Path $Root ('diagnostics/'+$name)) -Destination (Join-Path $Source ('include/mikudancestudio/'+$name))
+    }
+    foreach ($name in 'vmd-packed-read.patch','vmd-packed-evidence.patch') {
+        $p=Join-Path $Root ('diagnostics/'+$name)
+        git -C $Source apply --check $p
+        git -C $Source apply $p
+    }
+    Add-Content -LiteralPath (Join-Path $Source 'CMakeLists.txt') -Value "`ntarget_compile_definitions(mikudancestudio_core PRIVATE DTD_VALIDATION_VMD_PACKED_BONES=1 DTD_VALIDATION_VMD_PACKED_EVIDENCE=1)"
 }
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check

@@ -1,0 +1,47 @@
+--- a/src/model/vmd_load.cpp
++++ b/src/model/vmd_load.cpp
+@@ -68,6 +68,9 @@
+ 
+ #include "mikudancestudio/globals.hpp"
+ #include "mikudancestudio/model.hpp"
++#ifdef DTD_VALIDATION_VMD_PACKED_BONES
++#include "mikudancestudio/VmdPackedBoneTrial.hpp"
++#endif
+ #include "mikudancestudio/mmd_app.hpp"
+ #include "mikudancestudio/ported_funcs.hpp"
+ #ifdef DTD_VALIDATION_VMD_BONE_TAPE
+@@ -419,6 +422,9 @@
+ #endif
+     (void)rawKeys; // consumed by the registrar family (0x49D880 et al.)
+ 
++#ifdef DTD_VALIDATION_VMD_PACKED_BONES
++    vmd_packed_trial::Reader packedBoneReader(fileHandle,ver==2,boneKeyCount);
++#endif
+     // bone keys
+     mdl::BoneClipboardRecord boneRecord{};
+     unsigned char boneOk = 1;
+@@ -428,6 +434,14 @@
+     for (unsigned int k = 0; k < boneKeyCount; ++k) {
+ #ifdef DTD_VALIDATION_VMD_BONE_TAPE
+         vmdBoneTape.read_begin(k);
++#endif
++#ifdef DTD_VALIDATION_VMD_PACKED_BONES
++        const auto packedResult=packedBoneReader.read(k,text,boneRecord,scratch,word);
++        if (packedResult==vmd_packed_trial::Reader::Result::abort_import) {
++            _close(fileHandle);
++            return 0;
++        }
++        if (packedResult==vmd_packed_trial::Reader::Result::use_legacy) {
+ #endif
+         _read(fileHandle, text, 15);
+         if (char* nl = std::strchr(text, 10))
+@@ -458,6 +472,9 @@
+             _read(fileHandle, &scratch, 4);
+             boneRecord.interpolation[ch + 12] = static_cast<unsigned char>(scratch);
+         }
++#ifdef DTD_VALIDATION_VMD_PACKED_BONES
++        }
++#endif
+ #ifdef DTD_VALIDATION_VMD_BONE_TAPE
+         vmdBoneTape.read_end(k);
+ #endif
