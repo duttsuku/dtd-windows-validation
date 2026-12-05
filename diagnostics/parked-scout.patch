@@ -1,0 +1,120 @@
+--- a/src/model/model_skinning.cpp
++++ b/src/model/model_skinning.cpp
+@@ -20,6 +20,10 @@
+ #include "mikudancestudio/mmd_math.hpp"
+ #endif
+ #include <Windows.h>
++#ifdef DTD_PARKED_OMP_PROBE
++#include "mikudancestudio/dtd_parked_scout.hpp"
++#include <cwchar>
++#endif
+ #include <d3d9.h>
+ 
+ #include <cmath>
+@@ -37,6 +41,44 @@
+ 
+ namespace mikudancestudio {
+ namespace {
++#ifdef DTD_PARKED_OMP_PROBE
++#ifndef _M_X64
++#error Owned parked scout is Windows x64 only
++#endif
++#ifndef _OPENMP
++#error Owned parked scout requires original VCOMP baseline
++#endif
++struct OwnedParkedMode {
++    wchar_t fixture[256]{},marker[MAX_PATH]{},mode[16]{};
++    bool set{},parked{},recorded{};
++    OwnedParkedMode() noexcept {
++        const auto n=GetEnvironmentVariableW(L"DTD_PARKED_FIXTURE",fixture,256);
++        const auto m=GetEnvironmentVariableW(L"DTD_PARKED_MARKER",marker,MAX_PATH);
++        const auto t=GetEnvironmentVariableW(L"DTD_PARKED_MODE",mode,16);
++        if(n==0||n>=256||m==0||m>=MAX_PATH||t==0||t>=16) return;
++        parked=std::wcscmp(mode,L"parked")==0;
++        set=parked||std::wcscmp(mode,L"vcomp")==0;
++    }
++    bool eligible(const wchar_t (&path)[256],std::uint32_t count,int workers) const noexcept {
++        return set&&count==24576&&workers==3&&std::wmemcmp(path,fixture,std::wcslen(fixture)+1)==0;
++    }
++    void write(int requested,int observed) noexcept {
++        recorded=true;
++        char row[180]{};
++        const int bytes=std::snprintf(row,sizeof row,
++          "{\"schema\":1,\"pid\":%lu,\"mode\":\"%s\",\"vertices\":24576,\"requested\":%d,\"observed\":%d}\n",
++          static_cast<unsigned long>(GetCurrentProcessId()),parked?"parked":"vcomp",requested,observed);
++        if(bytes<=0||static_cast<unsigned>(bytes)>=sizeof row) return;
++        const HANDLE file=CreateFileW(marker,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++        if(file==INVALID_HANDLE_VALUE)return;
++        DWORD written{};
++        const BOOL ok=WriteFile(file,row,static_cast<DWORD>(bytes),&written,nullptr);
++        CloseHandle(file);
++        if(!ok||written!=static_cast<DWORD>(bytes))DeleteFileW(marker);
++    }
++};
++OwnedParkedMode& parked_mode(){static OwnedParkedMode probe;return probe;}
++#endif
+ 
+ // Each vertex is independent. On small meshes, dispatching a worker team
+ // every frame costs more than the serial loop. On large meshes, give each
+@@ -629,11 +671,15 @@
+     // init/end): the per-vertex loop is the original's default-schedule
+     // parallel region. MSVC /openmp (OpenMP 2.0) only accepts signed loop
+     // indexes, so this is one signed index where the port kept unsigned.
++#ifdef DTD_PARKED_OMP_PROBE
++    const auto skinOne = [&](int i) {
++#else
+ #ifdef _OPENMP
+     const int workers = SkinningWorkerCount(vertexCount);
+ #pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
+ #endif
+     for (int i = 0; i < static_cast<int>(vertexCount); ++i) {
++#endif
+         const mdl::PmxVertex& source = vertices[i];
+         mdl::SkinnedVertex<AdditionalUvCount>& main = mainVertices[i];
+         mdl::EdgeVertex& edge = edgeVertices[i];
+@@ -670,6 +716,29 @@
+             }
+         }
+     }
++#ifdef DTD_PARKED_OMP_PROBE
++    ;
++    const int workers=SkinningWorkerCount(vertexCount);
++    auto& probe=parked_mode();
++    const bool eligible=probe.eligible(record.path,vertexCount,workers);
++    const bool mark=eligible&&!probe.recorded;
++    if(eligible&&probe.parked) {
++        static DtdParkedScout parked(3);
++        parked.Run(vertexCount,[&](std::size_t i){skinOne(static_cast<int>(i));});
++        if(mark)probe.write(workers,3);
++    } else if(mark) {
++        int actual=0;
++#pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
++        for(int i=0;i<static_cast<int>(vertexCount);++i){
++            if(i==0)actual=omp_get_num_threads();
++            skinOne(i);
++        }
++        probe.write(workers,actual);
++    } else {
++#pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
++        for(int i=0;i<static_cast<int>(vertexCount);++i)skinOne(i);
++    }
++#endif
+ }
+ 
+ // x64 RVA 0xC2A5F..0xC2CEC: the PMX branch locks the main buffer with
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -221,6 +221,13 @@
+     # parallel regions (x64 _vcomp_fork, default static schedule).
+     target_compile_options(mikudancestudio_core PRIVATE /openmp)
+ endif()
++option(DTD_PARKED_OMP_PROBE "Owned diagnostic parked worker comparison" OFF)
++if(DTD_PARKED_OMP_PROBE)
++    if(NOT (MSVC AND WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND DTD_PUBLIC_VALIDATION))
++        message(FATAL_ERROR "Owned parked comparison requires public diagnostic x64 MSVC build")
++    endif()
++    target_compile_definitions(mikudancestudio_core PRIVATE DTD_PARKED_OMP_PROBE=1)
++endif()
+ if(TARGET mikudancestudio_math)
+     target_link_libraries(mikudancestudio_core PRIVATE mikudancestudio_math)
+ endif()

@@ -1012,6 +1012,7 @@ try {
   }
   return
  }
+ $parkedDigest=$null
  $hits=0
  $viewportAttempts=0
  $viewportNote="not observed"
@@ -1054,16 +1055,29 @@ try {
   $size=[Drawing.Size]::new([int]($w*.42),[int]($h*.46))
   $image=[Drawing.Bitmap]::new($size.Width,$size.Height)
   $canvas=[Drawing.Graphics]::FromImage($image)
+  $witness=if ($env:DTD_PARKED_MODE -cin 'vcomp','parked') { [IO.MemoryStream]::new() } else { $null }
   try {
    $canvas.CopyFromScreen($x,$y,0,0,$size)
    $hits=0
    for ($i=0; $i -lt $size.Width; $i+=3) {
     for ($j=0; $j -lt $size.Height; $j+=3) {
      $p=$image.GetPixel($i,$j)
-     if ($p.G -gt 105 -and ($p.G-$p.R) -gt 80 -and ($p.G-$p.B) -gt 48) { $hits++ }
+     if ($p.G -gt 105 -and ($p.G-$p.R) -gt 80 -and ($p.G-$p.B) -gt 48) {
+      $hits++
+      if ($witness) { $witness.WriteByte(1); $witness.WriteByte($p.R); $witness.WriteByte($p.G); $witness.WriteByte($p.B) }
+     } elseif ($witness) { $witness.WriteByte(0) }
     }
    }
-  } finally { $canvas.Dispose(); $image.Dispose() }
+   if ($witness -and $hits -ge 120) {
+    $parkedDigest=@{
+     width=$size.Width;height=$size.Height;hits=$hits;
+     digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($witness.ToArray()))
+    }
+   }
+  } finally {
+   if ($witness) { $witness.Dispose() }
+   $canvas.Dispose(); $image.Dispose()
+  }
  }
  if ($viewportAttempts -eq 0) {
   $windowState=[DtdPublicWindow]::DescribeEditorWindows([uint32]$app.Id)
@@ -1156,6 +1170,7 @@ try {
     $poseWindow=@{}
     foreach ($k in $windows[1].Keys) { $poseWindow[$k]=$windows[1][$k] }
     $poseWindow['residual_windows']=@($windows)
+    if ($env:DTD_PARKED_MODE -cin 'vcomp','parked') { $poseWindow['parked_initial_pixels']=$parkedDigest }
    }
    $records=foreach ($phase in $windows) {
      $record=Join-Path $root ($phase.label+'.json')

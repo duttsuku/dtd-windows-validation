@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe)
+param([Parameter(Mandatory)][string]$Workspace,[switch]$PmxObservedTeam,[switch]$PoseProbe,[switch]$ResidualProbe,[switch]$ParkedProbe)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 if (!$IsWindows) { throw 'This native DirectX 9 build requires Windows.' }
@@ -45,6 +45,13 @@ if ($ResidualProbe) {
         git -C $Source apply $diag
     }
 }
+if ($ParkedProbe) {
+    if (!$ResidualProbe -or $PmxObservedTeam -or $PoseProbe) { throw 'Require the existing owned residual baseline only.' }
+    Copy-Item -LiteralPath (Join-Path $Root 'diagnostics/dtd_parked_scout.hpp') -Destination (Join-Path $Source 'include/mikudancestudio/dtd_parked_scout.hpp')
+    $p=Join-Path $Root 'diagnostics/parked-scout.patch'
+    git -C $Source apply --check $p
+    git -C $Source apply $p
+}
 Copy-Item -LiteralPath (Join-Path $Assets 'cmake/DtdPublicResourceGuard.cmake') -Destination (Join-Path $Source 'cmake/DtdPublicResourceGuard.cmake')
 git -C $Source diff --check
 # This is a new temporary tree. Clear known stock resource payloads before configure;
@@ -68,6 +75,7 @@ try {
     if ($PmxObservedTeam) { $pmxOpts+='-DDTD_VALIDATION_PMX_SKINNING_DIAG=ON' }
     if ($PoseProbe) { $pmxOpts+='-DDTD_VALIDATION_POSE_PROBE=ON' }
     if ($ResidualProbe) { $pmxOpts+='-DDTD_VALIDATION_PUMP_PROBE=ON' }
+    if ($ParkedProbe) { $pmxOpts+='-DDTD_PARKED_OMP_PROBE=ON' }
     cmake -S . -B out/ci/build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" -DBUILD_TESTING=OFF -DMIKUDANCESTUDIO_DIAG=OFF -DDTD_PUBLIC_VALIDATION=ON "-DDTD_PUBLIC_RESOURCE_DIR=$Pack" @pmxOpts
     cmake --build out/ci/build --config Release --target MikuDanceStudio MMDxShow --parallel 4
     $release=Join-Path $Source 'out/ci/build/Release'

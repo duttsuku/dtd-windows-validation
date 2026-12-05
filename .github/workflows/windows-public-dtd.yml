@@ -1,8 +1,8 @@
-name: Public DTD thread CPU and device scout
+name: Public DTD parked-wait diagnostic comparison
 on:
   workflow_dispatch:
   push:
-    branches: [diagnostics/thread-attribution-20261205]
+    branches: [diagnostics/stopped-parked-wait-20261205]
 permissions:
   contents: read
 jobs:
@@ -27,8 +27,8 @@ jobs:
         run: |
           python ./tools/pump_parse.py --self-test
           python ./tools/merge_direct_thread_cpu.py --self-test
-          Add-Type -Path (Resolve-Path -LiteralPath 'tools/DtdDirectThreadCpu.cs').Path
-          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-ThreadScout.ps1') {
+          Add-Type -Path (Resolve-Path -LiteralPath "tools/DtdDirectThreadCpu.cs").Path
+          foreach ($path in 'tools/Build-PublicDTD.ps1','tools/Smoke-PublicDTD.ps1','tools/Run-ParkedScout.ps1') {
             $tokens=$null
             $errors=$null
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $path).Path,[ref]$tokens,[ref]$errors)
@@ -36,7 +36,7 @@ jobs:
           }
       - name: Compile standalone residual observer
         shell: pwsh
-        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Build-PublicDTD.ps1 -ResidualProbe -ParkedProbe -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
       - name: Install Microsoft DirectX legacy runtime for this test only
         shell: pwsh
         run: |
@@ -52,6 +52,6 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "DirectX extraction failed ($($p.ExitCode))." }
           $p = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "DirectX install failed ($($p.ExitCode))." }
-      - name: Read owned thread CPU and actual D3D9 device
+      - name: Compare equal-team parked and VCOMP stopped behavior
         shell: pwsh
-        run: ./tools/Run-ThreadScout.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
+        run: ./tools/Run-ParkedScout.ps1 -Workspace (Join-Path $env:RUNNER_TEMP "dtd-public-validation")
