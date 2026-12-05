@@ -47,14 +47,14 @@ public static class DtdPublicWindow {
    }, IntPtr.Zero);
    return editor;
  }
- private static bool HasFixtureText(IntPtr dialog) {
+ private static bool HasStaticText(IntPtr dialog, string expected) {
    bool matches = false;
    EnumChildWindows(dialog, (h, unused) => {
      if (!String.Equals(ClassName(h), "Static", StringComparison.OrdinalIgnoreCase)) return true;
      var text = new StringBuilder(128);
      UIntPtr length;
      IntPtr sent = SendMessageTimeout(h, 0x000D, new UIntPtr((uint)text.Capacity), text, 0x0022, 150, out length);
-     matches = sent != IntPtr.Zero && text.ToString() == "DTD-owned smoke fixture";
+     matches = sent != IntPtr.Zero && String.Equals(text.ToString().Trim().Replace("\r\n", "\n"), expected, StringComparison.Ordinal);
      return !matches;
    }, IntPtr.Zero);
    return matches;
@@ -74,7 +74,7 @@ public static class DtdPublicWindow {
      GetWindowThreadProcessId(h, out ownerPid);
      if (ownerPid != pid || ClassName(h) != "#32770" || !IsWindowVisible(h) ||
          GetWindow(h, 4) != editor) return true;
-     if (!HasFixtureTitle(h) || !HasFixtureText(h)) return true;
+     if (!HasFixtureTitle(h) || !HasStaticText(h, "DTD-owned smoke fixture")) return true;
      IntPtr ok = GetDlgItem(h, 1);
      if (ok == IntPtr.Zero || GetDlgItem(h, 2) == IntPtr.Zero) return true;
      accepted = PostMessage(h, 0x0111, new IntPtr(1), ok);
@@ -82,9 +82,31 @@ public static class DtdPublicWindow {
    }, IntPtr.Zero);
    return accepted;
  }
+ private static bool IsNoAudioNotice(IntPtr dialog) {
+   var title = new StringBuilder(128);
+   GetWindowText(dialog, title, title.Capacity);
+   if (title.Length != 0 || GetDlgItem(dialog, 1) == IntPtr.Zero ||
+       GetDlgItem(dialog, 2) != IntPtr.Zero) return false;
+   return HasStaticText(dialog, "Cannot make DirectSound!!") ||
+          HasStaticText(dialog, "DirectSound\u304c\u751f\u6210\u3067\u304d\u307e\u305b\u3093\nDirectSound\u306e\u5229\u7528\u304c\u4e0d\u53ef\u80fd\u3067\u3059");
+ }
+ public static bool AcknowledgeNoAudio(uint pid) {
+   IntPtr editor = FindEditor(pid);
+   if (editor == IntPtr.Zero) return false;
+   bool accepted = false;
+   EnumWindows((h, unused) => {
+     uint ownerPid;
+     GetWindowThreadProcessId(h, out ownerPid);
+     if (ownerPid != pid || ClassName(h) != "#32770" || !IsWindowVisible(h) ||
+         GetWindow(h, 4) != editor || !IsNoAudioNotice(h)) return true;
+     accepted = PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
+     return false;
+   }, IntPtr.Zero);
+   return accepted;
+ }
  public static string DescribeEditorWindows(uint pid) {
    int editor = 0, visibleEditor = 0, dialogs = 0, other = 0;
-   int visibleDialogs = 0, ownedDialogs = 0, fixtureTitles = 0, fixtureTexts = 0, okCancel = 0;
+   int visibleDialogs = 0, ownedDialogs = 0, fixtureTitles = 0, fixtureTexts = 0, okCancel = 0, noAudio = 0, direct3d = 0, hud = 0, modelOpenError = 0, otherTitle = 0;
    IntPtr main = FindEditor(pid);
    EnumWindows((h, unused) => {
      uint ownerPid;
@@ -99,12 +121,19 @@ public static class DtdPublicWindow {
        if (IsWindowVisible(h)) ++visibleDialogs;
        if (main != IntPtr.Zero && GetWindow(h, 4) == main) ++ownedDialogs;
        if (HasFixtureTitle(h)) ++fixtureTitles;
-       if (HasFixtureText(h)) ++fixtureTexts;
+       if (HasStaticText(h, "DTD-owned smoke fixture")) ++fixtureTexts;
        if (GetDlgItem(h, 1) != IntPtr.Zero && GetDlgItem(h, 2) != IntPtr.Zero) ++okCancel;
+       var caption = new StringBuilder(128);
+       GetWindowText(h, caption, caption.Capacity);
+       if (IsNoAudioNotice(h)) ++noAudio;
+       else if (caption.ToString() == "Direct3D::Init") ++direct3d;
+       else if (caption.ToString() == "InitFont") ++hud;
+       else if (caption.ToString() == "open file") ++modelOpenError;
+       else if (!HasFixtureTitle(h)) ++otherTitle;
      } else ++other;
      return true;
    }, IntPtr.Zero);
-   return String.Format("editor={0}; visibleEditor={1}; dialogs={2}; other={3}; visibleDialogs={4}; ownedDialogs={5}; fixtureTitle={6}; fixtureText={7}; okCancel={8}", editor, visibleEditor, dialogs, other, visibleDialogs, ownedDialogs, fixtureTitles, fixtureTexts, okCancel);
+   return String.Format("editor={0}; visibleEditor={1}; dialogs={2}; other={3}; visibleDialogs={4}; ownedDialogs={5}; fixtureTitle={6}; fixtureText={7}; okCancel={8}; noAudio={9}; direct3d={10}; hud={11}; modelOpenError={12}; otherTitle={13}", editor, visibleEditor, dialogs, other, visibleDialogs, ownedDialogs, fixtureTitles, fixtureTexts, okCancel, noAudio, direct3d, hud, modelOpenError, otherTitle);
  }
 }
 '@
@@ -113,10 +142,15 @@ try {
  $app=Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList ('"{0}"' -f $model) -PassThru
  $limit=[Diagnostics.Stopwatch]::StartNew()
  $confirmed=$false
+ $audioNotice=$false
  do {
   Start-Sleep -Milliseconds 400
   $app.Refresh()
   if ($app.HasExited) { throw "Editor exited at startup (exit $($app.ExitCode))." }
+  if (!$audioNotice -and [DtdPublicWindow]::AcknowledgeNoAudio([uint32]$app.Id)) {
+   $audioNotice=$true
+   Write-Host 'Acknowledged the runner-only DirectSound unavailable notice; audio is not part of this visual test.'
+  }
   if (!$confirmed -and [DtdPublicWindow]::ConfirmFixtureDialog([uint32]$app.Id)) {
    $confirmed=$true
    Write-Host 'Accepted the expected owned-model information dialog.'
