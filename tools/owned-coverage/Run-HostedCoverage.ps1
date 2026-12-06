@@ -1,13 +1,13 @@
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
-$pin='87b3d92df3d2b2b7fe5ff39518d601130a787fe8'
-if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne 'duttsuku/dtd-windows-validation' -or $env:GITHUB_REF -cne 'refs/heads/probe/owned-coverage-20261206-r2' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_EVENT_NAME -cne 'push') { throw 'Wrong runner or event' }
+$pin='c40d1e7403280baea1ef311b337374ecff4cb3f7'
+if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne 'duttsuku/dtd-windows-validation' -or $env:GITHUB_REF -cne 'refs/heads/probe/owned-coverage-20261206-r3' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_EVENT_NAME -cne 'push') { throw 'Wrong runner or event' }
 $ev=Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
 if ($ev.repository.private -isnot [bool] -or $ev.repository.private -or $ev.created -ne $false -or $ev.deleted -ne $false -or $ev.before -cne $pin -or $ev.after -cne $env:GITHUB_SHA) { throw 'Wrong branch push' }
 $root=(Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
 if ((git -C $root rev-list --parents -n 1 HEAD).Trim() -cne "$($env:GITHUB_SHA) $pin") { throw 'Wrong parent' }
 $changed=@(git -C $root diff --name-only $pin HEAD)
-$expected=@('.github/workflows/windows-owned-coverage.yml','tools/owned-coverage/Run-HostedCoverage.ps1')
+$expected=@('.github/workflows/windows-owned-coverage.yml','tools/owned-coverage/Run-HostedCoverage.ps1','tools/owned-coverage/make_coverage.py')
 if (Compare-Object $changed $expected -CaseSensitive) { throw 'Unexpected changed path' }
 $tools=Join-Path $root 'tools'
 $known=Join-Path $tools 'Invoke-PublicDtdCpuAba.ps1'
@@ -37,8 +37,8 @@ python (Join-Path $PSScriptRoot 'make_coverage.py') $fixtures
 $fixed=@{
   'CoverageRig.pmx'='44c5ff59240774542e30a65f0d607f237477f4418445f65b7f11045893b1eb3d'
   'CoverageMotion.vmd'='f4a766b287b331cdbb344d348b2155d4f46ed5bced35af728e29e95e33465c50'
-  'CoverageFar.vmd'='551d1a7b596248d4cae688b00cc067aef56adb4b797a49142ca3f04696109e1e'
-  'CoverageNear.vmd'='bce46a2c99e42bcd82b8322bf0b7008e8178f8004399cab318d42e951804b0d7'
+  'CoverageFar.vmd'='31fc49dc9c61d9ae97e700743b736fd0687529a66e4c0d72858896d9cbcb5129'
+  'CoverageNear.vmd'='70090a4f98556ba7e5d99b51930ce7fd56aaa7827269e711b10a6f7ec73c2b97'
 }
 foreach($name in $fixed.Keys){if((Get-FileHash -LiteralPath (Join-Path $fixtures $name) -Algorithm SHA256).Hash -ine $fixed[$name]){throw 'Owned stimulus pin mismatch'}}
 function Load-OwnedMotion([IntPtr]$h,[uint32]$editorId,[string]$file) {
@@ -46,9 +46,16 @@ function Load-OwnedMotion([IntPtr]$h,[uint32]$editorId,[string]$file) {
   $timeout=[Diagnostics.Stopwatch]::StartNew()
   do { Start-Sleep -Milliseconds 125; $dialog=[DtdCpuWindow]::FindMotionPicker($h,$editorId) } until ($dialog -ne [IntPtr]::Zero -or $timeout.Elapsed.TotalSeconds -ge 10)
   if ($dialog -eq [IntPtr]::Zero) { throw 'Owned motion picker unavailable' }
-  [DtdCpuWindow]::SubmitMotionPicker($h,$editorId,$dialog,$file)
+  $pickerBefore=$dialog
+  [DtdCpuWindow]::SubmitMotionPicker($h,$editorId,$pickerBefore,$file)
   $timeout.Restart()
-  do { Start-Sleep -Milliseconds 125; $dialog=[DtdCpuWindow]::FindMotionPicker($h,$editorId) } until ($dialog -eq [IntPtr]::Zero -or $timeout.Elapsed.TotalSeconds -ge 10)
+  do {
+    Start-Sleep -Milliseconds 125
+    $dialog=[DtdCpuWindow]::FindMotionPicker($h,$editorId)
+    if ($dialog -ne [IntPtr]::Zero -and $dialog -ne $pickerBefore) { throw 'Owned motion reader showed an unexpected separate validation dialog' }
+    if ($dialog -eq [IntPtr]::Zero -and [DtdPublicWindow]::IsWindowEnabled($h)) { break }
+  } while ($timeout.Elapsed.TotalSeconds -lt 10)
+  if (![DtdPublicWindow]::IsWindowEnabled($h)) { throw 'Owned motion load left an unexpected native dialog' }
   if ($dialog -ne [IntPtr]::Zero) { throw 'Owned motion picker did not close' }
 }
 $rows=@();$stills=@();$layout=$null

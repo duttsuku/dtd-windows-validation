@@ -51,7 +51,10 @@ def rig():
 
 
 def vmd_head(name):
-    return b"Vocaloid Motion Data 0002".ljust(30, b"\0") + name.encode("ascii").ljust(20, b"\0")
+    name_bytes = name if isinstance(name, bytes) else name.encode("ascii")
+    if len(name_bytes) >= 20:
+        raise ValueError("VMD 0002 model-name field must be NUL terminated")
+    return b"Vocaloid Motion Data 0002".ljust(30, b"\0") + name_bytes.ljust(20, b"\0")
 
 
 def motion():
@@ -66,7 +69,9 @@ def motion():
 def camera(distance):
     if distance not in (FAR, NEAR):
         raise ValueError("fixed coverage pair only")
-    b = bytearray(vmd_head("Camera") + p("III", 0, 0, 2))
+    # Public DTD's v2 camera loader checks the first 13 bytes (including NUL).
+    camera_name = bytes.fromhex("834a8381838981458fc696be")
+    b = bytearray(vmd_head(camera_name) + p("III", 0, 0, 2))
     for frame in (0, END):
         # Public DTD v2 reads 24 interpolation bytes, 32-bit FoV, then perspective byte.
         # Flag one selects the orthographic branch. Pitch/yaw/roll and FoV are constant.

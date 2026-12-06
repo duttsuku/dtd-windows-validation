@@ -1,7 +1,7 @@
 name: Owned DTD coverage playback probe
 on:
   push:
-    branches: [probe/owned-coverage-20261206-r2]
+    branches: [probe/owned-coverage-20261206-r3]
     paths: ['.github/workflows/windows-owned-coverage.yml']
 permissions:
   contents: read
@@ -11,8 +11,8 @@ jobs:
       github.repository == 'duttsuku/dtd-windows-validation' &&
       github.event.repository.private == false && github.event.created == false &&
       github.event.deleted == false && github.run_attempt == '1' &&
-      github.event.before == '87b3d92df3d2b2b7fe5ff39518d601130a787fe8' &&
-      github.ref == 'refs/heads/probe/owned-coverage-20261206-r2'
+      github.event.before == 'c40d1e7403280baea1ef311b337374ecff4cb3f7' &&
+      github.ref == 'refs/heads/probe/owned-coverage-20261206-r3'
     runs-on: windows-2022
     timeout-minutes: 18
     steps:
