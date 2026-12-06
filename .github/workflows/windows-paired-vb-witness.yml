@@ -1,7 +1,7 @@
 name: Owned DX9 paired-buffer witness (MSVC)
 on:
   push:
-    branches: [probe/paired-vb-witness-20261206]
+    branches: [probe/paired-vb-witness-20261206-r2]
 permissions:
   contents: read
 jobs:
@@ -9,9 +9,9 @@ jobs:
     if: >-
       github.repository == 'duttsuku/dtd-windows-validation' &&
       github.event.repository.private == false && github.event.created == false &&
-      github.event.before == '90f69a4a10e7934790f85ae62638ed48d5a12500' &&
+      github.event.before == 'cdcdd76d0c21ab7de8ed7bf4690f6c066cb3398f' &&
       github.event.deleted == false && github.run_attempt == '1' &&
-      github.ref == 'refs/heads/probe/paired-vb-witness-20261206'
+      github.ref == 'refs/heads/probe/paired-vb-witness-20261206-r2'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -32,7 +32,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $parent = (git rev-parse HEAD^).Trim()
-          if ($parent -cne '90f69a4a10e7934790f85ae62638ed48d5a12500') { throw 'unexpected public base' }
+          if ($parent -cne 'cdcdd76d0c21ab7de8ed7bf4690f6c066cb3398f') { throw 'unexpected public base' }
           if ((Get-FileHash dx9-paired-vb.cpp -Algorithm SHA256).Hash -ine '044c9348e537de901842981448bd6ad839363b8c3ee78fff031e4a3d6d0b1098' -or
               (Get-FileHash validate.py -Algorithm SHA256).Hash -ine 'c7366706970e68bd9791bdb7d43d36246ce2882c993fc106dc3e28421fd1593c') { throw 'unexpected owned input' }
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -42,6 +42,17 @@ jobs:
           $build = 'call "{0}" >nul && cl /nologo /Bv /std:c++17 /EHsc /O2 dx9-paired-vb.cpp d3d9.lib user32.lib' -f $vcvars
           cmd.exe /d /c $build
           python validate.py --self-test
-          $receipt = & .\dx9-paired-vb.exe | Out-String
-          Write-Output $receipt
-          $receipt | python validate.py
+          @'
+          import json, subprocess
+          from validate import parse
+          rows = []
+          for trial in range(1, 4):
+              result = subprocess.run(["./dx9-paired-vb.exe"], stdout=subprocess.PIPE, check=True, timeout=45)
+              raw = result.stdout.decode("ascii")
+              print(f"===== independently started process {trial} =====", flush=True)
+              print(raw, end="", flush=True)
+              row = parse(raw)
+              rows.append(row)
+              print(json.dumps({"trial": trial, **row}), flush=True)
+          print(json.dumps({"trials": len(rows), "stable": sum(r["stable_managed_baselines"] for r in rows), "preliminary_signal": sum(r["preliminary_paired_transport_signal"] for r in rows)}), flush=True)
+          '@ | python -
