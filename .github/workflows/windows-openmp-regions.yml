@@ -1,0 +1,51 @@
+name: Owned OpenMP region overhead witness (MSVC)
+on:
+  push:
+    branches: [probe/omp-regions-20261206]
+permissions:
+  contents: read
+jobs:
+  witness:
+    if: >-
+      github.repository == 'duttsuku/dtd-windows-validation' &&
+      github.event.repository.private == false && github.event.created == false &&
+      github.event.deleted == false && github.run_attempt == '1' &&
+      github.event.before == '90f69a4a10e7934790f85ae62638ed48d5a12500' &&
+      github.ref == 'refs/heads/probe/omp-regions-20261206'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Confirm isolated hosted Windows
+        shell: pwsh
+        run: |
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'GitHub-hosted Windows x64 required'
+          }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Build and run exact standalone OpenMP witness
+        shell: pwsh
+        working-directory: tools/openmp-region-witness
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^).Trim() -cne '90f69a4a10e7934790f85ae62638ed48d5a12500') { throw 'unexpected public base' }
+          if ((Get-FileHash regions.cpp -Algorithm SHA256).Hash -ine 'dd8efa77f9056aab09cfeec72219bfba7924969a4fd383179d78cb05a65bcc7d' -or
+              (Get-FileHash parse.py -Algorithm SHA256).Hash -ine '2132af7d2a9197a08534f156179d123c29d657ce0fe4732327d47e7532bac660') { throw 'unexpected owned input' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
+          if (!$vs) { throw 'MSVC is unavailable' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          $build = 'call "{0}" >nul && cl /nologo /Bv /std:c++17 /EHsc /O2 /openmp regions.cpp' -f $vcvars
+          cmd.exe /d /c $build
+          python parse.py --self-test
+          @'
+          import json, subprocess
+          from parse import parse
+          result = subprocess.run(["./regions.exe"], stdout=subprocess.PIPE, check=True, timeout=24)
+          raw = result.stdout.decode("ascii")
+          print(raw, end="", flush=True)
+          print(json.dumps(parse(raw, True)), flush=True)
+          '@ | python -
