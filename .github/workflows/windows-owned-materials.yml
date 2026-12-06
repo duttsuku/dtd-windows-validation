@@ -1,0 +1,29 @@
+name: Owned DTD material partition playback probe
+on:
+  push:
+    branches: [probe/material-boundaries-20261206]
+    paths: ['.github/workflows/windows-owned-materials.yml']
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: >-
+      github.repository == 'duttsuku/dtd-windows-validation' &&
+      github.event.repository.private == false && github.event.created == false &&
+      github.event.deleted == false && github.run_attempt == '1' &&
+      github.event.before == '2c05c51549b7f1cb6e2608b57904232cbd0aafe6' &&
+      github.ref == 'refs/heads/probe/material-boundaries-20261206'
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - name: Reject non-hosted runner
+        shell: pwsh
+        run: |
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Only GitHub-hosted Windows x64.' }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run exact public editor and matched owned material controls
+        shell: pwsh
+        run: ./tools/owned-materials/Run-HostedMaterials.ps1
