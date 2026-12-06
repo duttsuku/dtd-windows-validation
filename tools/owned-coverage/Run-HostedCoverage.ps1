@@ -1,13 +1,13 @@
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
-$pin='90f69a4a10e7934790f85ae62638ed48d5a12500'
-if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne 'duttsuku/dtd-windows-validation' -or $env:GITHUB_REF -cne 'refs/heads/probe/owned-coverage-20261206' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_EVENT_NAME -cne 'push') { throw 'Wrong runner or event' }
+$pin='87b3d92df3d2b2b7fe5ff39518d601130a787fe8'
+if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne 'duttsuku/dtd-windows-validation' -or $env:GITHUB_REF -cne 'refs/heads/probe/owned-coverage-20261206-r2' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_EVENT_NAME -cne 'push') { throw 'Wrong runner or event' }
 $ev=Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
 if ($ev.repository.private -isnot [bool] -or $ev.repository.private -or $ev.created -ne $false -or $ev.deleted -ne $false -or $ev.before -cne $pin -or $ev.after -cne $env:GITHUB_SHA) { throw 'Wrong branch push' }
 $root=(Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
 if ((git -C $root rev-list --parents -n 1 HEAD).Trim() -cne "$($env:GITHUB_SHA) $pin") { throw 'Wrong parent' }
 $changed=@(git -C $root diff --name-only $pin HEAD)
-$expected=@('.github/workflows/windows-owned-coverage.yml','tools/owned-coverage/CoverageWindow.cs','tools/owned-coverage/GraphicsOnly.ps1','tools/owned-coverage/Run-HostedCoverage.ps1','tools/owned-coverage/Install-OwnedDx9Runtime.ps1','tools/owned-coverage/make_coverage.py','tools/owned-coverage/check_coverage.py')
+$expected=@('.github/workflows/windows-owned-coverage.yml','tools/owned-coverage/Run-HostedCoverage.ps1')
 if (Compare-Object $changed $expected -CaseSensitive) { throw 'Unexpected changed path' }
 $tools=Join-Path $root 'tools'
 $known=Join-Path $tools 'Invoke-PublicDtdCpuAba.ps1'
@@ -16,6 +16,12 @@ $ast=[System.Management.Automation.Language.Parser]::ParseFile($known,[ref]$tok,
 $only=@($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Value -match 'public static class DtdCpuWindow' },$true))
 if ($errs.Count -or $only.Count -ne 1) { throw 'Exact stock motion dialog helper not recognized' }
 Add-Type -TypeDefinition $only[0].Value
+$startupHelper=Join-Path $tools 'Smoke-PublicDTD.ps1'
+$tok=$null;$errs=$null
+$startupAst=[System.Management.Automation.Language.Parser]::ParseFile($startupHelper,[ref]$tok,[ref]$errs)
+$startupOnly=@($startupAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Value -match 'public static class DtdPublicWindow' },$true))
+if ($errs.Count -or $startupOnly.Count -ne 1) { throw 'Exact pinned public startup helper not recognized' }
+Add-Type -TypeDefinition $startupOnly[0].Value
 Add-Type -Path (Join-Path $PSScriptRoot 'CoverageWindow.cs')
 Add-Type -AssemblyName System.Drawing
 . (Join-Path $PSScriptRoot 'GraphicsOnly.ps1')
@@ -56,11 +62,44 @@ foreach($leg in @('A1','B','A2')) {
   $model=Join-Path $fixtures 'CoverageRig.pmx'
   $snap=Join-Path $legRoot 'owned-view.bmp'; $stills+= $snap
   try {
-    $p=Start-Process -FilePath $exe -WorkingDirectory $legRoot -ArgumentList ('"{0}"' -f $model) -PassThru
-    $timeout=[Diagnostics.Stopwatch]::StartNew()
-    do { Start-Sleep -Milliseconds 250; $p.Refresh(); if($p.HasExited){throw 'Editor start failed'}; $h=$p.MainWindowHandle } until ($h -ne [IntPtr]::Zero -or $timeout.Elapsed.TotalSeconds -ge 40)
-    [CoverageWindow]::Restore($h)
+    # Pinned helper matches only exact same-PID startup notices and the exact owned PMX.
+    $p=Start-Process -FilePath $exe -WorkingDirectory $legRoot -PassThru
     $editorId=[uint32]$p.Id
+    $timeout=[Diagnostics.Stopwatch]::StartNew()
+    $audioNotice=$false; $opened=$false; $sent=$false; $comment=$false; $ready=$false; $h=[IntPtr]::Zero
+    do {
+      Start-Sleep -Milliseconds 200
+      $p.Refresh()
+      if($p.HasExited) { throw 'Editor exited at startup' }
+      if(!$audioNotice -and [DtdPublicWindow]::AcknowledgeNoAudio($editorId)) {
+        $audioNotice=$true
+      }
+      $h=[DtdPublicWindow]::FindEditor($editorId)
+      if($h -eq [IntPtr]::Zero -or ![DtdPublicWindow]::IsWindowVisible($h)) { continue }
+      if(!$opened -and [DtdPublicWindow]::IsWindowEnabled($h)) {
+        if(![DtdPublicWindow]::OpenModelPicker($h,$editorId)) { throw 'Owned model picker open was rejected' }
+        $opened=$true
+        continue
+      }
+      if($opened -and !$sent) {
+        $picker=[DtdPublicWindow]::FindModelPicker($h,$editorId)
+        if($picker -ne [IntPtr]::Zero) {
+          [DtdPublicWindow]::SubmitModelPicker($h,$editorId,$picker,$model)
+          $sent=$true
+        }
+      }
+      if($sent -and !$comment -and [DtdPublicWindow]::ConfirmFixtureDialog($editorId,'Owned projection grid')) {
+        $comment=$true
+      }
+      if($sent -and $comment -and [DtdPublicWindow]::IsWindowEnabled($h) -and [CoverageWindow]::ModelModes($h) -eq 2) {
+        $ready=$true
+        break
+      }
+    } while ($timeout.Elapsed.TotalSeconds -lt 40)
+    Write-Host "COVERAGE_ROUTE leg=$leg audio_notice=$audioNotice picker_open=$opened path_submitted=$sent owned_confirm=$comment ready=$ready"
+    if(!$ready) { throw 'Exact visible owned-model editor route not qualified' }
+    [CoverageWindow]::Restore($h)
+    Start-Sleep -Milliseconds 250
     $tid=[DtdCpuWindow]::EditorThread($h,$editorId)
     if (![CoverageWindow]::VisibleOwned($h,$editorId) -or [CoverageWindow]::ModelModes($h) -ne 2 -or [CoverageWindow]::Frame($h) -ne 0 -or [DtdCpuWindow]::PlayState($h) -or [DtdCpuWindow]::MenuChecked($h,299,0)) { throw 'Expected owned normal editor and stopped frame zero' }
     if ([DtdCpuWindow]::MenuChecked($h,40006,40020)) { [DtdCpuWindow]::ToggleMme($h); Start-Sleep -Milliseconds 500 }
@@ -93,7 +132,7 @@ foreach($leg in @('A1','B','A2')) {
     $frame=[CoverageWindow]::Frame($h)
     $wall=($q1-$q0)/[Diagnostics.Stopwatch]::Frequency
     if ($wall -lt 8.5 -or $wall -gt 10.5 -or $frame -lt 150 -or $frame -gt 420 -or [DtdCpuWindow]::PlayState($h) -or $after.layout -cne $before.layout -or ($after.x-$before.x) -lt 4.0 -or [Math]::Abs($after.hits-$before.hits)/[Math]::Max($after.hits,$before.hits) -gt 0.05 -or $c1 -le $c0) { throw 'Motion, playback range, coverage stability or CPU timing unqualified' }
-    $rows+=@{leg=$leg; motion_px=[Math]::Round([Math]::Abs($after.x-$before.x),3); stopped_frame=$frame; cpu_cores=[Math]::Round(($c1-$c0)/$wall,4)}
+    $rows+=@{leg=$leg; start_frame=0; wall_ticks=[long]($q1-$q0); qpc_hz=[long][Diagnostics.Stopwatch]::Frequency; cpu_ticks_100ns=[long][Math]::Round(($c1-$c0)*1e7); viewport_extent=$before.extent; motion_px=[Math]::Round([Math]::Abs($after.x-$before.x),3); stopped_frame=$frame; cpu_cores=[Math]::Round(($c1-$c0)/$wall,4)}
   } finally {
     if($p){ try {if(!$p.HasExited){$p.Kill($true);$null=$p.WaitForExit(5000)}}finally{$p.Dispose()} }
   }
