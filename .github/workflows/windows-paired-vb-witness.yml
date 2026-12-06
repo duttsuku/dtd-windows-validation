@@ -1,0 +1,47 @@
+name: Owned DX9 paired-buffer witness (MSVC)
+on:
+  push:
+    branches: [probe/paired-vb-witness-20261206]
+permissions:
+  contents: read
+jobs:
+  witness:
+    if: >-
+      github.repository == 'duttsuku/dtd-windows-validation' &&
+      github.event.repository.private == false && github.event.created == false &&
+      github.event.before == '90f69a4a10e7934790f85ae62638ed48d5a12500' &&
+      github.event.deleted == false && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/probe/paired-vb-witness-20261206'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Confirm isolated hosted Windows
+        shell: pwsh
+        run: |
+          if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64') {
+            throw 'GitHub-hosted Windows x64 required'
+          }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Build and run exact synthetic witness
+        shell: pwsh
+        working-directory: tools/paired-vb-witness
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $parent = (git rev-parse HEAD^).Trim()
+          if ($parent -cne '90f69a4a10e7934790f85ae62638ed48d5a12500') { throw 'unexpected public base' }
+          if ((Get-FileHash dx9-paired-vb.cpp -Algorithm SHA256).Hash -ine '044c9348e537de901842981448bd6ad839363b8c3ee78fff031e4a3d6d0b1098' -or
+              (Get-FileHash validate.py -Algorithm SHA256).Hash -ine 'c7366706970e68bd9791bdb7d43d36246ce2882c993fc106dc3e28421fd1593c') { throw 'unexpected owned input' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
+          if (!$vs) { throw 'MSVC is unavailable' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          $build = 'call "{0}" >nul && cl /nologo /Bv /std:c++17 /EHsc /O2 dx9-paired-vb.cpp d3d9.lib user32.lib' -f $vcvars
+          cmd.exe /d /c $build
+          python validate.py --self-test
+          $receipt = & .\dx9-paired-vb.exe | Out-String
+          Write-Output $receipt
+          $receipt | python validate.py
