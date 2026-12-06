@@ -1,0 +1,104 @@
+$ErrorActionPreference='Stop'
+$PSNativeCommandUseErrorActionPreference=$true
+$pin='90f69a4a10e7934790f85ae62638ed48d5a12500'
+if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne 'duttsuku/dtd-windows-validation' -or $env:GITHUB_REF -cne 'refs/heads/probe/owned-coverage-20261206' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_EVENT_NAME -cne 'push') { throw 'Wrong runner or event' }
+$ev=Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
+if ($ev.repository.private -isnot [bool] -or $ev.repository.private -or $ev.created -ne $false -or $ev.deleted -ne $false -or $ev.before -cne $pin -or $ev.after -cne $env:GITHUB_SHA) { throw 'Wrong branch push' }
+$root=(Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
+if ((git -C $root rev-list --parents -n 1 HEAD).Trim() -cne "$($env:GITHUB_SHA) $pin") { throw 'Wrong parent' }
+$changed=@(git -C $root diff --name-only $pin HEAD)
+$expected=@('.github/workflows/windows-owned-coverage.yml','tools/owned-coverage/CoverageWindow.cs','tools/owned-coverage/GraphicsOnly.ps1','tools/owned-coverage/Run-HostedCoverage.ps1','tools/owned-coverage/Install-OwnedDx9Runtime.ps1','tools/owned-coverage/make_coverage.py','tools/owned-coverage/check_coverage.py')
+if (Compare-Object $changed $expected -CaseSensitive) { throw 'Unexpected changed path' }
+$tools=Join-Path $root 'tools'
+$known=Join-Path $tools 'Invoke-PublicDtdCpuAba.ps1'
+$tok=$null;$errs=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($known,[ref]$tok,[ref]$errs)
+$only=@($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Value -match 'public static class DtdCpuWindow' },$true))
+if ($errs.Count -or $only.Count -ne 1) { throw 'Exact stock motion dialog helper not recognized' }
+Add-Type -TypeDefinition $only[0].Value
+Add-Type -Path (Join-Path $PSScriptRoot 'CoverageWindow.cs')
+Add-Type -AssemblyName System.Drawing
+. (Join-Path $PSScriptRoot 'GraphicsOnly.ps1')
+$work=Join-Path $env:RUNNER_TEMP 'dtd-owned-coverage'
+$null=New-Item -ItemType Directory $work
+$build=Join-Path $work 'build'
+python -m pip install --disable-pip-version-check -r (Join-Path $root 'requirements-windows.txt')
+& (Join-Path $tools 'Build-PublicDTD.ps1') -Workspace $build
+& (Join-Path $PSScriptRoot 'Install-OwnedDx9Runtime.ps1') $work
+$release=Join-Path $build 'source/out/ci/build/Release'
+$fixtures=Join-Path $work 'fixtures'
+python (Join-Path $PSScriptRoot 'make_coverage.py') $fixtures
+$fixed=@{
+  'CoverageRig.pmx'='44c5ff59240774542e30a65f0d607f237477f4418445f65b7f11045893b1eb3d'
+  'CoverageMotion.vmd'='f4a766b287b331cdbb344d348b2155d4f46ed5bced35af728e29e95e33465c50'
+  'CoverageFar.vmd'='551d1a7b596248d4cae688b00cc067aef56adb4b797a49142ca3f04696109e1e'
+  'CoverageNear.vmd'='bce46a2c99e42bcd82b8322bf0b7008e8178f8004399cab318d42e951804b0d7'
+}
+foreach($name in $fixed.Keys){if((Get-FileHash -LiteralPath (Join-Path $fixtures $name) -Algorithm SHA256).Hash -ine $fixed[$name]){throw 'Owned stimulus pin mismatch'}}
+function Load-OwnedMotion([IntPtr]$h,[uint32]$editorId,[string]$file) {
+  [DtdCpuWindow]::OpenMotionPicker($h)
+  $timeout=[Diagnostics.Stopwatch]::StartNew()
+  do { Start-Sleep -Milliseconds 125; $dialog=[DtdCpuWindow]::FindMotionPicker($h,$editorId) } until ($dialog -ne [IntPtr]::Zero -or $timeout.Elapsed.TotalSeconds -ge 10)
+  if ($dialog -eq [IntPtr]::Zero) { throw 'Owned motion picker unavailable' }
+  [DtdCpuWindow]::SubmitMotionPicker($h,$editorId,$dialog,$file)
+  $timeout.Restart()
+  do { Start-Sleep -Milliseconds 125; $dialog=[DtdCpuWindow]::FindMotionPicker($h,$editorId) } until ($dialog -eq [IntPtr]::Zero -or $timeout.Elapsed.TotalSeconds -ge 10)
+  if ($dialog -ne [IntPtr]::Zero) { throw 'Owned motion picker did not close' }
+}
+$rows=@();$stills=@();$layout=$null
+foreach($leg in @('A1','B','A2')) {
+  $name=if($leg -eq 'B'){'CoverageNear.vmd'}else{'CoverageFar.vmd'}
+  $legRoot=Join-Path $work $leg; $data=Join-Path $legRoot 'Data'
+  $null=New-Item -ItemType Directory -Force -Path $data
+  Copy-Item -LiteralPath (Join-Path $release 'MikuDanceStudio.exe') -Destination $legRoot
+  Copy-Item -LiteralPath (Join-Path $release 'Data/MMDxShow.dll') -Destination $data
+  $exe=Join-Path $legRoot 'MikuDanceStudio.exe'; $p=$null
+  $model=Join-Path $fixtures 'CoverageRig.pmx'
+  $snap=Join-Path $legRoot 'owned-view.bmp'; $stills+= $snap
+  try {
+    $p=Start-Process -FilePath $exe -WorkingDirectory $legRoot -ArgumentList ('"{0}"' -f $model) -PassThru
+    $timeout=[Diagnostics.Stopwatch]::StartNew()
+    do { Start-Sleep -Milliseconds 250; $p.Refresh(); if($p.HasExited){throw 'Editor start failed'}; $h=$p.MainWindowHandle } until ($h -ne [IntPtr]::Zero -or $timeout.Elapsed.TotalSeconds -ge 40)
+    [CoverageWindow]::Restore($h)
+    $editorId=[uint32]$p.Id
+    $tid=[DtdCpuWindow]::EditorThread($h,$editorId)
+    if (![CoverageWindow]::VisibleOwned($h,$editorId) -or [CoverageWindow]::ModelModes($h) -ne 2 -or [CoverageWindow]::Frame($h) -ne 0 -or [DtdCpuWindow]::PlayState($h) -or [DtdCpuWindow]::MenuChecked($h,299,0)) { throw 'Expected owned normal editor and stopped frame zero' }
+    if ([DtdCpuWindow]::MenuChecked($h,40006,40020)) { [DtdCpuWindow]::ToggleMme($h); Start-Sleep -Milliseconds 500 }
+    if ([DtdCpuWindow]::MenuChecked($h,40006,40020)) { throw 'MME-off control failed' }
+    [CoverageWindow]::Select($h,0); Start-Sleep -Milliseconds 250
+    if ([CoverageWindow]::Mode($h) -ne 0) { throw 'Camera pane absent' }
+    Load-OwnedMotion $h $editorId (Join-Path $fixtures $name)
+    [CoverageWindow]::Select($h,1); Start-Sleep -Milliseconds 250
+    if ([CoverageWindow]::Mode($h) -ne 1) { throw 'Model pane absent' }
+    Load-OwnedMotion $h $editorId (Join-Path $fixtures 'CoverageMotion.vmd')
+    [CoverageWindow]::Select($h,0); Start-Sleep -Milliseconds 500
+    if ([CoverageWindow]::Mode($h) -ne 0 -or [CoverageWindow]::Frame($h) -ne 0) { throw 'Invalid initial camera/model frame' }
+    if (![CoverageWindow]::VisibleOwned($h,$editorId)) { throw 'Owned foreground lost before stop-mode qualification' }
+    [CoverageWindow]::RequireStopAtCursor($h)
+    $before=Get-CoverageView $h $editorId $snap
+    if ($null -eq $layout) { $layout=$before.extent }
+    if ($layout -cne $before.extent) { throw 'Viewport changed across legs' }
+    [DtdCpuWindow]::SetPlayState($h,$true)
+    Start-Sleep -Milliseconds 450
+    if (![DtdCpuWindow]::PlayState($h) -or ![CoverageWindow]::VisibleOwned($h,$editorId)) { throw 'Playback/visibility not confirmed' }
+    $p.Refresh();$q0=[Diagnostics.Stopwatch]::GetTimestamp();$c0=$p.TotalProcessorTime.TotalSeconds
+    for($observer=1;$observer -le 6;$observer++) {
+      Start-Sleep -Milliseconds 1500
+      if(![CoverageWindow]::VisibleOwned($h,$editorId)) { throw 'Owned foreground lost during measurement' }
+    }
+    $p.Refresh();$c1=$p.TotalProcessorTime.TotalSeconds;$q1=[Diagnostics.Stopwatch]::GetTimestamp()
+    if ($p.HasExited -or ![DtdCpuWindow]::PlayState($h) -or [DtdCpuWindow]::EditorThread($h,$editorId) -ne $tid) { throw 'Playback identity or state changed' }
+    $after=Get-CoverageView $h $editorId '' { [DtdCpuWindow]::SetPlayState($h,$false) }
+    Start-Sleep -Milliseconds 350
+    $frame=[CoverageWindow]::Frame($h)
+    $wall=($q1-$q0)/[Diagnostics.Stopwatch]::Frequency
+    if ($wall -lt 8.5 -or $wall -gt 10.5 -or $frame -lt 150 -or $frame -gt 420 -or [DtdCpuWindow]::PlayState($h) -or $after.layout -cne $before.layout -or ($after.x-$before.x) -lt 4.0 -or [Math]::Abs($after.hits-$before.hits)/[Math]::Max($after.hits,$before.hits) -gt 0.05 -or $c1 -le $c0) { throw 'Motion, playback range, coverage stability or CPU timing unqualified' }
+    $rows+=@{leg=$leg; motion_px=[Math]::Round([Math]::Abs($after.x-$before.x),3); stopped_frame=$frame; cpu_cores=[Math]::Round(($c1-$c0)/$wall,4)}
+  } finally {
+    if($p){ try {if(!$p.HasExited){$p.Kill($true);$null=$p.WaitForExit(5000)}}finally{$p.Dispose()} }
+  }
+}
+foreach($name in $fixed.Keys){if((Get-FileHash -LiteralPath (Join-Path $fixtures $name) -Algorithm SHA256).Hash -ine $fixed[$name]){throw 'Fixture mutated'}}
+$coverage=python (Join-Path $PSScriptRoot 'check_coverage.py') @stills | ConvertFrom-Json
+$drift=[Math]::Abs($rows[0].cpu_cores-$rows[2].cpu_cores)/[Math]::Max($rows[0].cpu_cores,$rows[2].cpu_cores)
+@{scope='public_synthetic_fixed_function'; displayed_fps_measured=$false; physical_gpu_proven=$false; present_api_measured=$false; fixture_triangles=32258; coverage=$coverage; arms=$rows; cpu_a_a_spread=$drift; cpu_qualification=$(if($drift -le 0.10){'single_trial_preliminary'}else{'no_go_drift'})}|ConvertTo-Json -Depth 9 -Compress
